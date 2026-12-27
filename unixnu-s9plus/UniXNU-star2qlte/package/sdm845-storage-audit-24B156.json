@@ -1,0 +1,1516 @@
+{
+  "format": "fileset",
+  "public_source": "IOStorageFamily 7edb88fbae296fb7c8ce2f64e115e116e566d51c",
+  "source_sha256": "91391448f3abced8238f71cce6b9f1062bd22e43994243e25c86df3e73ffd848",
+  "reference_object_sha256": "e9175403ca2d35be1cfd6de8c29ae3fb7914492e06d92d6c398e56bbd7e61dfb",
+  "reference_object_executed_or_linked": false,
+  "kernelcache_sha256": "31bfa6e44934c0cfce3a1633eab90f27555cb285b6f417402965bcf8eca07a9e",
+  "map_native_sha256": "854103b18c34cafc337857577dbe6c39f5f232dbd5fa5b428e2fe7e9fd334230",
+  "candidate_sha256": null,
+  "method_slots": 190,
+  "kernel_bindings": 176,
+  "pure_virtual_slots": 14,
+  "inherited_kernel_methods": 162,
+  "owned_methods": 14,
+  "vtable": "0xfffffff0080668e8",
+  "original_metaclass": "0xfffffff00afce3f0",
+  "original_protected_constructor": "0xfffffff009bbc388",
+  "original_base_destructor": "0xfffffff009bbc3c0",
+  "abstract_complete_destructors_trap": true,
+  "compiled_public_class_size": 144,
+  "methods": [
+    {
+      "slot": 0,
+      "reference_name": "__ZN20IOBlockStorageDeviceD1Ev",
+      "candidate_target": "0xfffffff009bd4574",
+      "kernel_names": []
+    },
+    {
+      "slot": 1,
+      "reference_name": "__ZN20IOBlockStorageDeviceD0Ev",
+      "candidate_target": "0xfffffff009bd457c",
+      "kernel_names": []
+    },
+    {
+      "slot": 2,
+      "reference_name": "__ZNK8OSObject7releaseEi",
+      "candidate_target": "0xfffffff00a86e79c",
+      "kernel_names": [
+        "__ZNK8OSObject7releaseEi"
+      ]
+    },
+    {
+      "slot": 3,
+      "reference_name": "__ZNK8OSObject14getRetainCountEv",
+      "candidate_target": "0xfffffff00a86e794",
+      "kernel_names": [
+        "__ZNK8OSObject14getRetainCountEv"
+      ]
+    },
+    {
+      "slot": 4,
+      "reference_name": "__ZNK8OSObject6retainEv",
+      "candidate_target": "0xfffffff00a86e774",
+      "kernel_names": [
+        "__ZNK8OSObject6retainEv"
+      ]
+    },
+    {
+      "slot": 5,
+      "reference_name": "__ZNK8OSObject7releaseEv",
+      "candidate_target": "0xfffffff00a86e754",
+      "kernel_names": [
+        "__ZNK8OSObject7releaseEv"
+      ]
+    },
+    {
+      "slot": 6,
+      "reference_name": "__ZNK8OSObject9serializeEP11OSSerialize",
+      "candidate_target": "0xfffffff00a86e5a4",
+      "kernel_names": [
+        "__ZNK8OSObject9serializeEP11OSSerialize"
+      ]
+    },
+    {
+      "slot": 7,
+      "reference_name": "__ZNK20IOBlockStorageDevice12getMetaClassEv",
+      "candidate_target": "0xfffffff009bbc3c8",
+      "kernel_names": []
+    },
+    {
+      "slot": 8,
+      "reference_name": "__ZNK15OSMetaClassBase9isEqualToEPKS_",
+      "candidate_target": "0xfffffff00a86b48c",
+      "kernel_names": [
+        "__ZNK15OSMetaClassBase9isEqualToEPKS_"
+      ]
+    },
+    {
+      "slot": 9,
+      "reference_name": "__ZNK8OSObject12taggedRetainEPKv",
+      "candidate_target": "0xfffffff00a86e518",
+      "kernel_names": [
+        "__ZNK8OSObject12taggedRetainEPKv"
+      ]
+    },
+    {
+      "slot": 10,
+      "reference_name": "__ZNK8OSObject13taggedReleaseEPKv",
+      "candidate_target": "0xfffffff00a86e4f8",
+      "kernel_names": [
+        "__ZNK8OSObject13taggedReleaseEPKv"
+      ]
+    },
+    {
+      "slot": 11,
+      "reference_name": "__ZNK8OSObject13taggedReleaseEPKvi",
+      "candidate_target": "0xfffffff00a86e3a0",
+      "kernel_names": [
+        "__ZNK8OSObject13taggedReleaseEPKvi"
+      ]
+    },
+    {
+      "slot": 12,
+      "reference_name": "__ZN9IOService8DispatchE5IORPC",
+      "candidate_target": "0xfffffff00a8c63f0",
+      "kernel_names": [
+        "__ZN9IOService8DispatchE5IORPC"
+      ]
+    },
+    {
+      "slot": 13,
+      "reference_name": "__ZN8OSObject4initEv",
+      "candidate_target": "0xfffffff00a86e398",
+      "kernel_names": [
+        "__ZN8OSObject4initEv"
+      ]
+    },
+    {
+      "slot": 14,
+      "reference_name": "__ZN9IOService4freeEv",
+      "candidate_target": "0xfffffff00a8fdbf0",
+      "kernel_names": [
+        "__ZN9IOService4freeEv"
+      ]
+    },
+    {
+      "slot": 15,
+      "reference_name": "__ZNK15IORegistryEntry12copyPropertyEPKcPK15IORegistryPlanej",
+      "candidate_target": "0xfffffff00a8e7a18",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12copyPropertyEPKcPK15IORegistryPlanej"
+      ]
+    },
+    {
+      "slot": 16,
+      "reference_name": "__ZNK15IORegistryEntry12copyPropertyEPK8OSStringPK15IORegistryPlanej",
+      "candidate_target": "0xfffffff00a8e7838",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12copyPropertyEPK8OSStringPK15IORegistryPlanej"
+      ]
+    },
+    {
+      "slot": 17,
+      "reference_name": "__ZNK15IORegistryEntry12copyPropertyEPK8OSSymbolPK15IORegistryPlanej",
+      "candidate_target": "0xfffffff00a8e7658",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12copyPropertyEPK8OSSymbolPK15IORegistryPlanej"
+      ]
+    },
+    {
+      "slot": 18,
+      "reference_name": "__ZNK15IORegistryEntry15copyParentEntryEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e7594",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry15copyParentEntryEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 19,
+      "reference_name": "__ZNK15IORegistryEntry14copyChildEntryEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e74d0",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry14copyChildEntryEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 20,
+      "reference_name": "__ZN15IORegistryEntry17runPropertyActionEPFiP8OSObjectPvS2_S2_S2_ES1_S2_S2_S2_S2_",
+      "candidate_target": "0xfffffff00a8e73b4",
+      "kernel_names": [
+        "__ZN15IORegistryEntry17runPropertyActionEPFiP8OSObjectPvS2_S2_S2_ES1_S2_S2_S2_S2_"
+      ]
+    },
+    {
+      "slot": 21,
+      "reference_name": "__ZN20IOBlockStorageDevice4initEP12OSDictionary",
+      "candidate_target": "0xfffffff009bbc45c",
+      "kernel_names": []
+    },
+    {
+      "slot": 22,
+      "reference_name": "__ZN15IORegistryEntry16setPropertyTableEP12OSDictionary",
+      "candidate_target": "0xfffffff00a8e6f34",
+      "kernel_names": [
+        "__ZN15IORegistryEntry16setPropertyTableEP12OSDictionary"
+      ]
+    },
+    {
+      "slot": 23,
+      "reference_name": "__ZN15IORegistryEntry11setPropertyEPK8OSSymbolP8OSObject",
+      "candidate_target": "0xfffffff00a8e6d08",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setPropertyEPK8OSSymbolP8OSObject"
+      ]
+    },
+    {
+      "slot": 24,
+      "reference_name": "__ZN15IORegistryEntry11setPropertyEPK8OSStringP8OSObject",
+      "candidate_target": "0xfffffff00a8e6c80",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setPropertyEPK8OSStringP8OSObject"
+      ]
+    },
+    {
+      "slot": 25,
+      "reference_name": "__ZN15IORegistryEntry11setPropertyEPKcP8OSObject",
+      "candidate_target": "0xfffffff00a8e6bf8",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setPropertyEPKcP8OSObject"
+      ]
+    },
+    {
+      "slot": 26,
+      "reference_name": "__ZN15IORegistryEntry11setPropertyEPKcS1_",
+      "candidate_target": "0xfffffff00a8e6b40",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setPropertyEPKcS1_"
+      ]
+    },
+    {
+      "slot": 27,
+      "reference_name": "__ZN15IORegistryEntry11setPropertyEPKcb",
+      "candidate_target": "0xfffffff00a8e6a80",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setPropertyEPKcb"
+      ]
+    },
+    {
+      "slot": 28,
+      "reference_name": "__ZN15IORegistryEntry11setPropertyEPKcyj",
+      "candidate_target": "0xfffffff00a8e6964",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setPropertyEPKcyj"
+      ]
+    },
+    {
+      "slot": 29,
+      "reference_name": "__ZN15IORegistryEntry11setPropertyEPKcPvj",
+      "candidate_target": "0xfffffff00a8e6848",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setPropertyEPKcPvj"
+      ]
+    },
+    {
+      "slot": 30,
+      "reference_name": "__ZN15IORegistryEntry14removePropertyEPK8OSSymbol",
+      "candidate_target": "0xfffffff00a8e673c",
+      "kernel_names": [
+        "__ZN15IORegistryEntry14removePropertyEPK8OSSymbol"
+      ]
+    },
+    {
+      "slot": 31,
+      "reference_name": "__ZN15IORegistryEntry14removePropertyEPK8OSString",
+      "candidate_target": "0xfffffff00a8e66c0",
+      "kernel_names": [
+        "__ZN15IORegistryEntry14removePropertyEPK8OSString"
+      ]
+    },
+    {
+      "slot": 32,
+      "reference_name": "__ZN15IORegistryEntry14removePropertyEPKc",
+      "candidate_target": "0xfffffff00a8e6644",
+      "kernel_names": [
+        "__ZN15IORegistryEntry14removePropertyEPKc"
+      ]
+    },
+    {
+      "slot": 33,
+      "reference_name": "__ZNK20IOBlockStorageDevice11getPropertyEPK8OSSymbol",
+      "candidate_target": "0xfffffff009bbc4f0",
+      "kernel_names": []
+    },
+    {
+      "slot": 34,
+      "reference_name": "__ZNK15IORegistryEntry11getPropertyEPK8OSString",
+      "candidate_target": "0xfffffff00a8e64c4",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry11getPropertyEPK8OSString"
+      ]
+    },
+    {
+      "slot": 35,
+      "reference_name": "__ZNK15IORegistryEntry11getPropertyEPKc",
+      "candidate_target": "0xfffffff00a8e6444",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry11getPropertyEPKc"
+      ]
+    },
+    {
+      "slot": 36,
+      "reference_name": "__ZNK15IORegistryEntry11getPropertyEPK8OSSymbolPK15IORegistryPlanej",
+      "candidate_target": "0xfffffff00a8e6264",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry11getPropertyEPK8OSSymbolPK15IORegistryPlanej"
+      ]
+    },
+    {
+      "slot": 37,
+      "reference_name": "__ZNK15IORegistryEntry11getPropertyEPK8OSStringPK15IORegistryPlanej",
+      "candidate_target": "0xfffffff00a8e6084",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry11getPropertyEPK8OSStringPK15IORegistryPlanej"
+      ]
+    },
+    {
+      "slot": 38,
+      "reference_name": "__ZNK15IORegistryEntry11getPropertyEPKcPK15IORegistryPlanej",
+      "candidate_target": "0xfffffff00a8e5ea4",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry11getPropertyEPKcPK15IORegistryPlanej"
+      ]
+    },
+    {
+      "slot": 39,
+      "reference_name": "__ZNK15IORegistryEntry12copyPropertyEPK8OSSymbol",
+      "candidate_target": "0xfffffff00a8e5d7c",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12copyPropertyEPK8OSSymbol"
+      ]
+    },
+    {
+      "slot": 40,
+      "reference_name": "__ZNK15IORegistryEntry12copyPropertyEPK8OSString",
+      "candidate_target": "0xfffffff00a8e5c54",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12copyPropertyEPK8OSString"
+      ]
+    },
+    {
+      "slot": 41,
+      "reference_name": "__ZNK15IORegistryEntry12copyPropertyEPKc",
+      "candidate_target": "0xfffffff00a8e5b2c",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12copyPropertyEPKc"
+      ]
+    },
+    {
+      "slot": 42,
+      "reference_name": "__ZNK15IORegistryEntry24dictionaryWithPropertiesEv",
+      "candidate_target": "0xfffffff00a8e59ac",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry24dictionaryWithPropertiesEv"
+      ]
+    },
+    {
+      "slot": 43,
+      "reference_name": "__ZNK9IOService19serializePropertiesEP11OSSerialize",
+      "candidate_target": "0xfffffff00a8fdb3c",
+      "kernel_names": [
+        "__ZNK9IOService19serializePropertiesEP11OSSerialize"
+      ]
+    },
+    {
+      "slot": 44,
+      "reference_name": "__ZN20IOBlockStorageDevice13setPropertiesEP8OSObject",
+      "candidate_target": "0xfffffff009bbc5ec",
+      "kernel_names": []
+    },
+    {
+      "slot": 45,
+      "reference_name": "__ZNK15IORegistryEntry17getParentIteratorEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e563c",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry17getParentIteratorEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 46,
+      "reference_name": "__ZNK15IORegistryEntry14applyToParentsEPFvPS_PvES1_PK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e5478",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry14applyToParentsEPFvPS_PvES1_PK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 47,
+      "reference_name": "__ZNK15IORegistryEntry14getParentEntryEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e5418",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry14getParentEntryEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 48,
+      "reference_name": "__ZNK15IORegistryEntry16getChildIteratorEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e5200",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry16getChildIteratorEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 49,
+      "reference_name": "__ZNK15IORegistryEntry15applyToChildrenEPFvPS_PvES1_PK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e503c",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry15applyToChildrenEPFvPS_PvES1_PK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 50,
+      "reference_name": "__ZNK15IORegistryEntry13getChildEntryEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e4fdc",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry13getChildEntryEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 51,
+      "reference_name": "__ZNK15IORegistryEntry7isChildEPS_PK15IORegistryPlaneb",
+      "candidate_target": "0xfffffff00a8e4e04",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry7isChildEPS_PK15IORegistryPlaneb"
+      ]
+    },
+    {
+      "slot": 52,
+      "reference_name": "__ZNK15IORegistryEntry8isParentEPS_PK15IORegistryPlaneb",
+      "candidate_target": "0xfffffff00a8e4c2c",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry8isParentEPS_PK15IORegistryPlaneb"
+      ]
+    },
+    {
+      "slot": 53,
+      "reference_name": "__ZNK15IORegistryEntry7inPlaneEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e4a20",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry7inPlaneEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 54,
+      "reference_name": "__ZNK15IORegistryEntry8getDepthEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e483c",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry8getDepthEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 55,
+      "reference_name": "__ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e43e8",
+      "kernel_names": [
+        "__ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 56,
+      "reference_name": "__ZN15IORegistryEntry16detachFromParentEPS_PK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e4218",
+      "kernel_names": [
+        "__ZN15IORegistryEntry16detachFromParentEPS_PK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 57,
+      "reference_name": "__ZN15IORegistryEntry13attachToChildEPS_PK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e406c",
+      "kernel_names": [
+        "__ZN15IORegistryEntry13attachToChildEPS_PK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 58,
+      "reference_name": "__ZN15IORegistryEntry15detachFromChildEPS_PK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e3e9c",
+      "kernel_names": [
+        "__ZN15IORegistryEntry15detachFromChildEPS_PK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 59,
+      "reference_name": "__ZN15IORegistryEntry11detachAboveEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e3d90",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11detachAboveEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 60,
+      "reference_name": "__ZN15IORegistryEntry9detachAllEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e3238",
+      "kernel_names": [
+        "__ZN15IORegistryEntry9detachAllEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 61,
+      "reference_name": "__ZNK15IORegistryEntry7getNameEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e3114",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry7getNameEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 62,
+      "reference_name": "__ZNK15IORegistryEntry8copyNameEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e2ff4",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry8copyNameEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 63,
+      "reference_name": "__ZNK15IORegistryEntry12compareNamesEP8OSObjectPP8OSString",
+      "candidate_target": "0xfffffff00a8e2df8",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12compareNamesEP8OSObjectPP8OSString"
+      ]
+    },
+    {
+      "slot": 64,
+      "reference_name": "__ZNK15IORegistryEntry11compareNameEP8OSStringPS1_",
+      "candidate_target": "0xfffffff00a8e2d18",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry11compareNameEP8OSStringPS1_"
+      ]
+    },
+    {
+      "slot": 65,
+      "reference_name": "__ZN15IORegistryEntry7setNameEPK8OSSymbolPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e2c14",
+      "kernel_names": [
+        "__ZN15IORegistryEntry7setNameEPK8OSSymbolPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 66,
+      "reference_name": "__ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e2b6c",
+      "kernel_names": [
+        "__ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 67,
+      "reference_name": "__ZNK15IORegistryEntry11getLocationEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e2ae0",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry11getLocationEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 68,
+      "reference_name": "__ZNK15IORegistryEntry12copyLocationEPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e2a0c",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry12copyLocationEPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 69,
+      "reference_name": "__ZN15IORegistryEntry11setLocationEPK8OSSymbolPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e2964",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setLocationEPK8OSSymbolPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 70,
+      "reference_name": "__ZN15IORegistryEntry11setLocationEPKcPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e28bc",
+      "kernel_names": [
+        "__ZN15IORegistryEntry11setLocationEPKcPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 71,
+      "reference_name": "__ZNK15IORegistryEntry7getPathEPcPiPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e1f84",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry7getPathEPcPiPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 72,
+      "reference_name": "__ZNK15IORegistryEntry16getPathComponentEPcPiPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8e1e30",
+      "kernel_names": [
+        "__ZNK15IORegistryEntry16getPathComponentEPcPiPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 73,
+      "reference_name": "__ZN15IORegistryEntry13childFromPathEPKcPK15IORegistryPlanePcPi",
+      "candidate_target": "0xfffffff00a8e1664",
+      "kernel_names": [
+        "__ZN15IORegistryEntry13childFromPathEPKcPK15IORegistryPlanePcPi"
+      ]
+    },
+    {
+      "slot": 74,
+      "reference_name": "__ZN9IOService4initEP15IORegistryEntryPK15IORegistryPlane",
+      "candidate_target": "0xfffffff00a8fda8c",
+      "kernel_names": [
+        "__ZN9IOService4initEP15IORegistryEntryPK15IORegistryPlane"
+      ]
+    },
+    {
+      "slot": 75,
+      "reference_name": "__ZN9IOService16requestTerminateEPS_j",
+      "candidate_target": "0xfffffff00a8fd9e8",
+      "kernel_names": [
+        "__ZN9IOService16requestTerminateEPS_j"
+      ]
+    },
+    {
+      "slot": 76,
+      "reference_name": "__ZN9IOService13willTerminateEPS_j",
+      "candidate_target": "0xfffffff00a8fd958",
+      "kernel_names": [
+        "__ZN9IOService13willTerminateEPS_j"
+      ]
+    },
+    {
+      "slot": 77,
+      "reference_name": "__ZN9IOService12didTerminateEPS_jPb",
+      "candidate_target": "0xfffffff00a8fd7e8",
+      "kernel_names": [
+        "__ZN9IOService12didTerminateEPS_jPb"
+      ]
+    },
+    {
+      "slot": 78,
+      "reference_name": "__ZN9IOService15nextIdleTimeoutEyyj",
+      "candidate_target": "0xfffffff00a925b94",
+      "kernel_names": [
+        "__ZN9IOService15nextIdleTimeoutEyyj"
+      ]
+    },
+    {
+      "slot": 79,
+      "reference_name": "__ZN9IOService18systemWillShutdownEj",
+      "candidate_target": "0xfffffff00a927210",
+      "kernel_names": [
+        "__ZN9IOService18systemWillShutdownEj"
+      ]
+    },
+    {
+      "slot": 80,
+      "reference_name": "__ZN9IOService22copyClientWithCategoryEPK8OSSymbol",
+      "candidate_target": "0xfffffff00a8fd660",
+      "kernel_names": [
+        "__ZN9IOService22copyClientWithCategoryEPK8OSSymbol"
+      ]
+    },
+    {
+      "slot": 81,
+      "reference_name": "__ZN9IOService15configureReportEP19IOReportChannelListjPvS2_",
+      "candidate_target": "0xfffffff00a8fd394",
+      "kernel_names": [
+        "__ZN9IOService15configureReportEP19IOReportChannelListjPvS2_"
+      ]
+    },
+    {
+      "slot": 82,
+      "reference_name": "__ZN9IOService12updateReportEP19IOReportChannelListjPvS2_",
+      "candidate_target": "0xfffffff00a8fd0c4",
+      "kernel_names": [
+        "__ZN9IOService12updateReportEP19IOReportChannelListjPvS2_"
+      ]
+    },
+    {
+      "slot": 83,
+      "reference_name": "__ZNK9IOService8getStateEv",
+      "candidate_target": "0xfffffff00a8fd0bc",
+      "kernel_names": [
+        "__ZNK9IOService8getStateEv"
+      ]
+    },
+    {
+      "slot": 84,
+      "reference_name": "__ZN9IOService15registerServiceEj",
+      "candidate_target": "0xfffffff00a8f60e8",
+      "kernel_names": [
+        "__ZN9IOService15registerServiceEj"
+      ]
+    },
+    {
+      "slot": 85,
+      "reference_name": "__ZN9IOService5probeEPS_Pi",
+      "candidate_target": "0xfffffff00a8f60e4",
+      "kernel_names": [
+        "__ZN9IOService5probeEPS_Pi"
+      ]
+    },
+    {
+      "slot": 86,
+      "reference_name": "__ZN9IOService5startEPS_",
+      "candidate_target": "0xfffffff00a8f6010",
+      "kernel_names": [
+        "__ZN9IOService5startEPS_"
+      ]
+    },
+    {
+      "slot": 87,
+      "reference_name": "__ZN9IOService4stopEPS_",
+      "candidate_target": "0xfffffff00a8f5fec",
+      "kernel_names": [
+        "__ZN9IOService4stopEPS_"
+      ]
+    },
+    {
+      "slot": 88,
+      "reference_name": "__ZN9IOService4openEPS_jPv",
+      "candidate_target": "0xfffffff00a8f5e3c",
+      "kernel_names": [
+        "__ZN9IOService4openEPS_jPv"
+      ]
+    },
+    {
+      "slot": 89,
+      "reference_name": "__ZN9IOService5closeEPS_j",
+      "candidate_target": "0xfffffff00a8f5bf4",
+      "kernel_names": [
+        "__ZN9IOService5closeEPS_j"
+      ]
+    },
+    {
+      "slot": 90,
+      "reference_name": "__ZNK9IOService6isOpenEPKS_",
+      "candidate_target": "0xfffffff00a8f5b38",
+      "kernel_names": [
+        "__ZNK9IOService6isOpenEPKS_"
+      ]
+    },
+    {
+      "slot": 91,
+      "reference_name": "__ZN9IOService10handleOpenEPS_jPv",
+      "candidate_target": "0xfffffff00a8f5aac",
+      "kernel_names": [
+        "__ZN9IOService10handleOpenEPS_jPv"
+      ]
+    },
+    {
+      "slot": 92,
+      "reference_name": "__ZN9IOService11handleCloseEPS_j",
+      "candidate_target": "0xfffffff00a8f5a94",
+      "kernel_names": [
+        "__ZN9IOService11handleCloseEPS_j"
+      ]
+    },
+    {
+      "slot": 93,
+      "reference_name": "__ZNK9IOService12handleIsOpenEPKS_",
+      "candidate_target": "0xfffffff00a8f5a74",
+      "kernel_names": [
+        "__ZNK9IOService12handleIsOpenEPKS_"
+      ]
+    },
+    {
+      "slot": 94,
+      "reference_name": "__ZN9IOService9terminateEj",
+      "candidate_target": "0xfffffff00a8f49e8",
+      "kernel_names": [
+        "__ZN9IOService9terminateEj"
+      ]
+    },
+    {
+      "slot": 95,
+      "reference_name": "__ZN9IOService8finalizeEj",
+      "candidate_target": "0xfffffff00a8f446c",
+      "kernel_names": [
+        "__ZN9IOService8finalizeEj"
+      ]
+    },
+    {
+      "slot": 96,
+      "reference_name": "__ZN9IOService18lockForArbitrationEb",
+      "candidate_target": "0xfffffff00a8f3f88",
+      "kernel_names": [
+        "__ZN9IOService18lockForArbitrationEb"
+      ]
+    },
+    {
+      "slot": 97,
+      "reference_name": "__ZN9IOService20unlockForArbitrationEv",
+      "candidate_target": "0xfffffff00a8f3d4c",
+      "kernel_names": [
+        "__ZN9IOService20unlockForArbitrationEv"
+      ]
+    },
+    {
+      "slot": 98,
+      "reference_name": "__ZN9IOService15terminateClientEPS_j",
+      "candidate_target": "0xfffffff00a8f3ca4",
+      "kernel_names": [
+        "__ZN9IOService15terminateClientEPS_j"
+      ]
+    },
+    {
+      "slot": 99,
+      "reference_name": "__ZN9IOService12getBusyStateEv",
+      "candidate_target": "0xfffffff00a8f3c98",
+      "kernel_names": [
+        "__ZN9IOService12getBusyStateEv"
+      ]
+    },
+    {
+      "slot": 100,
+      "reference_name": "__ZN9IOService10adjustBusyEi",
+      "candidate_target": "0xfffffff00a8f3bf4",
+      "kernel_names": [
+        "__ZN9IOService10adjustBusyEi"
+      ]
+    },
+    {
+      "slot": 101,
+      "reference_name": "__ZN9IOService18matchPropertyTableEP12OSDictionaryPi",
+      "candidate_target": "0xfffffff00a8f3bd0",
+      "kernel_names": [
+        "__ZN9IOService18matchPropertyTableEP12OSDictionaryPi"
+      ]
+    },
+    {
+      "slot": 102,
+      "reference_name": "__ZN9IOService18matchPropertyTableEP12OSDictionary",
+      "candidate_target": "0xfffffff00a8f3bc8",
+      "kernel_names": [
+        "__ZN9IOService18matchPropertyTableEP12OSDictionary"
+      ]
+    },
+    {
+      "slot": 103,
+      "reference_name": "__ZN9IOService13matchLocationEPS_",
+      "candidate_target": "0xfffffff00a8f3b40",
+      "kernel_names": [
+        "__ZN9IOService13matchLocationEPS_"
+      ]
+    },
+    {
+      "slot": 104,
+      "reference_name": "__ZN9IOService17addNeededResourceEPKc",
+      "candidate_target": "0xfffffff00a8f38c0",
+      "kernel_names": [
+        "__ZN9IOService17addNeededResourceEPKc"
+      ]
+    },
+    {
+      "slot": 105,
+      "reference_name": "__ZN9IOService15comparePropertyEP12OSDictionaryPKc",
+      "candidate_target": "0xfffffff00a8f37d4",
+      "kernel_names": [
+        "__ZN9IOService15comparePropertyEP12OSDictionaryPKc"
+      ]
+    },
+    {
+      "slot": 106,
+      "reference_name": "__ZN9IOService15comparePropertyEP12OSDictionaryPK8OSString",
+      "candidate_target": "0xfffffff00a8f36e8",
+      "kernel_names": [
+        "__ZN9IOService15comparePropertyEP12OSDictionaryPK8OSString"
+      ]
+    },
+    {
+      "slot": 107,
+      "reference_name": "__ZN9IOService17comparePropertiesEP12OSDictionaryP12OSCollection",
+      "candidate_target": "0xfffffff00a8f3568",
+      "kernel_names": [
+        "__ZN9IOService17comparePropertiesEP12OSDictionaryP12OSCollection"
+      ]
+    },
+    {
+      "slot": 108,
+      "reference_name": "__ZN9IOService6attachEPS_",
+      "candidate_target": "0xfffffff00a8f30b0",
+      "kernel_names": [
+        "__ZN9IOService6attachEPS_"
+      ]
+    },
+    {
+      "slot": 109,
+      "reference_name": "__ZN9IOService6detachEPS_",
+      "candidate_target": "0xfffffff00a8ed8fc",
+      "kernel_names": [
+        "__ZN9IOService6detachEPS_"
+      ]
+    },
+    {
+      "slot": 110,
+      "reference_name": "__ZNK9IOService11getProviderEv",
+      "candidate_target": "0xfffffff00a8ed878",
+      "kernel_names": [
+        "__ZNK9IOService11getProviderEv"
+      ]
+    },
+    {
+      "slot": 111,
+      "reference_name": "__ZNK9IOService11getWorkLoopEv",
+      "candidate_target": "0xfffffff00a8ed804",
+      "kernel_names": [
+        "__ZNK9IOService11getWorkLoopEv"
+      ]
+    },
+    {
+      "slot": 112,
+      "reference_name": "__ZNK9IOService19getProviderIteratorEv",
+      "candidate_target": "0xfffffff00a8ed7d8",
+      "kernel_names": [
+        "__ZNK9IOService19getProviderIteratorEv"
+      ]
+    },
+    {
+      "slot": 113,
+      "reference_name": "__ZNK9IOService23getOpenProviderIteratorEv",
+      "candidate_target": "0xfffffff00a8ed680",
+      "kernel_names": [
+        "__ZNK9IOService23getOpenProviderIteratorEv"
+      ]
+    },
+    {
+      "slot": 114,
+      "reference_name": "__ZNK9IOService9getClientEv",
+      "candidate_target": "0xfffffff00a8ed654",
+      "kernel_names": [
+        "__ZNK9IOService9getClientEv"
+      ]
+    },
+    {
+      "slot": 115,
+      "reference_name": "__ZNK9IOService17getClientIteratorEv",
+      "candidate_target": "0xfffffff00a8ed628",
+      "kernel_names": [
+        "__ZNK9IOService17getClientIteratorEv"
+      ]
+    },
+    {
+      "slot": 116,
+      "reference_name": "__ZNK9IOService21getOpenClientIteratorEv",
+      "candidate_target": "0xfffffff00a8ed1c4",
+      "kernel_names": [
+        "__ZNK9IOService21getOpenClientIteratorEv"
+      ]
+    },
+    {
+      "slot": 117,
+      "reference_name": "__ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_",
+      "candidate_target": "0xfffffff00a8ecd5c",
+      "kernel_names": [
+        "__ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_"
+      ]
+    },
+    {
+      "slot": 118,
+      "reference_name": "__ZN9IOService20callPlatformFunctionEPKcbPvS2_S2_S2_",
+      "candidate_target": "0xfffffff00a8ecc8c",
+      "kernel_names": [
+        "__ZN9IOService20callPlatformFunctionEPKcbPvS2_S2_S2_"
+      ]
+    },
+    {
+      "slot": 119,
+      "reference_name": "__ZN9IOService12getResourcesEv",
+      "candidate_target": "0xfffffff00a8ecc84",
+      "kernel_names": [
+        "__ZN9IOService12getResourcesEv"
+      ]
+    },
+    {
+      "slot": 120,
+      "reference_name": "__ZN9IOService20getDeviceMemoryCountEv",
+      "candidate_target": "0xfffffff00a8ecbc4",
+      "kernel_names": [
+        "__ZN9IOService20getDeviceMemoryCountEv"
+      ]
+    },
+    {
+      "slot": 121,
+      "reference_name": "__ZN9IOService24getDeviceMemoryWithIndexEj",
+      "candidate_target": "0xfffffff00a8ecae8",
+      "kernel_names": [
+        "__ZN9IOService24getDeviceMemoryWithIndexEj"
+      ]
+    },
+    {
+      "slot": 122,
+      "reference_name": "__ZN9IOService24mapDeviceMemoryWithIndexEjj",
+      "candidate_target": "0xfffffff00a8eca68",
+      "kernel_names": [
+        "__ZN9IOService24mapDeviceMemoryWithIndexEjj"
+      ]
+    },
+    {
+      "slot": 123,
+      "reference_name": "__ZN9IOService15getDeviceMemoryEv",
+      "candidate_target": "0xfffffff00a8ec9dc",
+      "kernel_names": [
+        "__ZN9IOService15getDeviceMemoryEv"
+      ]
+    },
+    {
+      "slot": 124,
+      "reference_name": "__ZN9IOService15setDeviceMemoryEP7OSArray",
+      "candidate_target": "0xfffffff00a8ec9b4",
+      "kernel_names": [
+        "__ZN9IOService15setDeviceMemoryEP7OSArray"
+      ]
+    },
+    {
+      "slot": 125,
+      "reference_name": "__ZN9IOService17registerInterruptEiP8OSObjectPFvS1_PvPS_iES2_",
+      "candidate_target": "0xfffffff00a8ec8b8",
+      "kernel_names": [
+        "__ZN9IOService17registerInterruptEiP8OSObjectPFvS1_PvPS_iES2_"
+      ]
+    },
+    {
+      "slot": 126,
+      "reference_name": "__ZN9IOService19unregisterInterruptEi",
+      "candidate_target": "0xfffffff00a8ec7f8",
+      "kernel_names": [
+        "__ZN9IOService19unregisterInterruptEi"
+      ]
+    },
+    {
+      "slot": 127,
+      "reference_name": "__ZN9IOService16getInterruptTypeEiPi",
+      "candidate_target": "0xfffffff00a8ec718",
+      "kernel_names": [
+        "__ZN9IOService16getInterruptTypeEiPi"
+      ]
+    },
+    {
+      "slot": 128,
+      "reference_name": "__ZN9IOService15enableInterruptEi",
+      "candidate_target": "0xfffffff00a8ec66c",
+      "kernel_names": [
+        "__ZN9IOService15enableInterruptEi"
+      ]
+    },
+    {
+      "slot": 129,
+      "reference_name": "__ZN9IOService16disableInterruptEi",
+      "candidate_target": "0xfffffff00a8ec5c0",
+      "kernel_names": [
+        "__ZN9IOService16disableInterruptEi"
+      ]
+    },
+    {
+      "slot": 130,
+      "reference_name": "__ZN9IOService14causeInterruptEi",
+      "candidate_target": "0xfffffff00a8ec1f8",
+      "kernel_names": [
+        "__ZN9IOService14causeInterruptEi"
+      ]
+    },
+    {
+      "slot": 131,
+      "reference_name": "__ZN9IOService12requestProbeEj",
+      "candidate_target": "0xfffffff00a8ec1ec",
+      "kernel_names": [
+        "__ZN9IOService12requestProbeEj"
+      ]
+    },
+    {
+      "slot": 132,
+      "reference_name": "__ZN9IOService7messageEjPS_Pv",
+      "candidate_target": "0xfffffff00a8ec1e0",
+      "kernel_names": [
+        "__ZN9IOService7messageEjPS_Pv"
+      ]
+    },
+    {
+      "slot": 133,
+      "reference_name": "__ZN9IOService13messageClientEjP8OSObjectPvm",
+      "candidate_target": "0xfffffff00a8ebdb8",
+      "kernel_names": [
+        "__ZN9IOService13messageClientEjP8OSObjectPvm"
+      ]
+    },
+    {
+      "slot": 134,
+      "reference_name": "__ZN9IOService14messageClientsEjPvm",
+      "candidate_target": "0xfffffff00a8ebcdc",
+      "kernel_names": [
+        "__ZN9IOService14messageClientsEjPvm"
+      ]
+    },
+    {
+      "slot": 135,
+      "reference_name": "__ZN9IOService16registerInterestEPK8OSSymbolPFiPvS3_jPS_S3_mES3_S3_",
+      "candidate_target": "0xfffffff00a8eb2ac",
+      "kernel_names": [
+        "__ZN9IOService16registerInterestEPK8OSSymbolPFiPvS3_jPS_S3_mES3_S3_"
+      ]
+    },
+    {
+      "slot": 136,
+      "reference_name": "__ZN9IOService16applyToProvidersEPFvPS_PvES1_",
+      "candidate_target": "0xfffffff00a8eb280",
+      "kernel_names": [
+        "__ZN9IOService16applyToProvidersEPFvPS_PvES1_"
+      ]
+    },
+    {
+      "slot": 137,
+      "reference_name": "__ZN9IOService14applyToClientsEPFvPS_PvES1_",
+      "candidate_target": "0xfffffff00a8eb254",
+      "kernel_names": [
+        "__ZN9IOService14applyToClientsEPFvPS_PvES1_"
+      ]
+    },
+    {
+      "slot": 138,
+      "reference_name": "__ZN9IOService17applyToInterestedEPK8OSSymbolPFvP8OSObjectPvES5_",
+      "candidate_target": "0xfffffff00a8eae58",
+      "kernel_names": [
+        "__ZN9IOService17applyToInterestedEPK8OSSymbolPFvP8OSObjectPvES5_"
+      ]
+    },
+    {
+      "slot": 139,
+      "reference_name": "__ZN9IOService23acknowledgeNotificationEPvj",
+      "candidate_target": "0xfffffff00a8eae4c",
+      "kernel_names": [
+        "__ZN9IOService23acknowledgeNotificationEPvj"
+      ]
+    },
+    {
+      "slot": 140,
+      "reference_name": "__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient",
+      "candidate_target": "0xfffffff00a8eaa94",
+      "kernel_names": [
+        "__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient"
+      ]
+    },
+    {
+      "slot": 141,
+      "reference_name": "__ZN9IOService13newUserClientEP4taskPvjPP12IOUserClient",
+      "candidate_target": "0xfffffff00a8eaa88",
+      "kernel_names": [
+        "__ZN9IOService13newUserClientEP4taskPvjPP12IOUserClient"
+      ]
+    },
+    {
+      "slot": 142,
+      "reference_name": "__ZN9IOService16stringFromReturnEi",
+      "candidate_target": "0xfffffff00a8eaa0c",
+      "kernel_names": [
+        "__ZN9IOService16stringFromReturnEi"
+      ]
+    },
+    {
+      "slot": 143,
+      "reference_name": "__ZN9IOService15errnoFromReturnEi",
+      "candidate_target": "0xfffffff00a8ea864",
+      "kernel_names": [
+        "__ZN9IOService15errnoFromReturnEi"
+      ]
+    },
+    {
+      "slot": 144,
+      "reference_name": "__ZN9IOService6PMinitEv",
+      "candidate_target": "0xfffffff00a90fc98",
+      "kernel_names": [
+        "__ZN9IOService6PMinitEv"
+      ]
+    },
+    {
+      "slot": 145,
+      "reference_name": "__ZN9IOService6PMstopEv",
+      "candidate_target": "0xfffffff00a922c80",
+      "kernel_names": [
+        "__ZN9IOService6PMstopEv"
+      ]
+    },
+    {
+      "slot": 146,
+      "reference_name": "__ZN9IOService10joinPMtreeEPS_",
+      "candidate_target": "0xfffffff00a922c4c",
+      "kernel_names": [
+        "__ZN9IOService10joinPMtreeEPS_"
+      ]
+    },
+    {
+      "slot": 147,
+      "reference_name": "__ZN9IOService19registerPowerDriverEPS_P14IOPMPowerStatem",
+      "candidate_target": "0xfffffff00a923df4",
+      "kernel_names": [
+        "__ZN9IOService19registerPowerDriverEPS_P14IOPMPowerStatem"
+      ]
+    },
+    {
+      "slot": 148,
+      "reference_name": "__ZN9IOService23requestPowerDomainStateEmP17IOPowerConnectionm",
+      "candidate_target": "0xfffffff00a924a74",
+      "kernel_names": [
+        "__ZN9IOService23requestPowerDomainStateEmP17IOPowerConnectionm"
+      ]
+    },
+    {
+      "slot": 149,
+      "reference_name": "__ZN9IOService14activityTickleEmm",
+      "candidate_target": "0xfffffff00a92594c",
+      "kernel_names": [
+        "__ZN9IOService14activityTickleEmm"
+      ]
+    },
+    {
+      "slot": 150,
+      "reference_name": "__ZN9IOService17setAggressivenessEmm",
+      "candidate_target": "0xfffffff00a925bf4",
+      "kernel_names": [
+        "__ZN9IOService17setAggressivenessEmm"
+      ]
+    },
+    {
+      "slot": 151,
+      "reference_name": "__ZN9IOService17getAggressivenessEmPm",
+      "candidate_target": "0xfffffff00a925bfc",
+      "kernel_names": [
+        "__ZN9IOService17getAggressivenessEmPm"
+      ]
+    },
+    {
+      "slot": 152,
+      "reference_name": "__ZN9IOService13addPowerChildEPS_",
+      "candidate_target": "0xfffffff00a923028",
+      "kernel_names": [
+        "__ZN9IOService13addPowerChildEPS_"
+      ]
+    },
+    {
+      "slot": 153,
+      "reference_name": "__ZN9IOService16removePowerChildEP17IOPowerConnection",
+      "candidate_target": "0xfffffff00a923bb4",
+      "kernel_names": [
+        "__ZN9IOService16removePowerChildEP17IOPowerConnection"
+      ]
+    },
+    {
+      "slot": 154,
+      "reference_name": "__ZN9IOService18setIdleTimerPeriodEm",
+      "candidate_target": "0xfffffff00a9259c4",
+      "kernel_names": [
+        "__ZN9IOService18setIdleTimerPeriodEm"
+      ]
+    },
+    {
+      "slot": 155,
+      "reference_name": "__ZN9IOService13setPowerStateEmPS_",
+      "candidate_target": "0xfffffff00a927098",
+      "kernel_names": [
+        "__ZN9IOService13setPowerStateEmPS_"
+      ]
+    },
+    {
+      "slot": 156,
+      "reference_name": "__ZN9IOService27maxCapabilityForDomainStateEm",
+      "candidate_target": "0xfffffff00a9270a0",
+      "kernel_names": [
+        "__ZN9IOService27maxCapabilityForDomainStateEm"
+      ]
+    },
+    {
+      "slot": 157,
+      "reference_name": "__ZN9IOService31initialPowerStateForDomainStateEm",
+      "candidate_target": "0xfffffff00a927110",
+      "kernel_names": [
+        "__ZN9IOService31initialPowerStateForDomainStateEm"
+      ]
+    },
+    {
+      "slot": 158,
+      "reference_name": "__ZN9IOService24powerStateForDomainStateEm",
+      "candidate_target": "0xfffffff00a92718c",
+      "kernel_names": [
+        "__ZN9IOService24powerStateForDomainStateEm"
+      ]
+    },
+    {
+      "slot": 159,
+      "reference_name": "__ZN9IOService22powerStateWillChangeToEmmPS_",
+      "candidate_target": "0xfffffff00a9271fc",
+      "kernel_names": [
+        "__ZN9IOService22powerStateWillChangeToEmmPS_"
+      ]
+    },
+    {
+      "slot": 160,
+      "reference_name": "__ZN9IOService21powerStateDidChangeToEmmPS_",
+      "candidate_target": "0xfffffff00a927204",
+      "kernel_names": [
+        "__ZN9IOService21powerStateDidChangeToEmmPS_"
+      ]
+    },
+    {
+      "slot": 161,
+      "reference_name": "__ZN9IOService13askChangeDownEm",
+      "candidate_target": "0xfffffff00a925c70",
+      "kernel_names": [
+        "__ZN9IOService13askChangeDownEm"
+      ]
+    },
+    {
+      "slot": 162,
+      "reference_name": "__ZN9IOService14tellChangeDownEm",
+      "candidate_target": "0xfffffff00a925c7c",
+      "kernel_names": [
+        "__ZN9IOService14tellChangeDownEm"
+      ]
+    },
+    {
+      "slot": 163,
+      "reference_name": "__ZN9IOService16tellNoChangeDownEm",
+      "candidate_target": "0xfffffff00a925c88",
+      "kernel_names": [
+        "__ZN9IOService16tellNoChangeDownEm"
+      ]
+    },
+    {
+      "slot": 164,
+      "reference_name": "__ZN9IOService12tellChangeUpEm",
+      "candidate_target": "0xfffffff00a9263c4",
+      "kernel_names": [
+        "__ZN9IOService12tellChangeUpEm"
+      ]
+    },
+    {
+      "slot": 165,
+      "reference_name": "__ZN9IOService16allowPowerChangeEm",
+      "candidate_target": "0xfffffff00a9263d0",
+      "kernel_names": [
+        "__ZN9IOService16allowPowerChangeEm"
+      ]
+    },
+    {
+      "slot": 166,
+      "reference_name": "__ZN9IOService17cancelPowerChangeEm",
+      "candidate_target": "0xfffffff00a926460",
+      "kernel_names": [
+        "__ZN9IOService17cancelPowerChangeEm"
+      ]
+    },
+    {
+      "slot": 167,
+      "reference_name": "__ZN9IOService15powerChangeDoneEm",
+      "candidate_target": "0xfffffff00a92720c",
+      "kernel_names": [
+        "__ZN9IOService15powerChangeDoneEm"
+      ]
+    },
+    {
+      "slot": 168,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 169,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 170,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 171,
+      "reference_name": "__ZN20IOBlockStorageDevice18doSynchronizeCacheEv",
+      "candidate_target": "0xfffffff009bbc78c",
+      "kernel_names": []
+    },
+    {
+      "slot": 172,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 173,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 174,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 175,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 176,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 177,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 178,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 179,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 180,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 181,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 182,
+      "reference_name": "__ZN20IOBlockStorageDevice18getWriteCacheStateEPb",
+      "candidate_target": "0xfffffff009bbc73c",
+      "kernel_names": []
+    },
+    {
+      "slot": 183,
+      "reference_name": "__ZN20IOBlockStorageDevice18setWriteCacheStateEb",
+      "candidate_target": "0xfffffff009bbc74c",
+      "kernel_names": []
+    },
+    {
+      "slot": 184,
+      "reference_name": "___cxa_pure_virtual",
+      "candidate_target": "0xfffffff00aa3ae90",
+      "kernel_names": [
+        "___cxa_pure_virtual"
+      ]
+    },
+    {
+      "slot": 185,
+      "reference_name": "__ZN20IOBlockStorageDevice11requestIdleEv",
+      "candidate_target": "0xfffffff009bbc75c",
+      "kernel_names": []
+    },
+    {
+      "slot": 186,
+      "reference_name": "__ZN20IOBlockStorageDevice7doUnmapEP26IOBlockStorageDeviceExtentjj",
+      "candidate_target": "0xfffffff009bbc76c",
+      "kernel_names": []
+    },
+    {
+      "slot": 187,
+      "reference_name": "__ZN20IOBlockStorageDevice13doSetPriorityEP26IOBlockStorageDeviceExtentjh",
+      "candidate_target": "0xfffffff009bbc77c",
+      "kernel_names": []
+    },
+    {
+      "slot": 188,
+      "reference_name": "__ZN20IOBlockStorageDevice13doSynchronizeEyyj",
+      "candidate_target": "0xfffffff009bbc79c",
+      "kernel_names": []
+    },
+    {
+      "slot": 189,
+      "reference_name": "__ZN20IOBlockStorageDevice20doGetProvisionStatusEyyPjP35IOBlockStorageProvisionDeviceExtenty",
+      "candidate_target": "0xfffffff009bbc7d0",
+      "kernel_names": []
+    }
+  ],
+  "live_instance_sizes": "checked on the phone by Sdm845UfsProbe"
+}

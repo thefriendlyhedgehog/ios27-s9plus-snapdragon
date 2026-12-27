@@ -1,0 +1,15 @@
+/dts-v1/;
+/*
+ * Appended to the gzipped U-Boot so Samsung's ABL has a DTB to load and fix
+ * up. It carries no msm-id/board-id, so no dtbo overlay gets matched to it;
+ * U-Boot only reads the /memory ranges ABL fills in. Same trick as the
+ * postmarketOS samsung-starqltechn port.
+ */
+/ {
+	memory {
+		/* We expect the bootloader to fill in the size */
+		reg = <0 0 0 0>;
+	};
+
+	chosen { };
+};

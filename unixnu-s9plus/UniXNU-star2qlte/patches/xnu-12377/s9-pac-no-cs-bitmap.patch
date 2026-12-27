@@ -1,0 +1,37 @@
+S9+ 24B156: the code-signing validation bitmap let re-read code pages skip the PAC page-in rewrite (m4-ios27-g5p..g5v).
+
+This kernel is built with CHECK_CS_VALIDATION_BITMAP (config_cs_validation_bitmap, MASTER.arm64.bcm2837). When a page of a
+signed file passes validation, vm_page_validate_cs_mapped_slow sets its bit in the vnode pager's bitmap; when the page is later
+evicted and read in again, vm_page_validate_cs_fast finds the bit and marks the fresh copy validated without hashing it. The
+PAC page-in rewrite (bsd/kern/s9_pac_pagein.c) and cs_text_fixup_page run only in the slow path, so every re-read page of arm64e
+code reached processes as it is on disk, and the trap net (s9-pac-trap-emulate.patch) emulated its PAC words one call at a time:
+1.7 M in g5p, 7.5 M in g5s, after app-heavy runs had pushed daemons' text out of memory. Short or idle runs had none.
+
+s9-pac-trap-repair.patch found it: g5t's 6,438 repaired pages were all validated and untainted with every rule word in place; in
+g5u none of them had been rewritten and lost (a mark per rewritten page, and even pages cleaned to DRAM as an A/B test); in g5v
+none had been validated by the slow path, a UPL commit or vm_page_relocate. The bitmap shortcut is the remaining writer.
+
+The shortcut now always fails, so every page-in of signed code is hashed and rewritten again. The bitmap is still set (its bits
+go unread). The hashing costs a 4 KiB SHA-256 per re-read page, against the read itself.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -8879,10 +8879,14 @@
+ #if CHECK_CS_VALIDATION_BITMAP
+ 	kern_return_t kr;
+ 
+-	kr = vnode_pager_cs_check_validation_bitmap(
+-		object->pager,
+-		page->vmp_offset + object->paging_offset,
+-		CS_BITMAP_CHECK);
++	/*
++	 * S9+ (s9-pac-no-cs-bitmap.patch): never take the validation bitmap's word for a page. A page that passed once has its bit
++	 * set (CS_BITMAP_SET below), and when that page is evicted and read in again this shortcut marked the fresh copy validated
++	 * without hashing it, so vm_page_validate_cs_mapped_slow, where the PAC page-in rewrite (bsd/kern/s9_pac_pagein.c) and
++	 * cs_text_fixup_page edit a page, never saw it: the re-read arm64e code reached processes as it is on disk.
++	 */
++	kr = KERN_FAILURE;
++	(void)vnode_pager_cs_check_validation_bitmap;
+ 	if (kr == KERN_SUCCESS) {
+ 		page->vmp_cs_validated = VMP_CS_ALL_TRUE;
+ 		page->vmp_cs_tainted = VMP_CS_ALL_FALSE;

@@ -1,0 +1,39 @@
+s9-text-fixup-dense: room for 105 text fixups instead of 64 in the same 7 KB (the kernel's __DATA is full). A name here is at most
+a cache file's 27 characters and an offset is under 4 GB, so an entry takes 68 bytes instead of 112. CoreAudio's 24 MHz host clock
+needs the room (UniXNU-star2qlte/board.toml, text_fixups).
+
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -6282,11 +6282,11 @@
+  * the original bytes match, so a different file or build is left alone.
+  */
+ #include <pexpert/device_tree.h>
+-#define CS_TEXT_FIXUP_MAX 64
++#define CS_TEXT_FIXUP_MAX 105
+ #define CS_TEXT_FIXUP_BYTES 16
+ struct cs_text_fixup {
+-	char            name[64];
+-	uint64_t        offset;
++	char            name[28];
++	uint32_t        offset;
+ 	uint8_t         original[CS_TEXT_FIXUP_BYTES];
+ 	uint8_t         replacement[CS_TEXT_FIXUP_BYTES];
+ 	uint32_t        length;
+@@ -6352,7 +6352,7 @@
+ 		if (v < 0) {
+ 			return false;
+ 		}
+-		f->offset = f->offset << 4 | (uint64_t)v;
++		f->offset = f->offset << 4 | (uint32_t)v;
+ 	}
+ 	if (*s++ != ',') {
+ 		return false;
+@@ -6435,7 +6435,7 @@
+ 		memcpy(at, f->replacement, f->length);
+ 		written++;
+ 		if (os_atomic_inc(&cs_text_fixup_applied, relaxed) <= 16) {
+-			printf("text-fixup: %s+0x%llx (%u bytes) applied\n", f->name, f->offset, f->length);
++			printf("text-fixup: %s+0x%llx (%u bytes) applied\n", f->name, (uint64_t)f->offset, f->length);
+ 		}
+ 	}
+ 	return written;

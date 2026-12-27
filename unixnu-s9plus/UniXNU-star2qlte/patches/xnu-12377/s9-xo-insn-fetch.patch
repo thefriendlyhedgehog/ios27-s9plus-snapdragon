@@ -1,0 +1,65 @@
+S9+ 24B156 (M8): the EL0 undefined-instruction handler reads a trapped word from an execute-only page too.
+
+s9_undef_emulate fetched the word at the PC with copyin, which fails on a page mapped VM_PROT_EXECUTE alone, so the process
+died of SIGILL even when the word was a PAC instruction s9-pac-trap-emulate.patch can run. JavaScriptCore's write thunk is
+such a page: the Kryo 385 has no APRR, so JSC takes its separated W^X heap (24B156's initializeJITPageReservation), and
+jitWriteThunkGenerator's copy loop ends in retab (0xd65f0fff) on both its paths. The page is then vm_protect'ed to execute
+only and stored at g_config+0x358 (jitWriteSeparateHeaps), so every JIT write ends in a trap there. The handler now reads the
+word from the physical page the current pmap maps at the PC; the first 8 (then powers of two) are logged as "s9 xo fetch".
+
+--- a/osfmk/arm64/s9_undef_emulate.c
++++ b/osfmk/arm64/s9_undef_emulate.c
+@@ -299,6 +299,8 @@
+ #include <kern/thread.h>
+ #include <machine/atomic.h>
+ #include <machine/machine_routines.h>
++#include <vm/pmap.h>
++#include <vm/vm_map_xnu.h>
+ 
+ extern int proc_selfpid(void);
+ 
+@@ -443,6 +445,34 @@
+ }
+ 
+ /*
++ * S9+ (s9-xo-insn-fetch.patch): the trapped word of an execute-only page. copyin can't read one, so the handler used to give
++ * up and the process died of SIGILL. JavaScriptCore's write thunk is such a page: without APRR it takes the separated W^X heap
++ * (24B156 initializeJITPageReservation), emits jitWriteThunkGenerator's copy loop, whose two returns are retab (0xd65f0fff),
++ * and vm_protects that page to VM_PROT_EXECUTE alone before storing it at g_config+0x358. Every JIT write then ends in a
++ * trap there. The word is the one the core just failed to execute, so it is read from the physical page the current pmap maps
++ * at the PC; a page unmapped meanwhile gives no frame, and the process gets EXC_BAD_INSTRUCTION as before.
++ */
++static uint64_t s9_xo_fetches;
++
++static bool
++s9_xo_fetch(uint64_t pc, uint32_t *insn)
++{
++	if (pc & 3) {
++		return false;
++	}
++	ppnum_t pn = pmap_find_phys(current_map()->pmap, (addr64_t)pc);
++	if (pn == 0) {
++		return false;
++	}
++	*insn = (uint32_t)ml_phys_read_word((vm_offset_t)ptoa(pn) | (vm_offset_t)(pc & PAGE_MASK));
++	uint64_t n = os_atomic_inc(&s9_xo_fetches, relaxed);
++	if (n <= 8 || (n & (n - 1)) == 0) {
++		printf("s9 xo fetch #%llu: pid %d pc 0x%llx insn 0x%08x\n", n, proc_selfpid(), (unsigned long long)pc, *insn);
++	}
++	return true;
++}
++
++/*
+  * The EL0 hook (sleh_synchronous, ESR_EC_UNCATEGORIZED). True: the instruction was executed and the PC advanced.
+  * False: not ours; the caller raises EXC_BAD_INSTRUCTION as before.
+  */
+@@ -458,7 +488,8 @@
+ 	    !is_neon_saved_state64(&context->ns)) {
+ 		return false;
+ 	}
+-	if (copyin((user_addr_t)get_saved_state_pc(state), (char *)&insn, sizeof(insn)) != 0) {
++	if (copyin((user_addr_t)get_saved_state_pc(state), (char *)&insn, sizeof(insn)) != 0 &&
++	    !s9_xo_fetch((uint64_t)get_saved_state_pc(state), &insn)) {
+ 		return false;
+ 	}
+ 	if (s9_undef_classify(insn) == S9_EMU_NONE) {

@@ -1,0 +1,81 @@
+The shutdown's negative usecount on the root vnode: log it and survive it (iOS 27.2.1, 24B156; m4-ios27-root27, root37).
+
+Every reboot panicked "vnode_rele_ext: vp ... usecount -ve : -1. v_tag = 0, v_type = 8, v_flag = 84801" in reboot ->
+vfs_unmountall -> dounmount("/") -> apfs unmount -> vflush -> vclean -> vnode_update_identity, which drops a reclaimed
+vnode's v_parent reference: the parent was a root vnode (VROOT), already reclaimed (VBAD), with no usecount left. The
+SystemOS volume is union-mounted on "/" over it, and was unmounted just before.
+
+Two parts, both in vfs_subr.c:
+- under exec-log=2, every usecount change of the root file system's root vnode is logged with its callers (the first 160:
+  "s9rootvp: ref|rele VP OLD -> NEW by PROC[PID] at ..."), to find the release without a reference;
+- a release that would take a dead vnode (VL_DEAD or VBAD) below 0 leaves it at 0 and logs "s9rootvp: release of dead
+  vnode ... ignored" instead of panicking, so the shutdown completes. A live vnode still panics as before.
+
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -2325,6 +2325,36 @@
+  * Returns:	0			Success
+  *		ENOENT			No such file or directory [terminating]
+  */
++
++/*
++ * S9+ exec-log=2 (m4-ios27-root37): the shutdown panicked "vnode_rele_ext: usecount -ve" in vclean, dropping a reclaimed
++ * vnode's reference on its parent, a root vnode (VROOT, VBAD) that had already reached 0 under the SystemOS union mounted
++ * on "/". Every usecount change of the root file system's root vnode is logged with its callers (the first 160), to find
++ * the release that has no reference behind it.
++ */
++#include <kern/backtrace.h>
++extern const char *proc_best_name(proc_t p);
++extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
++static void
++s9_rootvp_watch(vnode_t vp, const char *what, int32_t old)
++{
++	static _Atomic int s9_events = 0;
++	int s9_exec_log = 0;
++	if (!(vp->v_flag & VROOT) || vp->v_mount == NULL || vp->v_mount == dead_mountp ||
++	    !(vp->v_mount->mnt_flag & MNT_ROOTFS)) {
++		return;
++	}
++	if (!PE_parse_boot_argn("exec-log", &s9_exec_log, sizeof(s9_exec_log)) || s9_exec_log < 2 ||
++	    os_atomic_inc_orig(&s9_events, relaxed) >= 160) {
++		return;
++	}
++	uintptr_t bt[6] = {};
++	backtrace(bt, 6, NULL, NULL);
++	printf("s9rootvp: %s %p %d -> %d by %s[%d] at %lx %lx %lx %lx\n", what, vp, old, os_atomic_load(&vp->v_usecount, relaxed),
++	    proc_best_name(current_proc()), proc_getpid(current_proc()), (unsigned long)bt[2], (unsigned long)bt[3],
++	    (unsigned long)bt[4], (unsigned long)bt[5]);
++}
++
+ int
+ vnode_ref_ext(vnode_t vp, int fmode, int flags)
+ {
+@@ -2353,7 +2383,8 @@
+ 	}
+ 
+ 	/* Enable atomic ops on v_usecount without the vnode lock */
+-	os_atomic_inc(&vp->v_usecount, relaxed);
++	int32_t s9_old_ref = os_atomic_inc_orig(&vp->v_usecount, relaxed);
++	s9_rootvp_watch(vp, "ref", s9_old_ref);
+ 
+ 	if (fmode & FWRITE) {
+ 		if (++vp->v_writecount <= 0) {
+@@ -2677,6 +2708,18 @@
+ #endif
+ 	/* Enable atomic ops on v_usecount without the vnode lock */
+ 	old_usecount = os_atomic_dec_orig(&vp->v_usecount, relaxed);
++	s9_rootvp_watch(vp, "rele", old_usecount);
++	/* S9+ (m4-ios27-root37): a dead vnode at 0 is left at 0 and reported, not a panic: the shutdown's vclean of a child
++	 * dropped its v_parent reference on a reclaimed root vnode that had none left. */
++	if (old_usecount < 1 && ((vp->v_lflag & VL_DEAD) || vp->v_type == VBAD)) {
++		os_atomic_inc(&vp->v_usecount, relaxed);
++		uintptr_t s9_bt[6] = {};
++		backtrace(s9_bt, 6, NULL, NULL);
++		printf("s9rootvp: release of dead vnode %p (type %d, flag %#x) at usecount %d ignored, at %lx %lx %lx %lx\n", vp,
++		    vp->v_type, vp->v_flag, old_usecount, (unsigned long)s9_bt[1], (unsigned long)s9_bt[2], (unsigned long)s9_bt[3],
++		    (unsigned long)s9_bt[4]);
++		goto done;
++	}
+ 	if (old_usecount < 1) {
+ 		/*
+ 		 * Because we allow atomic ops on usecount (in lookup only, under

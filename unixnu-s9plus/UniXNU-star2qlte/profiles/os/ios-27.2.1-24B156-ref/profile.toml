@@ -1,0 +1,132 @@
+# THE MATCHING REFERENCE of ios-27.2.1-24B156, not a bootable profile: the same OS, built arm64e, so its tree has arm64e
+# helper archives (corecrypto, pthread, ArmCpu, ArmDTPlatform) for scripts/build-fileset-release-reference.py, whose
+# arm64e RELEASE kernel the prelink matches against Apple's arm64e kernel. Build its tree with
+#   ./unixnu build kernel --os ios-27.2.1-24B156-ref   (XNU_KERNEL_CHAINED_FIXUPS=1: no ld-classic in this Xcode)
+# then copy build/xnu/fileset-reference/ into the real profile's tree. Everything else is ios-27.2.1-24B156/profile.toml.
+# iOS 27.2.1 (24B156) for iPhone12,1 (iPhone 11, n104ap, T8030) on the Galaxy S9+ (SDM845, Cortex-A75: no FEAT_PAuth).
+#
+# This profile lives in the S9+ repo (unixnu-s9plus/UniXNU-star2qlte/profiles/os/) and is symlinked into
+# UniXNU/profiles/os/, because UniXNU's profile loader only looks there. Plan and census: unixnu-s9plus/docs/ios26-27.md.
+#
+# The userland is arm64e. The kernel is not: it is built plain arm64 (arch = "arm64": UNIXNU_XNU_ARCH=arm64, no
+# ptrauth_calls) and made to run arm64e processes, with every non-hint PAC instruction rewritten away (docs/ios26-27.md
+# section 4). Upstream's arm64e profiles do the opposite (native-pac-keys.patch, real keys), so their arch profile is not used;
+# this profile's patch series carries the whole xnu-12377 series itself.
+
+["os"]
+"name" = "ios-27.2.1-24B156-ref"
+"arch" = "arm64e"
+"darwin" = "25.5.0"
+# Apple's own kernel of 24B156 is xnu-13432.42.3 (Darwin 27.2.0), whose source is not published. As upstream does for
+# 24A446 and macOS 27.3, this runs on xnu-12377.121.6 with the Darwin 26 system calls and KPIs added (patches/xnu/series).
+"xnu_version" = "12377.121.6"
+"xnu_revision" = "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
+"driverkit_tag" = "xnu-12377.121.6"
+"trustcache_tag" = "xnu-8796.101.5"
+"ios_version" = "27.0"
+"abi" = []
+
+
+["ipsw"]
+"url" = "https://updates.cdn-apple.com/2026FallFCS/b815e3f4-2fd8-44f9-bfd2-2c1ebf096892/iPhone12,1_27.2.1_24B156_Restore.ipsw"
+"product" = "iPhone12,1"
+"version" = "27.2.1"
+"build" = "24B156"
+"device_class" = "n104ap"
+"chip_id" = 32816
+"board_id" = 4
+"fetch" = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+
+["kernel"]
+
+["kernel"."prelink"]
+# The board wrapper: emit_prelink.py, then the kexts' PAC instructions rewritten (scripts/s9-prelink-plain.py).
+"tool" = "scripts/s9-prelink-plain.py"
+"kernel" = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+# sha256 of the decompressed kernelcache (xnu-13432.42.3~28/RELEASE_ARM64_T8030, MH_FILESET, 243 entries).
+"kernelcache_sha256" = "31bfa6e44934c0cfce3a1633eab90f27555cb285b6f417402965bcf8eca07a9e"
+"slide" = "-0x1000000"
+# The AMFI wrapper that calls _initializeAppleMobileFileIntegrity (0xfffffff008f40418, the function whose panic names it) and
+# returns 0: bl; mov w0, #0; retab. Found from that string's ADRP/ADD reference and its one small caller.
+"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff008f40bd0"
+"extra_args" = ["--fileset-reference", "build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf", "--allow-missing"]
+# As 24A446's roots, without IOCECFamily/IOHDCPFamily/IOAVFamily/IOSlowAdaptiveClockingFamily (display-port parts) for now.
+"roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOHIDEventDriver"]
+
+
+["adt"]
+
+["adt"."root"]
+
+["adt"."root"."string"]
+"model" = "iPhone12,1"
+"target-type" = "N104"
+# The board keeps its own root compatible (UniXNU docs/guide/mobilegestalt.md); this is the product identity only.
+"compatible" = "N104AP"
+
+
+["adt"."chosen"]
+
+["adt"."chosen"."string"]
+"osenvironment" = "main"
+"crypto-hash-method" = "sha2-384"
+
+
+["adt"."chosen"."u32"]
+"board-id" = 4
+"security-domain" = 1
+"certificate-production-status" = 0
+"effective-production-status-ap" = 0
+"certificate-security-mode" = 1
+"effective-security-mode-sep" = 1
+"amfi-only-platform-code" = 1
+
+
+# Apple sources of the macOS 26.5 release that pairs with xnu-12377.121.6 (as upstream's 24A446 profile).
+[[source]]
+name = "IOStorageFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOStorageFamily.git"
+ref = "IOStorageFamily-337.100.1"
+commit = "7edb88fbae296fb7c8ce2f64e115e116e566d51c"
+
+[[source]]
+name = "IOHIDFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOHIDFamily.git"
+ref = "IOHIDFamily-2238.120.5"
+commit = "e31e90a24c27ad6cbe981650d12a1a4124065b03"
+
+[[source]]
+name = "libplatform"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libplatform.git"
+ref = "libplatform-375.120.2"
+commit = "b7ed7cf5cf7dd12b98672435db2225a860f199d8"
+
+[[source]]
+name = "libdispatch"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libdispatch.git"
+ref = "libdispatch-1542.100.32"
+commit = "701f4d1a24ae9c6863901bbbb22624b7d1b87321"
+
+[[source]]
+name = "AvailabilityVersions"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/AvailabilityVersions.git"
+ref = "AvailabilityVersions-157.2"
+commit = "149b1777f3e8c2133042d8e188f72e3adf6a7110"
+
+[[source]]
+name = "libpthread"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libpthread.git"
+ref = "libpthread-539.100.4"
+commit = "1f4f5265b319111142f1bf3a27d4484ef5a98314"
+
+[userdata]
+windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "Cryptex1,SystemOS", optional = true }]
+
+# [root] and [payload.adt] root_match_volume_uuid come at M3, from the 24B156 OS and SystemOS images.

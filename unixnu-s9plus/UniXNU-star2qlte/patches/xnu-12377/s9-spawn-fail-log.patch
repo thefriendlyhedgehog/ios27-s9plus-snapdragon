@@ -1,0 +1,29 @@
+Log failed posix_spawn calls under exec-log=2 (iOS 27.2.1, 24B156; m4-ios27-root29).
+
+On root29 launchd's posix_spawn failed 634 times, and each failure showed only as the internal reap's "exit: pid N launchd
+status 0x1". This names the caller, the path, the error and whether a persona was asked for, for the first 48 failures.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5874,6 +5874,21 @@
+ 		 * entirely safe, as we have a real process backing us.
+ 		 */
+ 		if (error) {
++			/* S9+ exec-log=2 (m4-ios27-root29): launchd's spawns failed by the hundred, each seen only as "exit: pid N launchd
++			 * status 0x1" from this reap. Name the path and the error, for the first 48. */
++			static int s9_spawn_failures = 0;
++			int s9_exec_log = 0;
++			if (PE_parse_boot_argn("exec-log", &s9_exec_log, sizeof(s9_exec_log)) && s9_exec_log >= 2 && s9_spawn_failures < 48) {
++				char s9_path[128] = "?";
++				size_t s9_len = 0;
++				s9_spawn_failures++;
++				if (uap->path) {
++					(void)copyinstr(uap->path, s9_path, sizeof(s9_path), &s9_len);
++					s9_path[sizeof(s9_path) - 1] = 0;
++				}
++				printf("s9spawn: %s[%d] spawn of %s failed: error %d (persona %s), failure %d\n", proc_best_name(current_proc()),
++				    proc_getpid(current_proc()), s9_path, error, px_args.persona_info_size ? "yes" : "no", s9_spawn_failures);
++			}
+ 			proc_list_lock();
+ 			p->p_listflag |= P_LIST_DEADPARENT;
+ 			proc_list_unlock();

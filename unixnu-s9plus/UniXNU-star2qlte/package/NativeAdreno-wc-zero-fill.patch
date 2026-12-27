@@ -1,0 +1,38 @@
+star2qlte: write-combined system BOs cleaned and invalidated after their zero fill (m4-gpu84: evicted zero lines overwrote Turnip's IBs).
+--- a/NativeAdrenoMemory.cpp	2026-11-15 00:26:31
++++ b/NativeAdrenoMemory.cpp	2026-11-15 00:26:31
+@@ -269,8 +269,12 @@
+     if(!made)made=wired=mach_absolute_time();   /* a contiguous run: made and wired in one step */
+     if(descriptor->getLength()!=bytes) {descriptor->complete();descriptor->release();return kIOReturnUnsupported;}
+     bool cleaned=false;
+-    /* Default-attribute pages may still hold the zero fill in a CPU's cache: written back here, by physical runs, as allocateSystem would. */
+-    if(!write_combined) {
++    /* Default-attribute pages may still hold the zero fill in a CPU's cache: written back here, by physical runs, as allocateSystem would.
++     * star2qlte (m4-gpu84): so may write-combined ones. The zero fill went through the cacheable physical aperture, and those dirty lines,
++     * evicted later, overwrote whole 64-byte lines of what Turnip had written through its uncached view (its IBs came back with zeros).
++     * They are cleaned and invalidated, so no line of the aperture outlives the fill. */
++    {
++        const NativeAdrenoCacheOperation op=write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean;
+         cleaned=true;
+         for(size_t offset=0;offset<bytes && cleaned;) {
+             IOByteCount length=0;
+@@ -278,7 +282,7 @@
+             if(!physical || (physical&4095) || length<4096) {cleaned=false;break;}
+             if(length>bytes-offset)length=bytes-offset;
+             length&=~IOByteCount(4095);
+-            if(NativeAdrenoMaintainPhysicalPages(physical,length,NativeAdrenoClean)!=kIOReturnSuccess)cleaned=false;
++            if(NativeAdrenoMaintainPhysicalPages(physical,length,op)!=kIOReturnSuccess)cleaned=false;
+             offset+=length;
+         }
+         if(cleaned)NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);
+@@ -326,8 +330,8 @@
+         system_=true;prepared_=true;bytes_=bytes;write_combined_=write_combined;owner_pid_=proc_selfpid();noteSystem((int64_t)bytes,owner_pid_);
+         if(descriptor_)status=descriptor_->getLength()==bytes?takeSegments(descriptor_,bytes,UINT64_C(1)<<bits,false):kIOReturnUnsupported;
+         /* Default-attribute pages may still hold the zero fill in this CPU's cache: written back before the GPU reads them. */
+-        if(status==kIOReturnSuccess && descriptor_ && !write_combined && !cleaned) {
+-            status=maintainImported(0,bytes,NativeAdrenoClean);
++        if(status==kIOReturnSuccess && descriptor_ && !cleaned) {   /* star2qlte: write-combined pages too (see prepareSystem) */
++            status=maintainImported(0,bytes,write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean);
+             NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);
+         }
+         if(status!=kIOReturnSuccess) {write_combined_=false;(void)release();}

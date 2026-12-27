@@ -1,0 +1,48 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -3349,6 +3349,14 @@
+ 			} else {
+ 				memcpy(rebaseLocation, &value, sizeof(value));
+ 			}
++#else /* !__has_feature(ptrauth_calls) */
++			/*
++			 * s9: a kernel built without ptrauth_calls runs arm64e processes with every PAC
++			 * instruction rewritten away (unixnu-s9plus/docs/ios26-27.md), so an authenticated
++			 * rebase is stored as the plain pointer. Upstream drops it here, which leaves the raw
++			 * chained value in the page.
++			 */
++			memcpy(rebaseLocation, &value, sizeof(value));
+ #endif /* __has_feature(ptrauth_calls) */
+ 		} else {
+ 			// The new value for a rebase is the low 51-bits of the threaded value plus the slide.
+@@ -3568,6 +3576,14 @@
+ 			} else {
+ 				memcpy(rebaseLocation, &value, sizeof(value));
+ 			}
++#else /* !__has_feature(ptrauth_calls) */
++			/*
++			 * s9: a kernel built without ptrauth_calls runs arm64e processes with every PAC
++			 * instruction rewritten away (unixnu-s9plus/docs/ios26-27.md), so an authenticated
++			 * rebase is stored as the plain pointer. Upstream drops it here, which leaves the raw
++			 * chained value in the page.
++			 */
++			memcpy(rebaseLocation, &value, sizeof(value));
+ #endif /* __has_feature(ptrauth_calls) */
+ 		} else {
+ 			// the value already has the correct low bits, so just add in the high8 if it exists
+@@ -3654,6 +3670,14 @@
+ 				} else {
+ 					memcpy(rebaseLocation, &value, sizeof(value));
+ 				}
++#else /* !__has_feature(ptrauth_calls) */
++				/*
++				 * s9: a kernel built without ptrauth_calls runs arm64e processes with every PAC
++				 * instruction rewritten away (unixnu-s9plus/docs/ios26-27.md), so an authenticated
++				 * rebase is stored as the plain pointer. Upstream drops it here, which leaves the raw
++				 * chained value in the page.
++				 */
++				memcpy(rebaseLocation, &value, sizeof(value));
+ #endif /* __has_feature(ptrauth_calls) */
+ 			} else {
+ 				value += high8;

@@ -1,0 +1,82 @@
+star2qlte: every submission's IBs walked for a CP_INDIRECT_BUFFER or a draw-state group below the clients' 4 GiB window (native_adreno_ib_scan, s9gpuibscan=1).
+--- a/NativeAdrenoSubmit.cpp	2026-12-07 09:15:44
++++ b/NativeAdrenoSubmit.cpp	2026-12-07 09:16:03
+@@ -75,6 +75,66 @@
+     slot[0]=0xffff0000u+before;
+     for(unsigned i=0;i<16;++i)slot[1+i]=words[i];
+ }
++/* star2qlte (NativeAdreno-zzzz-ib-scan.patch): with native_adreno_ib_scan_on (the board's s9gpuibscan=1), every submission's IBs are
++ * walked packet by packet before the GPU sees them, for a CP_INDIRECT_BUFFER or an enabled CP_SET_DRAW_STATE group whose GPU address
++ * lies below the clients' window (4 GiB: m4-ios27-g5p's fault was an IB2 call to 0x5fa48000 with its high word 0, in backboardd).
++ * A hit records: [0] pid, [1] the fence it will get, [2] IB index | opcode << 8 | group << 16, [3] dword, [4] [5] the IB's address,
++ * [6] the size or draw-state word, [7] [8] address low and high as read here, [9] [10] the same from DRAM, [11] the handle mapped at
++ * the address with bit 32 set (0: none). Stats: [0] submissions scanned, [1] dwords, [2] hits, [3] unreadable IBs, [4] us spent. */
++extern "C" {volatile uint32_t native_adreno_ib_scan_on;volatile uint32_t native_adreno_ib_scan[16][12];volatile uint32_t native_adreno_ib_scan_stats[5];}
++static void ibScanHit(const NativeAdrenoVm *vm,int32_t pid,uint32_t fence,unsigned ib,uint32_t op,unsigned group,uint32_t at,uint64_t base,
++                      uint32_t w0,uint32_t lo,uint32_t hi)
++{
++    const uint32_t n=native_adreno_ib_scan_stats[2];native_adreno_ib_scan_stats[2]=n+1;
++    volatile uint32_t *r=native_adreno_ib_scan[n&15];
++    uint32_t dram[3]={0xdeadbeef,0xdeadbeef,0xdeadbeef};
++    (void)vm->peekWords(base+4ull*at,dram,3);
++    r[0]=uint32_t(pid);r[1]=fence;r[2]=ib|(op<<8)|(group<<16);r[3]=at;r[4]=uint32_t(base);r[5]=uint32_t(base>>32);r[6]=w0;r[7]=lo;r[8]=hi;
++    r[9]=op==0x3f?dram[1]:0;r[10]=op==0x3f?dram[2]:0;
++    r[11]=uint32_t(vm->handleAt((1ull<<32)|lo));
++}
++static void ibScan(const NativeAdrenoVm *vm,const NativeAdrenoSubmitBuffer *buffers,size_t count,int32_t pid,uint32_t fence)
++{
++    static uint32_t window[256];
++    for(size_t b=0;b<count;++b) {
++        const uint32_t dwords=uint32_t(buffers[b].bytes/4);
++        uint32_t first=~0u;bool bad=false;
++        auto word=[&](uint32_t i)->uint32_t {
++            if(first==~0u || i<first || i>=first+256) {
++                first=i;
++                const uint32_t n=dwords-i<256?dwords-i:256;
++                if(vm->headWords(buffers[b].handle,buffers[b].iova+4ull*i,window,n)) {bad=true;return 0;}
++            }
++            return window[i-first];
++        };
++        uint32_t i=0;
++        while(i<dwords && !bad) {
++            const uint32_t h=word(i);
++            if((h>>28)==7) {
++                const uint32_t op=(h>>16)&0x7f,n=h&0x3fff;
++                if(op==0x3f && n==3 && i+3<dwords) {
++                    const uint32_t lo=word(i+1),hi=word(i+2);
++                    if(!hi)ibScanHit(vm,pid,fence,unsigned(b),op,0,i,buffers[b].iova,word(i+3),lo,hi);
++                } else if(op==0x43) {
++                    for(uint32_t g=0;g+3<=n && i+1+g+2<dwords;g+=3) {
++                        const uint32_t w0=word(i+1+g),lo=word(i+2+g),hi=word(i+3+g);
++                        if((w0&0xffff) && !(w0&((1u<<17)|(1u<<18))) && !hi)ibScanHit(vm,pid,fence,unsigned(b),op,g/3,i+1+g,buffers[b].iova,w0,lo,hi);
++                    }
++                }
++                i+=1+n;
++            } else if((h>>28)==4) {
++                i+=1+(h&0x7f);
++            } else if(h==0) {
++                ++i;   /* padding */
++            } else {
++                break;   /* not a packet this walk knows: the rest of the IB is not scanned */
++            }
++        }
++        if(bad)native_adreno_ib_scan_stats[3]=native_adreno_ib_scan_stats[3]+1;
++        native_adreno_ib_scan_stats[1]=native_adreno_ib_scan_stats[1]+i;
++    }
++    native_adreno_ib_scan_stats[0]=native_adreno_ib_scan_stats[0]+1;
++}
+ static uint32_t stall_fence,stall_timeouts,stall_stage;   /* stage: 0 none yet, 1 write pointer given again, 2 translations dropped, 3 bus drained */
+ static uint64_t stall_began_us,stall_last_us;   /* the fence's first and latest timed-out wait */
+ /* How long fences stayed pending from their first timed-out wait to their last: [i] under 1 << i ms for i < 7, [7] 64 ms or more. */
+@@ -577,6 +637,11 @@
+     uint32_t cached=~0u,before=~0u,ignored=0,after=~0u;
+     /* Write-combined stores this CPU made before the call (the client's command words) complete before anything below. */
+     __asm__ volatile("dsb sy":::"memory");
++    if(native_adreno_ib_scan_on) {   /* star2qlte: NativeAdreno-zzzz-ib-scan.patch */
++        const uint64_t t0=clock && clock->now_us?clock->now_us(clock->cookie):0;
++        ibScan(vm_,buffers,count,next_owner_,fence_issued_+1);
++        if(t0)native_adreno_ib_scan_stats[4]=native_adreno_ib_scan_stats[4]+uint32_t(clock->now_us(clock->cookie)-t0);
++    }
+     /* int-098/099: with write-combined user BOs and no maintenance the CP stopped at the end of the first IB, as in int-065..069 when an
+      * IB sat in a CPU cache. While write-combined BOs are trusted, every line of this submission's IBs is compared as a CPU cache and
+      * DRAM hold it (bounded). A dirty line means a client view still caches its BOs: maintain every BO from now on, this submission

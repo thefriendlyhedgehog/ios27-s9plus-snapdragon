@@ -1,0 +1,82 @@
+star2qlte: the A6XX fence and framing for NativeAdrenoRing (Adreno 630; zeta's NativeAdreno-a6xx-fence.patch, redone for this revision).
+--- a/NativeAdrenoRing.h	2026-11-14 10:33:55
++++ b/NativeAdrenoRing.h	2026-11-14 10:33:55
+@@ -55,7 +55,7 @@
+     size_t ring_bytes_=0,fence_bytes_=0;
+     uint64_t ring_iova_=0,fence_iova_=0;
+     uint32_t next_=0,rptr_shadow_=0,seqno_=0,completed_=0,submissions_=0;
+-    bool attached_=false,poisoned_=false,reset_pending_=false;
++    bool attached_=false,poisoned_=false,reset_pending_=false,a6xx_=false;
+     uint32_t context_=0;
+     /* The GPU page table the CP runs (TTBR0 with its ASID in bits 63:48) and whether the next framed prologue must switch to it. */
+     uint64_t table_=0;
+@@ -148,6 +148,11 @@
+     /* The next framed submission starts with the A7XX context entry of a6xx_set_pagetable() (BR/BV counters, on-chip
+      * timestamps and resource table cleared between thread syncs); a new user client requests it, as Linux does per context. */
+     void requestContextReset() {reset_pending_=true;}
++    /* A6XX (star2qlte, Adreno 630), before attach: every fence is drm/msm a6xx_submit()'s CP_EVENT_WRITE CACHE_FLUSH_TS with the
++     * interrupt bit (A6XX has no WRITE_ENABLED field), and a framed submission is CCU depth and color invalidates, the words, that
++     * fence: no thread control, context entry or table switch (one page table, no BV thread). */
++    void useA6xxFence() {if(!attached_)a6xx_=true;}
++    bool a6xx() const {return a6xx_;}
+     /* Turns the timeline stamps on or off for the framed submissions after this call; off by default. */
+     void setTimeline(bool on) {stamps_=on;}
+     /* The always-on counter ticks the CP read before and after the user buffers of a fence's submission (a status word: 1 attached, 2 stamps on, 4 page big enough, 8 page acquired, 16 slot read). Invalidates the fence page first. */
+--- a/NativeAdrenoRing.cpp	2026-11-14 10:33:55
++++ b/NativeAdrenoRing.cpp	2026-11-14 10:33:55
+@@ -21,6 +21,8 @@
+     RingFenceEvent = 0x31,    /* CACHE_CLEAN */
+     RingFenceEnable = 1u << 27,
+     RingFenceIrq = 1u << 31,
++    RingA6xxCacheFlushTs = 0x04,  /* CACHE_FLUSH_TS (adreno_pm4.xml vgt_event_type) */
++    RingA6xxPrologueWords = 4,    /* a6xx_submit(): CP_EVENT_WRITE PC_CCU_INVALIDATE_DEPTH, then _COLOR */
+     RingBlockBytes = 32,
+     /* A7XX framing, as a7xx_submit() in the pinned a6xx_gpu.c emits it: CP_THREAD_CONTROL (0x17; THREAD bits 0..1,
+      * BR 1, BV 2, BOTH 3; SYNC_THREADS bit 31), CP_SET_MARKER (0x65; 0x101 IFPC disable, 0x100 enable), CCU_INVALIDATE_DEPTH
+@@ -263,7 +265,7 @@
+     if(AdrenoPM4Type4(RingScratch,1,&words[0])!=AdrenoPM4Success ||
+         AdrenoPM4Type7(RingFenceOpcode,4,&words[2])!=AdrenoPM4Success)return poison();
+     words[1]=seqno;
+-    words[3]=RingFenceEvent|RingFenceEnable|RingFenceIrq;
++    words[3]=a6xx_?RingA6xxCacheFlushTs|RingFenceIrq:RingFenceEvent|RingFenceEnable|RingFenceIrq;
+     /* The timestamp goes to +4 (msm_rbmemptrs.fence), where wait() reads it; +0 is the CP's RPTR shadow. */
+     const uint64_t at4=fence_iova_+4;
+     words[4]=(uint32_t)at4;words[5]=(uint32_t)(at4>>32);words[6]=seqno;
+@@ -569,9 +571,9 @@
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+     if(!words || !word_count || word_count>SIZE_MAX/sizeof(uint32_t))return kIOReturnBadArgument;
+     const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
+-    const bool reset=framed && reset_pending_,table=reset && table_pending_;
++    const bool reset=framed && reset_pending_ && !a6xx_,table=reset && table_pending_;
+     /* A plain (kernel) submission cannot carry the switch: a pending table waits for the next framed one. */
+-    const uint32_t extra=framed?RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+RingFramedFenceWords+
++    const uint32_t extra=framed && a6xx_?RingA6xxPrologueWords+RingFenceWords:framed?RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+RingFramedFenceWords+
+         (stamps_?2*RingStampWords:0)+(preempt_?RingPseudoWords+RingYieldWords:0):RingFenceWords;
+     if(word_count>size_words-extra-8)return kIOReturnNoResources;
+     uint32_t rptr=0;IOReturn status=readRptr(&rptr);
+@@ -579,7 +581,15 @@
+     const uint32_t used=(next_-rptr)&mask;
+     if(word_count+extra+8>size_words-used)return kIOReturnNoResources;
+     uint32_t at=next_;
+-    if(framed) {
++    if(framed && a6xx_) {
++        uint32_t pro[RingA6xxPrologueWords];
++        const uint32_t depth=RingCcuInvalidateDepth,color=RingCcuInvalidateColor;
++        size_t n=packet(pro,0,RingFenceOpcode,&depth,1);
++        if(n)n=packet(pro,n,RingFenceOpcode,&color,1);
++        if(n!=RingA6xxPrologueWords)return poison();
++        for(uint32_t i=0;i<RingA6xxPrologueWords;++i)ring_[(at+i)&mask]=pro[i];
++        at=(at+RingA6xxPrologueWords)&mask;
++    } else if(framed) {
+         status=emitPrologue(at,reset,table,&at,number);
+         if(status)return status;
+     }
+@@ -588,7 +598,7 @@
+     uint32_t end=0;
+     /* Every framed submission of a ring with a preemption record ends with the yield: the second ring's too, or the CP never
+      * leaves it (the switch back stays pending with STOP set). */
+-    status=framed?emitFramedFence(at,number,&end,preempt_):emitFence(at,number,&end);
++    status=framed && !a6xx_?emitFramedFence(at,number,&end,preempt_):emitFence(at,number,&end);
+     if(status)return status;
+     /* Whole-ring publication is deliberate: a submission may wrap, and one
+      * clean of the owned pool is cheaper than a split range proof. */

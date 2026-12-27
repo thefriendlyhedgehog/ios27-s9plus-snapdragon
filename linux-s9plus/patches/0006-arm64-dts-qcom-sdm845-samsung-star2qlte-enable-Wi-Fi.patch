@@ -1,0 +1,112 @@
+From 8298f9072b46700e3b8d6d359f9ad2b461aa094f Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog
+ <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Fri, 30 Oct 2026 07:01:13 -0400
+Subject: [PATCH 6/6] arm64: dts: qcom: sdm845-samsung-star2qlte: enable Wi-Fi
+ on PCIe0
+
+The S9+'s Wi-Fi is a Murata module with a Broadcom BCM4361 on PCIe0,
+not the SoC's WCN3990. GPIO 99 powers the module; Samsung's driver
+gives it 200 ms before it brings up the link. PERST# is GPIO 35, CLKREQ#
+GPIO 36 and WAKE# GPIO 37, as on other SDM845 boards.
+---
+ .../dts/qcom/sdm845-samsung-star2qlte.dts     | 72 +++++++++++++++++++
+ 1 file changed, 72 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+index 37c35279e..4752238e6 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+@@ -59,6 +59,25 @@ memory@ff000000 {
+ 			no-map;
+ 		};
+ 	};
++
++	/*
++	 * The Wi-Fi module (Murata, BCM4361 on PCIe0) has its own supplies.
++	 * GPIO 99 turns it on; Samsung's driver waits 200 ms before it brings up
++	 * the PCIe link.
++	 */
++	vreg_wlan_en: regulator-wlan-en {
++		compatible = "regulator-fixed";
++		regulator-name = "wlan_en";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++
++		gpio = <&tlmm 99 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <200000>;
++
++		pinctrl-0 = <&wlan_en_state>;
++		pinctrl-names = "default";
++	};
+ };
+ 
+ &adsp_pas {
+@@ -90,6 +109,27 @@ &mss_pil {
+ 			"qcom/sdm845/Samsung/star2qlte/modem.mbn";
+ };
+ 
++&pcie0 {
++	vddpe-3v3-supply = <&vreg_wlan_en>;
++
++	pinctrl-0 = <&pcie0_default_state>;
++	pinctrl-names = "default";
++
++	status = "okay";
++};
++
++&pcie0_phy {
++	vdda-phy-supply = <&vreg_l1a_0p875>;
++	vdda-pll-supply = <&vreg_l26a_1p2>;
++
++	status = "okay";
++};
++
++&pcie0_port0 {
++	reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
++	wake-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
++};
++
+ &slpi_pas {
+ 	firmware-name = "qcom/sdm845/Samsung/star2qlte/slpi.mbn";
+ };
+@@ -97,3 +137,35 @@ &slpi_pas {
+ &sound {
+ 	model = "Samsung Galaxy S9+";
+ };
++
++&tlmm {
++	pcie0_default_state: pcie0-default-state {
++		clkreq-pins {
++			pins = "gpio36";
++			function = "pci_e0";
++			bias-pull-up;
++		};
++
++		reset-n-pins {
++			pins = "gpio35";
++			function = "gpio";
++			drive-strength = <2>;
++			output-low;
++			bias-pull-down;
++		};
++
++		wake-n-pins {
++			pins = "gpio37";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-pull-up;
++		};
++	};
++
++	wlan_en_state: wlan-en-state {
++		pins = "gpio99";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++};
+-- 
+2.56.0
+

@@ -1,0 +1,101 @@
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc	2026-11-14 23:52:06
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc	2026-11-15 00:15:28
+@@ -1198,6 +1198,29 @@
+          .iova = entries[i].bo->iova + entries[i].offset,
+          .bytes = entries[i].size,
+       };
++      /* star2qlte IB trace (m4-gpu81: the CP's IB held zeros in every kernel view of its BO): for this process's first 12 IBs, note
++       * kind 9 to the kernel: GPU address, bytes, BO handle, CPU-map token, the CPU pointer the command stream wrote through, the BO's
++       * GPU base and offset, then the first 16 words at that pointer. */
++      static uint32_t traced;
++      if (traced < 12 && dw.open) {
++         const struct tu_bo *bo = entries[i].bo;
++         NativeAdrenoAbiNote note = {};
++         note.kind = 9;
++         note.count = 28;
++         const uint64_t at = bo->iova + entries[i].offset;
++         const uintptr_t ptr = bo->map ? (uintptr_t)bo->map + entries[i].offset : 0;
++         note.words[0] = traced; note.words[1] = (uint32_t)at; note.words[2] = (uint32_t)(at >> 32);
++         note.words[3] = (uint32_t)entries[i].size; note.words[4] = (uint32_t)bo->darwin_handle; note.words[5] = bo->darwin_token;
++         note.words[6] = (uint32_t)ptr; note.words[7] = (uint32_t)((uint64_t)ptr >> 32);
++         note.words[8] = (uint32_t)bo->iova; note.words[9] = (uint32_t)entries[i].offset; note.words[10] = (uint32_t)bo->size;
++         if (ptr)
++            for (unsigned k = 0; k < 16 && 4 * k < entries[i].size; k++)
++               note.words[11 + k] = ((const volatile uint32_t *)ptr)[k];
++         if (bo->map)
++            note.words[27] = ((const volatile uint32_t *)bo->map)[bo->size / 4 - 1];   /* the cs magic, if any */
++         traced++;
++         dw_call(NativeAdrenoMethodNote, &note, sizeof(note), NULL, 0);
++      }
+    }
+ }
+ 
+--- a/src/freedreno/vulkan/tu_cs.cc	2026-11-15 00:14:48
++++ b/src/freedreno/vulkan/tu_cs.cc	2026-11-15 00:15:28
+@@ -9,6 +9,24 @@
+ #include "tu_rmv.h"
+ #include "tu_suballoc.h"
+ 
++/* star2qlte trace (m4-gpu83: the IB Turnip submitted read zeros through its own bo->map): notes of kind 9 to the kernel for the first
++ * command-stream BOs and entries, tagged 0x200|n and 0x100|n. Word 1 handle, 2 token, 3-4 the pointer, 5-6 bo->map, 7-10 four
++ * values, 11-26 sixteen words. */
++extern "C" bool tu_darwin_note(uint32_t kind, const uint32_t *words, uint32_t count);
++static void
++s9_cs_note(uint32_t tag, const struct tu_bo *bo, const uint32_t *ptr, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
++           const volatile uint32_t *words, unsigned nwords)
++{
++   uint32_t w[27] = {};
++   w[0] = tag; w[1] = (uint32_t)bo->darwin_handle; w[2] = bo->darwin_token;
++   w[3] = (uint32_t)(uintptr_t)ptr; w[4] = (uint32_t)((uint64_t)(uintptr_t)ptr >> 32);
++   w[5] = (uint32_t)(uintptr_t)bo->map; w[6] = (uint32_t)((uint64_t)(uintptr_t)bo->map >> 32);
++   w[7] = a; w[8] = b; w[9] = c; w[10] = d;
++   for (unsigned k = 0; k < 16 && k < nwords; k++)
++      w[11 + k] = words[k];
++   tu_darwin_note(9, w, 27);
++}
++
+ /* There is a limit to IB size supported by HW,
+  * which appears to be 0x0fffff.
+  */
+@@ -186,6 +204,20 @@
+ 
+    cs->start = cs->cur = cs->reserved_end = (uint32_t *) new_bo->map;
+    cs->end = cs->start + size;
++
++   {
++      /* star2qlte trace: a magic in the BO's last word, read straight back through the same mapping */
++      static uint32_t traced;
++      if (traced < 16) {
++         volatile uint32_t *last = (volatile uint32_t *) new_bo->map + (new_bo->size / 4 - 1);
++         const uint32_t before = *last, magic = 0x5a5a0000u | (uint32_t)(new_bo->darwin_handle & 0xffff);
++         *last = magic;
++         __sync_synchronize();
++         const uint32_t back = *last;
++         s9_cs_note(0x200 | traced++, new_bo, cs->start, (uint32_t)new_bo->size, before, magic, back,
++                    (const volatile uint32_t *) new_bo->map, 16);
++      }
++   }
+ 
+    return VK_SUCCESS;
+ }
+@@ -241,6 +273,20 @@
+       .size = tu_cs_get_size(cs) * sizeof(uint32_t),
+       .offset = tu_cs_get_offset(cs) * sizeof(uint32_t),
+    };
++
++   {
++      /* star2qlte trace: the entry's pointer against its BO's map, the words just written, how many are non-zero, the BO's last word */
++      static uint32_t traced;
++      if (traced < 24) {
++         const struct tu_cs_entry *e = &cs->entries[cs->entry_count - 1];
++         const volatile uint32_t *p = (const volatile uint32_t *) cs->start;
++         uint32_t nonzero = 0;
++         for (uint32_t k = 0; k < e->size / 4 && k < 4096; k++)
++            nonzero += p[k] != 0;
++         const uint32_t last = ((const volatile uint32_t *) e->bo->map)[e->bo->size / 4 - 1];
++         s9_cs_note(0x100 | traced++, e->bo, cs->start, e->size, e->offset, last, nonzero, p, e->size / 4);
++      }
++   }
+ 
+    cs->start = cs->cur;
+ }

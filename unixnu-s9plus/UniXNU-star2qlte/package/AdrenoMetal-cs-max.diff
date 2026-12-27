@@ -1,0 +1,56 @@
+Reference only (not applied by the build): UniXNU/drivers/AdrenoMetal's metal-cs-max= boot argument (NATIVE_METAL_CS_MAX caps a compute pipeline's threads per threadgroup).
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index 660198e..3cf59bd 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -72,7 +72,12 @@ static bool requestedPath(const char *name, char *path, size_t size) {
+     snprintf(bundle + 1, size - size_t(bundle + 1 - path), "%s", name);
+     return access(path, R_OK) == 0;
+ }
++static bool bootArgSet(const char *key);
++// NativeAdrenoMetal.publish next to the bundle, or the boot argument metal-publish=1; metal-publish=0 keeps the tests even with the file.
++// The addon's files stay in a kept Data volume once written, so the argument is the way to switch one boot without changing it.
+ static bool requested() {
++    if (bootArgSet("metal-publish=0")) return false;
++    if (bootArgSet("metal-publish=1")) return true;
+     char path[1024];
+     return requestedPath("NativeAdrenoMetal.publish", path, sizeof path);
+ }
+@@ -343,6 +348,19 @@ static id deviceForPort(unsigned port) {
+         // the image's own swap on the memory side (patches/mesa/turnip-gmem-memory-side-swap.patch: 0.0 % of lock screen tiles exchanged).
+         // A pass Turnip cannot tile still renders in system memory; the RM row of the memory log counts both. tu-debug= overrides this.
+         setenv("TU_DEBUG", "gmem,nocb", 0);
++        // metal-cs-max=<n>: the most threads a compute pipeline reports per threadgroup (NBComputePipeline), for the A630 compute hang
++        // (a CoreAnimation kernel dispatched at 32x32 never finished, at fence 507 of the G4 boot).
++        {
++            char args[1100] = {};
++            size_t size = sizeof args - 1;
++            if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0)
++                if (const char *at = bootArgToken(args, "metal-cs-max=")) {
++                    char value[16] = {};
++                    strlcpy(value, at + strlen("metal-cs-max="), sizeof value);
++                    value[strcspn(value, " ")] = 0;
++                    setenv("NATIVE_METAL_CS_MAX", value, 1);
++                }
++        }
+         // diag=1 turns on every diagnostic of the GPU stack in this process: the frontend's frame trace, Turnip's pass stamps and
+         // submission ring, the runtime's stage ring, and in the render server the status and telemetry lines. Without it none of them runs.
+         if (bootArgSet("diag=1") || bootArgSet("gpu-trace=1")) setenv("SHENG_DIAG", "1", 1);
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 33118d5..bd4a8f8 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1833,7 +1833,12 @@ @interface NBComputePipeline : NBObject
+ @end
+ @implementation NBComputePipeline
+ - (void)dealloc {DetailSpan timing(10,(uintptr_t)_handle);nmb_compute_pipeline_release(_handle);}
+-- (NSUInteger)maxTotalThreadsPerThreadgroup {return nmb_compute_pipeline_max_threads(_handle);}
++- (NSUInteger)maxTotalThreadsPerThreadgroup {
++ // NATIVE_METAL_CS_MAX (the plugin's metal-cs-max= boot argument): a cap on what the pipeline reports
++ static const NSUInteger cap=[]{const char *v=getenv("NATIVE_METAL_CS_MAX");return v?(NSUInteger)strtoul(v,nullptr,0):(NSUInteger)0;}();
++ const NSUInteger n=nmb_compute_pipeline_max_threads(_handle);
++ return cap&&n>cap?cap:n;
++}
+ - (NSUInteger)threadExecutionWidth {return nmb_compute_pipeline_execution_width(_handle);}
+ @end
+ @interface NBRenderPipeline : NBObject

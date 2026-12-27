@@ -1,0 +1,58 @@
+star2qlte: NativeAdrenoGpuContextBringupIo, the GPU context over the board's SMMU accessor (the A630 SMMU's ID registers stall a CPU read), and one route when both are the same (the firmware drops SMR writes for a stream HLOS doesn't own).
+--- a/NativeAdrenoGpuContext.h	2026-11-14 11:09:26
++++ b/NativeAdrenoGpuContext.h	2026-11-14 11:09:26
+@@ -106,6 +106,10 @@
+ extern "C" IOReturn NativeAdrenoGpuContextBringup(volatile uint8_t *smmu,size_t bytes,unsigned bank,unsigned asid,
+     unsigned slot0,unsigned sid0,unsigned slot1,unsigned sid1,void (*progress)(uint32_t),
+     NativeAdrenoGmuContextReport *report);
++/* star2qlte: the bring-up over the caller's SMMU accessor (which must outlive the context). */
++extern "C" IOReturn NativeAdrenoGpuContextBringupIo(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,
++    unsigned slot0,unsigned sid0,unsigned slot1,unsigned sid1,void (*progress)(uint32_t),
++    NativeAdrenoGmuContextReport *report);
+ /* sqe, ring, memptrs, pwrup, scratch: physical base, size and GPU address, only after Ready. */
+ extern "C" IOReturn NativeAdrenoGpuContextBuffers(NativeAdrenoGpuBuffer out[GpuBufferCount]);
+ /* The GPU address size (ias) of the ready GPU context, 0 before Ready. */
+--- a/NativeAdrenoGpuContext.cpp	2026-11-14 11:09:26
++++ b/NativeAdrenoGpuContext.cpp	2026-11-14 11:09:26
+@@ -16,8 +16,11 @@
+     if(!report)return kIOReturnBadArgument;
+     *report={};
+     if(used_)return kIOReturnBusy;
++    /* star2qlte: the same slot and stream twice is one route. This board's firmware drops SMR writes for a stream it doesn't give
++     * HLOS (m4-gpu49: SMR2 for stream 1 read 0), and the A630 has the one GPU stream (sdm845.dtsi iommus = <&adreno_smmu 0>). */
++    const bool one=slots && sids && slots[0]==slots[1] && sids[0]==sids[1];
+     if(!io || !slots || !sids || bank>63 || !asid || asid>0xffff || slots[0]>127 || slots[1]>127 ||
+-        slots[0]==slots[1])return kIOReturnBadArgument;
++        (slots[0]==slots[1] && !one))return kIOReturnBadArgument;
+     used_=true;kernel_asid_=asid;
+     IOReturn status=kIOReturnSuccess;
+     auto step=[&](Step s) {report->step=s;if(progress)progress(s);};
+@@ -57,7 +60,7 @@
+     if(!status) {
+         step(Attach);
+         const ArmSmmu4KStream routes[2]={{slots[0],sids[0]},{slots[1],sids[1]}};
+-        status=smmu_.attach(routes,2);
++        status=smmu_.attach(routes,one?1:2);
+         const ArmSmmu4KStreamResult *s=smmu_.streamResult();
+         report->route_status=smmu_.attachStatus();
+         report->route_phase=s->phase;report->route_writes=s->writes;report->routes_verified=s->streams_verified;
+@@ -249,6 +252,19 @@
+     const unsigned slots[2]={slot0,slot1};
+     const uint16_t sids[2]={uint16_t(sid0),uint16_t(sid1)};
+     return board_gpu_context->bringUp(&io,bank,asid,slots,sids,progress,report);
++}
++/* star2qlte: the same bring-up over the board's own SMMU accessor. The A630's SMMUv2 stalls a CPU read of its ID registers
++ * (0x20-0x28), so the board answers those from what mainline Linux found and passes everything else to the hardware. */
++extern "C" IOReturn NativeAdrenoGpuContextBringupIo(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,
++    unsigned slot0,unsigned sid0,unsigned slot1,unsigned sid1,void (*progress)(uint32_t),
++    NativeAdrenoGmuContextReport *report)
++{
++    if(!report || board_gpu_context || !io || sid0>0xffff || sid1>0xffff)return kIOReturnBadArgument;
++    board_gpu_context=new NativeAdrenoGpuContext;
++    if(!board_gpu_context)return kIOReturnNoMemory;
++    const unsigned slots[2]={slot0,slot1};
++    const uint16_t sids[2]={uint16_t(sid0),uint16_t(sid1)};
++    return board_gpu_context->bringUp(io,bank,asid,slots,sids,progress,report);
+ }
+ extern "C" IOReturn NativeAdrenoGpuContextBuffers(NativeAdrenoGpuBuffer out[GpuBufferCount])
+ {

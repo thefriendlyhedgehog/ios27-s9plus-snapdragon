@@ -1,0 +1,60 @@
+S9+ bring-up diagnostic, default off: exec-log=1 prints every image activation and every exit (with its wait
+status and exit reason) on the console, as UniXNU's macOS exec-log (profiles/os/macos-*/macos-exec-log.patch),
+ported to xnu-10063, plus the result of dyld's shared_region_map_and_slide_2_np.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2037,6 +2037,14 @@
+ #endif
+ 
+ 	proc_setexecutableuuid(p, &load_result.uuid[0]);
++
++	/* S9+ exec-log=1 (bring-up, default off): every image activation on the console, as UniXNU's macOS exec-log. */
++	{
++		int exec_log = 0;
++		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
++			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
++		}
++	}
+ 
+ #if CONFIG_DTRACE
+ 	dtrace_proc_exec(p);
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2202,6 +2202,20 @@
+ 	proc_unlock(p);
+ 	pid = proc_getpid(p);
+ 	exitval = p->p_xstat;
++	/* S9+ exec-log=1 (bring-up, default off): every exit with its wait status and exit reason. */
++	{
++		int exec_log = 0;
++		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
++			os_reason_t reason = p->p_exit_reason;
++			if (reason != OS_REASON_NULL) {
++				char *desc = exit_reason_get_string_desc(reason);
++				printf("exit: pid %d %s status %#x reason %u:%llu flags %#llx%s%s\n", proc_getpid(p), p->p_comm, exitval,
++				    reason->osr_namespace, reason->osr_code, reason->osr_flags, desc ? " " : "", desc ? desc : "");
++			} else {
++				printf("exit: pid %d %s status %#x\n", proc_getpid(p), p->p_comm, exitval);
++			}
++		}
++	}
+ 	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_COMMON,
+ 	    BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXIT) | DBG_FUNC_START,
+ 	    pid, exitval, 0, 0, 0);
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -3077,6 +3077,14 @@
+ 
+ 	kr = _shared_region_map_and_slide(p, files_count, shared_files, mappings_count, mappings);
+ done:
++	/* S9+ exec-log=1: whether dyld got its shared cache mapped (m3-root3 stopped after check_np failed) */
++	{
++		int exec_log = 0;
++		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
++			printf("shared_region: pid %d %s map_and_slide_2_np: %u files, %u mappings, kr %d\n", proc_getpid(p), p->p_comm,
++			    files_count, mappings_count, kr);
++		}
++	}
+ 	kfree_data(shared_files, files_count * sizeof(shared_files[0]));
+ 	kfree_data(mappings, mappings_count * sizeof(mappings[0]));
+ 	return kr;

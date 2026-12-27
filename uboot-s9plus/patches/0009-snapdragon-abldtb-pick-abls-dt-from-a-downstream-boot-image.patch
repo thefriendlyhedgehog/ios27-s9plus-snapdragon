@@ -1,0 +1,247 @@
+--- a/arch/arm/mach-snapdragon/Kconfig
++++ b/arch/arm/mach-snapdragon/Kconfig
+@@ -11,6 +11,16 @@
+ 	  Based on this option board/<CONFIG_SYS_VENDOR>/<CONFIG_SYS_BOARD>
+ 	  will be used as the custom board directory.
+ 
++config CMD_QCOM_ABLDTB
++	bool "abldtb command: pick ABL's DT from a downstream boot image"
++	depends on ANDROID_BOOT_IMAGE && QCOM_SMEM && SAVE_PREV_BL_FDT_ADDR
++	help
++	  Adds "abldtb", which picks the DTB Qualcomm's Android bootloader
++	  would pick from the DTBs appended to an Android boot image's
++	  kernel, matching qcom,msm-id against SMEM socinfo and
++	  qcom,board-id against the platform type and the board revision
++	  ABL passed as androidboot.revision=.
++
+ config SYS_MALLOC_F_LEN
+ 	default 0x2000
+ 
+--- a/arch/arm/mach-snapdragon/Makefile
++++ b/arch/arm/mach-snapdragon/Makefile
+@@ -11,6 +11,7 @@
+ obj-y += board.o
+ obj-$(CONFIG_DEBUG_UART_FB) += fbcon.o
+ obj-$(CONFIG_EFI_HAVE_CAPSULE_SUPPORT) += capsule_update.o
++obj-$(CONFIG_CMD_QCOM_ABLDTB) += cmd_abldtb.o
+ endif
+ 
+ obj-$(CONFIG_OF_LIVE) += of_fixup.o
+--- /dev/null
++++ b/arch/arm/mach-snapdragon/cmd_abldtb.c
+@@ -0,0 +1,215 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Pick the device tree Qualcomm's Android bootloader (ABL) would pick from
++ * the DTBs appended to an Android boot image's kernel (Image.gz-dtb), so a
++ * downstream kernel can be booted from U-Boot without a saved copy of the DT
++ * ABL built for it.
++ *
++ * ABL matches qcom,msm-id against the SoC id/version in SMEM and
++ * qcom,board-id against the platform type and the board revision. Samsung's
++ * ABL reads the revision from GPIOs and only tells the kernel through
++ * androidboot.revision=, so that is taken from the bootargs ABL handed us.
++ */
++
++#include <command.h>
++#include <env.h>
++#include <init.h>
++#include <malloc.h>
++#include <mapmem.h>
++#include <vsprintf.h>
++#include <android_image.h>
++#include <linux/err.h>
++#include <linux/libfdt.h>
++#include <linux/string.h>
++#include <soc/qcom/smem.h>
++#include <soc/qcom/socinfo.h>
++
++/*
++ * ABL's arguments for an Android kernel are the ones it gave us, which say
++ * androidboot.boot_recovery=0 since ABL booted BOOT. Android's init keeps the
++ * first value of a ro.boot property, so drop it here and let the boot command
++ * append the right one. They're read live because some (charging_mode,
++ * batt_temp, fg_reset) change from boot to boot.
++ */
++static void abldtb_android_args(const char *args)
++{
++	static const char key[] = "androidboot.boot_recovery=";
++	char *buf = strdup(args), *p, *q;
++
++	if (!buf)
++		return;
++	for (p = buf; (p = strstr(p, key)); ) {
++		if (p != buf && p[-1] != ' ') {
++			p++;
++			continue;
++		}
++		q = strchrnul(p, ' ');
++		while (*q == ' ')
++			q++;
++		memmove(p, q, strlen(q) + 1);
++	}
++	p = buf + strlen(buf);
++	while (p > buf && p[-1] == ' ')
++		*--p = '\0';
++	env_set("android_args", buf);
++	free(buf);
++}
++
++static int abldtb_init(void)
++{
++	const void *fdt = map_sysmem(get_prev_bl_fdt_addr(), 0);
++	const char *args, *rev;
++	int node;
++
++	if (!fdt || fdt_check_header(fdt)) {
++		printf("abldtb: no DT from ABL\n");
++		return CMD_RET_FAILURE;
++	}
++
++	node = fdt_path_offset(fdt, "/chosen");
++	args = node < 0 ? NULL : fdt_getprop(fdt, node, "bootargs", NULL);
++	if (!args) {
++		printf("abldtb: ABL passed no bootargs\n");
++		return CMD_RET_FAILURE;
++	}
++	env_set("abl_bootargs", args);
++	abldtb_android_args(args);
++
++	rev = strstr(args, "androidboot.revision=");
++	if (rev)
++		env_set_ulong("abl_revision",
++			      simple_strtoul(rev + strlen("androidboot.revision="), NULL, 10));
++
++	return CMD_RET_SUCCESS;
++}
++
++/*
++ * Size of the FDT at p, or 0 if there's no plausible one. libfdt refuses
++ * unaligned trees (FDT_ERR_ALIGNMENT), so read the header from a copy.
++ */
++static size_t fdt_size_at(const char *p, const char *end)
++{
++	struct fdt_header h;
++	size_t size;
++
++	if (end - p < (long)sizeof(h))
++		return 0;
++	memcpy(&h, p, sizeof(h));
++	if (fdt32_to_cpu(h.magic) != FDT_MAGIC || fdt32_to_cpu(h.version) < 16)
++		return 0;
++	size = fdt32_to_cpu(h.totalsize);
++	if (size < sizeof(h) || size > end - p)
++		return 0;
++
++	return size;
++}
++
++/* Does a pair-list property (msm-id, board-id) contain <a b>? */
++static bool fdt_has_pair(const void *fdt, const char *prop, u32 a, u32 b)
++{
++	const fdt32_t *cells;
++	int len, i;
++
++	cells = fdt_getprop(fdt, 0, prop, &len);
++	if (!cells)
++		return false;
++
++	for (i = 0; i + 1 < len / 4; i += 2)
++		if (fdt32_to_cpu(cells[i]) == a && fdt32_to_cpu(cells[i + 1]) == b)
++			return true;
++
++	return false;
++}
++
++static int abldtb_select(ulong img_addr, ulong dst_addr)
++{
++	const struct andr_boot_img_hdr_v0 *hdr = map_sysmem(img_addr, 0);
++	const struct socinfo *info;
++	const char *kernel, *end, *p;
++	u32 soc_id, soc_ver, plat, rev;
++	char ids[64];
++	size_t size;
++
++	if (memcmp(hdr->magic, ANDR_BOOT_MAGIC, ANDR_BOOT_MAGIC_SIZE)) {
++		printf("abldtb: no Android boot image at %#lx\n", img_addr);
++		return CMD_RET_FAILURE;
++	}
++
++	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &size);
++	if (IS_ERR_OR_NULL(info)) {
++		printf("abldtb: no socinfo in SMEM\n");
++		return CMD_RET_FAILURE;
++	}
++	soc_id = le32_to_cpu(info->id);
++	soc_ver = le32_to_cpu(info->ver);
++	plat = le32_to_cpu(info->hw_plat);
++
++	rev = env_get_ulong("abl_revision", 10, ~0UL);
++	if (rev == ~0U) {
++		printf("abldtb: board revision unknown (run 'abldtb init' first)\n");
++		return CMD_RET_FAILURE;
++	}
++
++	snprintf(ids, sizeof(ids), "msm-id <%#x %#x> board-id <%u %u>",
++		 soc_id, soc_ver, plat, rev);
++	env_set("abldtb_ids", ids);
++
++	/*
++	 * The DTBs follow the gzip stream, back to back up to the end of the
++	 * kernel blob, so they start at whatever byte the stream ends on. Find
++	 * the first FDT header from which the chain of totalsizes ends exactly
++	 * there; a stray magic inside the gzip data won't.
++	 */
++	kernel = (const char *)hdr + hdr->page_size;
++	end = kernel + hdr->kernel_size;
++	for (p = kernel; p < end; p++) {
++		const char *q = p;
++		size_t size;
++
++		if (!fdt_size_at(p, end))
++			continue;
++		while ((size = fdt_size_at(q, end)))
++			q += size;
++		if (q == end)
++			break;
++	}
++	if (p == end) {
++		printf("abldtb: no appended DTBs in the kernel\n");
++		return CMD_RET_FAILURE;
++	}
++
++	/* Check and read each candidate from an aligned copy at <dst> */
++	for (; p < end; p += fdt_size_at(p, end)) {
++		size_t size = fdt_size_at(p, end);
++		void *dtb = map_sysmem(dst_addr, size);
++
++		memcpy(dtb, p, size);
++		if (fdt_check_header(dtb) ||
++		    !fdt_has_pair(dtb, "qcom,msm-id", soc_id, soc_ver) ||
++		    !fdt_has_pair(dtb, "qcom,board-id", plat, rev))
++			continue;
++
++		env_set("abldtb_model", fdt_getprop(dtb, 0, "model", NULL));
++		printf("abldtb: %s (%s)\n", env_get("abldtb_model"), ids);
++		return CMD_RET_SUCCESS;
++	}
++
++	printf("abldtb: no DTB for %s\n", ids);
++	return CMD_RET_FAILURE;
++}
++
++static int do_abldtb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	if (argc == 2 && !strcmp(argv[1], "init"))
++		return abldtb_init();
++	if (argc == 4 && !strcmp(argv[1], "select"))
++		return abldtb_select(hextoul(argv[2], NULL), hextoul(argv[3], NULL));
++
++	return CMD_RET_USAGE;
++}
++
++U_BOOT_CMD(abldtb, 4, 0, do_abldtb,
++	   "pick the DT Qualcomm's ABL would pick for a downstream kernel",
++	   "init - save ABL's bootargs, the Android kernel arguments taken from them\n"
++	   "    and the board revision (abl_bootargs, android_args, abl_revision)\n"
++	   "abldtb select <bootimg> <dst> - copy the matching appended DTB to <dst>");

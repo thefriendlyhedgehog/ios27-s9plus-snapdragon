@@ -1,0 +1,1 @@
+Device tree blob built from mainline Linux d135ab453a74 with linux-s9plus/patches applied (sdm845-samsung-star2qlte.dts).

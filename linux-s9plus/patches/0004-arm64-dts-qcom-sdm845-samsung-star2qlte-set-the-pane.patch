@@ -1,0 +1,36 @@
+From 1f441dc223dbe59daac2526d42145d4c2c01eab6 Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 19:01:03 -0400
+Subject: [PATCH 4/4] arm64: dts: qcom: sdm845-samsung-star2qlte: set the panel
+ size
+
+The S9+'s AMB622NP01 panel is 69 x 142 mm, not the S9's 64 x 132 mm
+the s6e3ha8 driver assumes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+index 10ed24018..37c35279e 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+@@ -77,6 +77,14 @@ &ipa {
+ 	firmware-name = "qcom/sdm845/Samsung/star2qlte/ipa_fws.mbn";
+ };
+ 
++&mdss_dsi0 {
++	/* The AMB622NP01 panel: the S9's timings, a bigger screen */
++	panel@0 {
++		width-mm = <69>;
++		height-mm = <142>;
++	};
++};
++
+ &mss_pil {
+ 	firmware-name = "qcom/sdm845/Samsung/star2qlte/mba.mbn",
+ 			"qcom/sdm845/Samsung/star2qlte/modem.mbn";
+-- 
+2.56.0
+

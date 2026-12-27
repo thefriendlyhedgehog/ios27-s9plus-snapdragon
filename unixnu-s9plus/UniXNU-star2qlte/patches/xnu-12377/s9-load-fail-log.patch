@@ -1,0 +1,388 @@
+Log where a Mach-O load fails, under exec-log=2 (iOS 27.2.1, 24B156; m4-ios27-root30).
+
+On root30 every launchd spawn of /usr/libexec/xpcproxy into persona 200 (uid 501) failed with EBADEXEC, which is
+load_return_to_errno's default (LOAD_FAILURE), returned from 38 places in mach_loader.c. Each of those now records its
+__LINE__ (of the patched file) in s9_load_failure_line, and exec_mach_imgact prints the path, the load_return_t, that line
+and the credential's uid for the first 24 failed loads. The two EBADEXECs in kern_exec.c itself say so too.
+
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -102,6 +102,8 @@
+ 
+ #if __arm64__
+ #include <arm64/x86_64_compat.h>
++extern int s9_load_failure_line;
++#define S9_LOAD_FAILURE (s9_load_failure_line = __LINE__, LOAD_FAILURE)
+ 
+ #if DEVELOPMENT || DEBUG
+ /*
+@@ -721,6 +723,10 @@
+ }
+ #endif /* __ARM_MIXED_PAGE_SIZE__ */
+ 
++
++/* S9+ (m4-ios27-root30): launchd's persona spawns of xpcproxy failed with EBADEXEC (LOAD_FAILURE), which 38 places here
++ * return. Each records its line; exec_mach_imgact logs it under exec-log=2. */
++int s9_load_failure_line = 0;
+ 
+ load_return_t
+ load_machfile(
+@@ -1128,7 +1134,7 @@
+ 		kret = task_start_halt(task);
+ 		if (kret != KERN_SUCCESS) {
+ 			imgp->ip_free_map = map;
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 		proc_transcommit(p, 0);
+ 		workq_mark_exiting(p);
+@@ -1297,7 +1303,7 @@
+ 	 *	Break infinite recursion
+ 	 */
+ 	if (depth > 2) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	depth++;
+@@ -1329,12 +1335,12 @@
+ 	switch (header->filetype) {
+ 	case MH_EXECUTE:
+ 		if (depth != 1 && depth != 3) {
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 		if (header->flags & MH_DYLDLINK) {
+ 			/* Check properties of dynamic executables */
+ 			if (!(header->flags & MH_PIE) && pie_required(header->cputype, header->cpusubtype & ~CPU_SUBTYPE_MASK)) {
+-				return LOAD_FAILURE;
++				return S9_LOAD_FAILURE;
+ 			}
+ 			result->needs_dynlinker = TRUE;
+ 		} else if (header->cputype == CPU_TYPE_X86_64) {
+@@ -1346,19 +1352,19 @@
+ 		} else {
+ 			/* Check properties of static executables (disallowed except for development) */
+ #if !(DEVELOPMENT || DEBUG)
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ #endif
+ 		}
+ 		break;
+ 	case MH_DYLINKER:
+ 		if (depth != 2) {
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 		is_dyld = TRUE;
+ 		break;
+ 
+ 	default:
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	/*
+@@ -1498,10 +1504,10 @@
+ 					/* Driver binaries have no entry point */
+ 					ret = setup_driver_main(thread, slide, result);
+ 				} else {
+-					ret = LOAD_FAILURE;
++					ret = S9_LOAD_FAILURE;
+ 				}
+ 			} else if (!result->using_lcmain && result->validentry == 0) {
+-				ret = LOAD_FAILURE;
++				ret = S9_LOAD_FAILURE;
+ 			}
+ 			if (ret != KERN_SUCCESS) {
+ 				thread_state_initialize(thread);
+@@ -1742,7 +1748,7 @@
+ 				if ((depth == 1) && (dlp == 0)) {
+ 					dlp = (struct dylinker_command *)lcp;
+ 				} else {
+-					ret = LOAD_FAILURE;
++					ret = S9_LOAD_FAILURE;
+ 				}
+ 				break;
+ 			case LC_UUID:
+@@ -1811,7 +1817,7 @@
+ 							}
+ 							if (cs_process_global_enforcement() ||
+ 							    (result->csflags & (CS_HARD | CS_KILL | CS_ENFORCEMENT))) {
+-								ret = LOAD_FAILURE;
++								ret = S9_LOAD_FAILURE;
+ 							}
+ 							result->csflags &= ~CS_VALID;
+ 						}
+@@ -1937,12 +1943,12 @@
+ 
+ 	if (ret == LOAD_SUCCESS) {
+ 		if (!got_code_signatures && cs_process_global_enforcement()) {
+-			ret = LOAD_FAILURE;
++			ret = S9_LOAD_FAILURE;
+ 		}
+ 
+ 		/* Make sure if we need dyld, we got it */
+ 		if (result->needs_dynlinker && !dlp) {
+-			ret = LOAD_FAILURE;
++			ret = S9_LOAD_FAILURE;
+ 		}
+ 
+ 		if ((ret == LOAD_SUCCESS) && (dlp != 0)) {
+@@ -1980,11 +1986,11 @@
+ 
+ 		if ((ret == LOAD_SUCCESS) && (depth == 1)) {
+ 			if (result->thread_count == 0) {
+-				ret = LOAD_FAILURE;
++				ret = S9_LOAD_FAILURE;
+ 			}
+ #if CONFIG_ENFORCE_SIGNED_CODE
+ 			if (!(result->csflags & CS_NO_UNTRUSTED_HELPERS)) {
+-				ret = LOAD_FAILURE;
++				ret = S9_LOAD_FAILURE;
+ 			}
+ #endif
+ 		}
+@@ -2258,7 +2264,7 @@
+ 		/* The DSMOS pager can only be used by apple signed code */
+ 		struct cs_blob * blob = csvnode_get_blob(vp, file_off);
+ 		if (blob == NULL || !blob->csb_platform_binary || blob->csb_platform_path) {
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 
+ 		kr = vm_map_apple_protected(map,
+@@ -2270,7 +2276,7 @@
+ 	}
+ 
+ 	if (kr != KERN_SUCCESS) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 	return LOAD_SUCCESS;
+ }
+@@ -2614,7 +2620,7 @@
+ 			ret = vm_map_raise_min_offset(map, vm_map_page_size(map));
+ 			if (ret != KERN_SUCCESS) {
+ 				DEBUG4K_ERROR("LOAD_FAILURE ret 0x%x\n", ret);
+-				return LOAD_FAILURE;
++				return S9_LOAD_FAILURE;
+ 			}
+ 			/* and a "soft" PAGEZERO for the rest */
+ 			if (vm_size + slide > vm_map_page_size(map)) {
+@@ -2643,7 +2649,7 @@
+ 		    vm_end_aligned);
+ 		if (ret != KERN_SUCCESS) {
+ 			DEBUG4K_ERROR("LOAD_FAILURE ret 0x%x\n", ret);
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 		return LOAD_SUCCESS;
+ 	} else {
+@@ -2798,7 +2804,7 @@
+ 
+ 			if (rc) {
+ 				DEBUG4K_ERROR("LOAD_FAILURE copyout 0x%llx 0x%llx\n", map_addr + scp->filesize, delta_size);
+-				return LOAD_FAILURE;
++				return S9_LOAD_FAILURE;
+ 			}
+ 		}
+ #endif /* FIXME */
+@@ -3004,7 +3010,7 @@
+ 		return LOAD_BADMACHO;
+ 	}
+ 	if (result->thread_count != 0) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	if (thread == THREAD_NULL) {
+@@ -3037,7 +3043,7 @@
+ 	/* use default location for stack */
+ 	ret = thread_userstackdefault(&addr, result->is_64bit_addr);
+ 	if (ret != KERN_SUCCESS) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	/* The stack slides down from the default location */
+@@ -3045,7 +3051,7 @@
+ 
+ 	if (result->using_lcmain || result->entry_point != MACH_VM_MIN_ADDRESS) {
+ 		/* Already processed LC_MAIN or LC_UNIXTHREAD */
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	/* kernel does *not* use entryoff from LC_MAIN.	 Dyld uses it. */
+@@ -3054,7 +3060,7 @@
+ 
+ 	ret = thread_state_initialize( thread );
+ 	if (ret != KERN_SUCCESS) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	result->unixproc = TRUE;
+@@ -3085,7 +3091,7 @@
+ 	/* use default location for stack */
+ 	ret = thread_userstackdefault(&addr, result->is_64bit_addr);
+ 	if (ret != KERN_SUCCESS) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	/* The stack slides down from the default location */
+@@ -3094,14 +3100,14 @@
+ 
+ 	if (result->using_lcmain || result->entry_point != MACH_VM_MIN_ADDRESS) {
+ 		/* Already processed LC_MAIN or LC_UNIXTHREAD */
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	result->needs_dynlinker = TRUE;
+ 
+ 	ret = thread_state_initialize( thread );
+ 	if (ret != KERN_SUCCESS) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	result->unixproc = TRUE;
+@@ -3127,7 +3133,7 @@
+ 		return LOAD_BADMACHO;
+ 	}
+ 	if (result->thread_count != 0) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	if (thread == THREAD_NULL) {
+@@ -3166,7 +3172,7 @@
+ 
+ 		if (result->using_lcmain || result->entry_point != MACH_VM_MIN_ADDRESS) {
+ 			/* Already processed LC_MAIN or LC_UNIXTHREAD */
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 
+ 		result->entry_point = (user_addr_t)addr;
+@@ -3209,7 +3215,7 @@
+ 		local_ts_size = total_size;
+ 		local_ts = (uint32_t *)kalloc_data(local_ts_size, Z_WAITOK);
+ 		if (local_ts == NULL) {
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 		memcpy(local_ts, ts, local_ts_size);
+ 		ts = local_ts;
+@@ -3296,7 +3302,7 @@
+ 		{
+ 			ret = thread_userstack(thread, flavor, (thread_state_t)ts, size, user_stack, customstack, result->is_64bit_data);
+ 			if (ret != KERN_SUCCESS) {
+-				return LOAD_FAILURE;
++				return S9_LOAD_FAILURE;
+ 			}
+ 		}
+ 
+@@ -3346,7 +3352,7 @@
+ 		 */
+ 		ret = thread_entrypoint(thread, flavor, (thread_state_t)ts, size, entry_point);
+ 		if (ret != KERN_SUCCESS) {
+-			return LOAD_FAILURE;
++			return S9_LOAD_FAILURE;
+ 		}
+ 		ts += size;     /* ts is a (uint32_t *) */
+ 	}
+@@ -3837,7 +3843,7 @@
+ 
+ 		if (error != EAGAIN) {
+ 			printf("load_code_signature: revalidation failed: %d\n", error);
+-			ret = LOAD_FAILURE;
++			ret = S9_LOAD_FAILURE;
+ 			goto out;
+ 		}
+ 
+@@ -3899,7 +3905,7 @@
+ 			ubc_cs_blob_deallocate(addr, blob_size);
+ 			addr = 0;
+ 		}
+-		ret = LOAD_FAILURE;
++		ret = S9_LOAD_FAILURE;
+ 		goto out;
+ 	} else {
+ 		/* ubc_cs_blob_add() has consumed "addr" */
+@@ -3979,7 +3985,7 @@
+ 		return LOAD_SUCCESS;
+ 	}
+ 	if (NULL == text_crypter_create) {
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	vpath = zalloc(ZV_NAMEI);
+@@ -3988,7 +3994,7 @@
+ 	error = vn_getpath(vp, vpath, &len);
+ 	if (error) {
+ 		zfree(ZV_NAMEI, vpath);
+-		return LOAD_FAILURE;
++		return S9_LOAD_FAILURE;
+ 	}
+ 
+ 	if (eip->cryptsize == 0) {
+@@ -4142,7 +4148,7 @@
+ 		if (error == ENOENT) {
+ 			error = LOAD_ENOENT;
+ 		} else {
+-			error = LOAD_FAILURE;
++			error = S9_LOAD_FAILURE;
+ 		}
+ 		return error;
+ 	}
+@@ -4157,7 +4163,7 @@
+ 
+ 	/* get size */
+ 	if ((error = vnode_size(vp, &fsize, ctx)) != 0) {
+-		error = LOAD_FAILURE;
++		error = S9_LOAD_FAILURE;
+ 		goto bad1;
+ 	}
+ 
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -829,6 +829,7 @@
+ 
+ 		/* Requested binary preference was not honored */
+ 		error = EBADEXEC;
++		printf("s9load: EBADEXEC at kern_exec.c line %d\n", __LINE__);
+ 		goto bad;
+ 	}
+ 
+@@ -2078,6 +2079,18 @@
+ 	lret = load_machfile(imgp, mach_header, thread, &map, &load_result);
+ 	if (lret != LOAD_SUCCESS) {
+ 		error = load_return_to_errno(lret);
++		{
++			/* S9+ exec-log=2 (m4-ios27-root30): which load failed, and where in mach_loader.c (LOAD_FAILURE only) */
++			extern int s9_load_failure_line;
++			static int s9_load_failures = 0;
++			int s9_exec_log = 0;
++			if (PE_parse_boot_argn("exec-log", &s9_exec_log, sizeof(s9_exec_log)) && s9_exec_log >= 2 && s9_load_failures < 24) {
++				s9_load_failures++;
++				printf("s9load: %s load_machfile %d (mach_loader.c line %d), uid %d, failure %d\n",
++				    imgp->ip_strings ? imgp->ip_strings + strlen(EXECUTABLE_KEY) : "?", lret,
++				    lret == LOAD_FAILURE ? s9_load_failure_line : 0, kauth_cred_getuid(vfs_context_ucred(imgp->ip_vfs_context)), s9_load_failures);
++			}
++		}
+ 
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+ 		    proc_getpid(p), OS_REASON_EXEC, EXEC_EXIT_REASON_BAD_MACHO, 0, 0);
+@@ -3199,6 +3212,7 @@
+ 	/* Limit the number of iterations we will attempt on each binary */
+ 	if (++itercount > EAI_ITERLIMIT) {
+ 		error = EBADEXEC;
++		printf("s9load: EBADEXEC at kern_exec.c line %d\n", __LINE__);
+ 		goto bad;
+ 	}
+ 	error = -1;

@@ -1,0 +1,28 @@
+S9+ bring-up diagnostic, on top of s9-proc-watch.patch: s9watchint=<seconds> sets the watcher's interval (default 20),
+so its 15 rounds can cover a long run. m3-long2: lsd still hasn't finished seeding after 30 minutes.
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -4455,6 +4455,7 @@
+  * the boot logo, then nothing; this says where its threads wait.
+  */
+ #include <vm/vm_shared_region.h>
++#include <pexpert/pexpert.h>
+ struct s9_named_arg {
+ 	task_t task;
+ 	int pid;
+@@ -4467,8 +4468,14 @@
+ 	task_t task = a->task;
+ 	int pid = a->pid;
+ 	kfree_type(struct s9_named_arg, a);
++	/* s9watchint=<s> (default 20): m3-long2 needs lsd's threads late in a 30-minute run */
++	int interval = 20;
++	PE_parse_boot_argn("s9watchint", &interval, sizeof(interval));
++	if (interval < 5 || interval > 600) {
++		interval = 20;
++	}
+ 	for (int round = 1; round <= 15; round++) {
+-		delay_for_interval(20000, 1000 * NSEC_PER_USEC);
++		delay_for_interval(interval * 1000, 1000 * NSEC_PER_USEC);
+ 		thread_t threads[4] = {};
+ 		int count = 0;
+ 		task_lock(task);

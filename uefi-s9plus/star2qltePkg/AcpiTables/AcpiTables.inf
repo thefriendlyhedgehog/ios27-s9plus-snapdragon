@@ -1,0 +1,34 @@
+##
+#  ACPI tables for Windows on the S9+: the minimal set of Mu-Silicium's
+#  OnePlus 6 (enchilada), which boots WinPE with it, plus the rest of the
+#  Snapdragon 845 set: FACS, PPTT (CPU topology and caches), CSRT (the HAL
+#  extensions Windows' boot loader loads), DBG2 (debug UART) and IORT (SMMU).
+#  MCFG stays out: it points Windows at PCIe, which nothing powers here.
+#
+#  The DSDT is ours (DSDT.asl, which build.sh compiles to DSDT.aml here).
+#  The rest is from Silicium-ACPI (Mu-Silicium's submodule): its common SSDT
+#  and the Snapdragon 845 (Napali) tables. Those paths resolve through
+#  DeviceBuild.py's package paths (Silicium-ACPI, Silicium-ACPI/Silicon/Qualcomm).
+#
+#  FILE_GUID is PcdAcpiTableStorageFile's default: AcpiPlatformDxe installs
+#  every table in the FFS file with this GUID.
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = AcpiTables
+  FILE_GUID                      = 7E374E25-8E01-4FEE-87F2-390C23C606CD
+  MODULE_TYPE                    = USER_DEFINED
+  VERSION_STRING                 = 1.0
+
+[Binaries]
+  ASL|Common/SSDT.aml
+  ASL|Napali/APIC.aml
+  ASL|DSDT.aml
+  ASL|Napali/FACP.aml
+  ASL|Napali/GTDT.aml
+  ASL|Napali/FACS.aml
+  ASL|Napali/PPTT.aml
+  ASL|Napali/CSRT.aml
+  ASL|Napali/DBG2.aml
+  ASL|Napali/IORT.aml

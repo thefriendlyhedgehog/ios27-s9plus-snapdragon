@@ -1,0 +1,30 @@
+From 7a7cba6e473263b77f9f42b8badb2509efa32443 Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Sat, 31 Oct 2026 21:47:22 -0400
+Subject: [PATCH 11/11] arm64: dts: qcom: sdm845-samsung-star2qlte: describe
+ the Bluetooth chip
+
+hci_bcm now knows the BCM4361 by its own compatible, which the node
+already lists first. Update the comment that said it didn't.
+---
+ arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+index 2c3a5cd84..8d86e2e8b 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+@@ -207,8 +207,8 @@ wlan_en_state: wlan-en-state {
+ };
+ 
+ /*
+- * Bluetooth: the Wi-Fi module's BCM4361, on the 4-wire UART of QUP SE6.
+- * Mainline has no BCM4361 compatible yet; hci_bcm takes the generic one.
++ * Bluetooth: the Wi-Fi module's BCM4361 (ROM BCM4347B2), on the 4-wire
++ * UART of QUP SE6. Its own compatible tells hci_bcm about its firmware.
+  */
+ &uart6 {
+ 	pinctrl-0 = <&qup_uart6_4pin>;
+-- 
+2.56.0
+

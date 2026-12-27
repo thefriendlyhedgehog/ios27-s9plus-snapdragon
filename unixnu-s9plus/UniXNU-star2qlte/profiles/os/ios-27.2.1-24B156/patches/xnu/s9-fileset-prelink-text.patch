@@ -1,0 +1,61 @@
+s9-fileset-prelink-text: the kexts' __PRELINK_TEXT protections leave out the kernel's own __TEXT, which XnuPrelink places
+inside it (m3-ios27-boot10: the contiguous-hint assertion in arm_vm_page_granular_helper at machine_lockdown).
+
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1278,6 +1278,37 @@
+ 	return true;
+ }
+ 
++/*
++ * s9 (UniXNU-star2qlte, iOS 27 profile): the kexts' __PRELINK_TEXT without the kernel's own __TEXT.
++ *
++ * XnuPrelink lays the native kernel's __TEXT inside the collection's __PRELINK_TEXT (24B156: kernel __TEXT
++ * 0xfffffff00716c000-0xfffffff007300000 in __PRELINK_TEXT 0xfffffff00700c000-0xfffffff007bcc000), which Apple's
++ * collections never do. arm_vm_prot_init maps the kernel's __TEXT RNX with the contiguous hint, and
++ * arm_vm_prot_finalize's RNX of __PRELINK_TEXT, without the hint, then changed the hint bit on that live mapping:
++ * "arm_vm_init.c:1107 Assertion failed: ... ARM_PTE_HINT" at machine_lockdown (m3-ios27-boot10). Both calls here
++ * leave the kernel's __TEXT to its own mapping, which is RNX already.
++ */
++static void
++arm_vm_prelink_text_protect(bool writable)
++{
++	vm_offset_t start = segPRELINKTEXTB, end = segPRELINKTEXTB + segSizePRELINKTEXT;
++	vm_offset_t text = segTEXTB, text_end = segTEXTB + segSizeTEXT;
++
++	if (segSizeTEXT && start <= text && text_end <= end) {
++		if (writable) {
++			arm_vm_page_granular_RWNX(start, text - start, ARM64_GRANULE_ALLOW_BLOCK);
++			arm_vm_page_granular_RWNX(text_end, end - text_end, ARM64_GRANULE_ALLOW_BLOCK);
++		} else {
++			arm_vm_page_granular_RNX(start, text - start, ARM64_GRANULE_ALLOW_BLOCK);
++			arm_vm_page_granular_RNX(text_end, end - text_end, ARM64_GRANULE_ALLOW_BLOCK);
++		}
++	} else if (writable) {
++		arm_vm_page_granular_RWNX(segPRELINKTEXTB, segSizePRELINKTEXT, ARM64_GRANULE_ALLOW_BLOCK);
++	} else {
++		arm_vm_page_granular_RNX(segPRELINKTEXTB, segSizePRELINKTEXT, ARM64_GRANULE_ALLOW_BLOCK);
++	}
++}
++
+ void
+ arm_vm_prot_init(__unused boot_args * args)
+ {
+@@ -1412,7 +1443,7 @@
+ 
+ noAuxKC:
+ 	/* Map coalesced kext TEXT segment RWNX for now */
+-	arm_vm_page_granular_RWNX(segPRELINKTEXTB, segSizePRELINKTEXT, ARM64_GRANULE_ALLOW_BLOCK); // Refined in OSKext::readPrelinkedExtensions
++	arm_vm_prelink_text_protect(true); // Refined in OSKext::readPrelinkedExtensions
+ 
+ 	/* Map coalesced kext DATA_CONST segment RWNX (could be empty) */
+ 	arm_vm_page_granular_RWNX(segPLKDATACONSTB, segSizePLKDATACONST, ARM64_GRANULE_ALLOW_BLOCK); // Refined in OSKext::readPrelinkedExtensions
+@@ -1694,7 +1725,7 @@
+ 	}
+ 
+ 	/* tighten permissions on kext read only data and code */
+-	arm_vm_page_granular_RNX(segPRELINKTEXTB, segSizePRELINKTEXT, ARM64_GRANULE_ALLOW_BLOCK);
++	arm_vm_prelink_text_protect(false);
+ 	arm_vm_page_granular_RNX(segPLKDATACONSTB, segSizePLKDATACONST, ARM64_GRANULE_ALLOW_BLOCK);
+ 
+ 	cpu_stack_alloc(&BootCpuData);

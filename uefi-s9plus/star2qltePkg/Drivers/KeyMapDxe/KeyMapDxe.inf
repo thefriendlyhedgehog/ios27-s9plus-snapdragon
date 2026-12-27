@@ -1,0 +1,26 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = KeyMapDxe
+  FILE_GUID      = 3B8E5F1C-7A24-4D96-9C0B-E1D4A6F27358
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = KeyMapDxeEntry
+
+[Sources]
+  KeyMapDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  DebugLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[Protocols]
+  gEfiSimpleTextInProtocolGuid       ## CONSUMES
+  gEfiSimpleTextInputExProtocolGuid  ## CONSUMES
+
+[Depex]
+  TRUE

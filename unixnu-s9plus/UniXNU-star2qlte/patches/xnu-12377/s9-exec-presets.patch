@@ -1,0 +1,39 @@
+S+ 24B156: deny-exec=@ and exec-waive=@ stand for the lists the everyday iOS 27 entries pass (on top of s9-exec-dev.patch).
+
+The boot arguments have a ~1024-character limit, and those two lists took 232 of them: the GPU's arguments (s9gpu, gpu-addon,
+s9gpumetal, metal-publish, fb-gpu) didn't fit in the everyday entry beside touch and buttons. "@" costs one character each.
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -3019,8 +3019,30 @@
+ 		if (PE_parse_boot_arg_str("exec-stand-in", stand_in, sizeof(stand_in))) {
+ 			strlcpy(native_exec_stand_in, stand_in, sizeof(native_exec_stand_in));
+ 		}
+-		if (!PE_parse_boot_arg_str("exec-waive", native_exec_waive, sizeof(native_exec_waive)) || native_exec_waive[0] != '/') {
++		/*
++		 * S9+ (s9-exec-presets.patch): "@" picks the iOS 27.2.1 (24B156) lists the everyday entries pass, so an entry spends 13
++		 * characters on them, not 232, under the ~1024-character boot-args limit (it kept the GPU's arguments out of the
++		 * everyday entry). A list given in full works as before.
++		 */
++		if (strcmp(native_deny_exec, "@") == 0) {
++			strlcpy(native_deny_exec, "/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd",
++			    sizeof(native_deny_exec));
++		}
++		if (!PE_parse_boot_arg_str("exec-waive", native_exec_waive, sizeof(native_exec_waive))) {
+ 			native_exec_waive[0] = '\0';
++		} else if (strcmp(native_exec_waive, "@") == 0) {
++			strlcpy(native_exec_waive, "/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,"
++			    "/System/Library/PrivateFrameworks/SafariFoundation.framework/", sizeof(native_exec_waive));
++		} else if (strcmp(native_exec_waive, "@@") == 0) {
++			/* "@" plus WebKit's three helpers, which AMFI's launch constraints refuse here (2026-12-22). Opt-in: it relaxes
++			 * a check, so no entry passes it unless the owner chose to. Each image still has to be in the trust cache. */
++			strlcpy(native_exec_waive, "/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,"
++			    "/System/Library/PrivateFrameworks/SafariFoundation.framework/,"
++			    "/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/,"
++			    "/System/Library/ExtensionKit/Extensions/NetworkingExtension.appex/,"
++			    "/System/Library/ExtensionKit/Extensions/GPUExtension.appex/", sizeof(native_exec_waive));
++		} else if (native_exec_waive[0] != '/') {
++			native_exec_waive[0] = '\0';
+ 		}
+ 		native_deny_exec_state = 1;
+ 	}

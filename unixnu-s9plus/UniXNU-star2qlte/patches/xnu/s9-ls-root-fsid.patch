@@ -1,0 +1,50 @@
+S9+: for lsd, the root of a union mount over the root file system (the System Cryptex on "/") reports the covered System
+volume's fsid, so LaunchServices' volume record for system apps matches their nodes and app extensions get their
+containing app (m4-gpu131). s9lsrootfsid=0 turns it off.
+--- a/bsd/vfs/vfs_attrlist.c	2026-11-19 13:17:04
++++ b/bsd/vfs/vfs_attrlist.c	2026-11-19 13:17:04
+@@ -3409,7 +3409,43 @@
+ 		va->va_name = va_name;
+ 	}
+ 
+-	error = vfs_attr_pack_internal(vp->v_mount, vp, auio, alp, options, va, NULL, ctx,
++	/*
++	 * S9+: UniXNU mounts the System Cryptex as a union over "/", so "/" answers with the Cryptex's fsid (its dev_t,
++	 * which also moves between boots) while /Applications lies on the System volume. LaunchServices files every
++	 * system app under the volume of "/" and later matches an app's node only if both fsids agree, so no app
++	 * extension ever gets its containing app (m4-gpu131: "/" 01000024, Batteries.app 01000026; blank widgets).
++	 * For lsd only, the root of a union mount over the root file system reports the covered (System) volume's fsid.
++	 * Volume attributes and statfs keep the Cryptex's. s9lsrootfsid=0 turns it off.
++	 */
++	mount_t s9_pack_mp = vp->v_mount;
++	{
++		static int s9_on = -1;
++		static int s9_lines = 0;
++		if (s9_on < 0) {
++			int arg = 1;
++			s9_on = PE_parse_boot_argn("s9lsrootfsid", &arg, sizeof(arg)) ? (arg != 0) : 1;
++		}
++		mount_t umt = vp->v_mount;
++		vnode_t covered = umt ? umt->mnt_vnodecovered : NULLVP;
++		if (s9_on && error == 0 && alp->volattr == 0 && (vp->v_flag & VROOT) && (umt->mnt_flag & MNT_UNION) &&
++		    covered != NULLVP && covered->v_mount != NULL && (covered->v_mount->mnt_flag & MNT_ROOTFS) &&
++		    strcmp(proc_best_name(current_proc()), "lsd") == 0) {
++			s9_pack_mp = covered->v_mount;
++			if (VATTR_IS_SUPPORTED(va, va_fsid64)) {
++				va->va_fsid64 = s9_pack_mp->mnt_vfsstat.f_fsid;
++			}
++			if (VATTR_IS_SUPPORTED(va, va_fsid)) {
++				va->va_fsid = (uint32_t)s9_pack_mp->mnt_vfsstat.f_fsid.val[0];
++			}
++			if (s9_lines++ < 8) {
++				printf("s9lsroot: lsd[%d] getattrlist of the union root cmn 0x%x opt 0x%llx: fsid %08x:%08x (%s) instead of %08x:%08x (%s)\n",
++				    proc_pid(current_proc()), alp->commonattr, options, s9_pack_mp->mnt_vfsstat.f_fsid.val[0],
++				    s9_pack_mp->mnt_vfsstat.f_fsid.val[1], s9_pack_mp->mnt_vfsstat.f_mntfromname,
++				    umt->mnt_vfsstat.f_fsid.val[0], umt->mnt_vfsstat.f_fsid.val[1], umt->mnt_vfsstat.f_mntfromname);
++			}
++		}
++	}
++	error = vfs_attr_pack_internal(s9_pack_mp, vp, auio, alp, options, va, NULL, ctx,
+ 	    0, vtype, fixedsize);
+ 
+ out:

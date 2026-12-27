@@ -1,0 +1,23 @@
+[Defines]
+  INF_VERSION    = 0x00010019
+  BASE_NAME      = MmuOffTest
+  FILE_GUID      = 9D4A6E21-3C7B-4F85-B1E0-2A6C8F5D7B43
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = MmuOffTestMain
+
+[Sources]
+  MmuOffTest.c
+
+[Sources.AARCH64]
+  MmuOff.S
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  MemoryAllocationLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib

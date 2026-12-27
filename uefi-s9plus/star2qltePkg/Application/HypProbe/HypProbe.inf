@@ -1,0 +1,24 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = HypProbe
+  FILE_GUID      = 8D41C6E2-2F7A-4B3C-9E58-1A6D0F3B7C24
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = HypProbeMain
+
+[Sources]
+  HypProbe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  MemoryAllocationLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  UefiRuntimeServicesTableLib

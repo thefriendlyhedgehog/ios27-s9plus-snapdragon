@@ -1,0 +1,82 @@
+Poll cross-core signals on star2qlte (iOS 27.2.1, 24B156; m4-ios27-root62).
+
+The GIC does not deliver SGIs from one core to another here (root56..61: ICC_SGI1R_EL1 writes complete but the target
+never sees the SGI pend), so cpu_signal() sets a bit in cpu_signal and the target only notices on its next IRQ.
+With s9ipipoll=<usec>:
+- cpu_idle() caps the decrementer at that interval before WFI, so an idle core wakes (timer_intr() resyncs rtcPop).
+- sleh_irq() runs cpu_signal_handler() whenever a signal is still pending after the IRQ handler, so debugger
+  cross-calls (stackshots), AST pokes and xcalls are handled within one poll interval or one timer tick.
+s9_ipi_poll_capped and s9_ipi_poll_handled count both for the s9smp: line. s9ipipoll=0 or absent changes nothing.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -480,6 +480,27 @@
+ /* S9+: cores whose SIGPdisabled cpu_idle() cleared (bit per CPU) and how often; LegacyDisplayProbe.cpp's s9smp: line. */
+ uint32_t s9_sigp_cleared_mask = 0;
+ uint32_t s9_sigp_cleared_count = 0;
++
++/* S9+ (m4-ios27-root62): GIC SGIs to other cores are not delivered on star2qlte, so cross-core signals are polled.
++ * An idle core's decrementer is capped at s9ipipoll= microseconds (0 = off) so that it wakes, and sleh_irq() runs
++ * cpu_signal_handler() for any signal still pending. Counters feed LegacyDisplayProbe.cpp's s9smp: line. */
++uint64_t s9_ipi_poll_ticks = 0;
++uint32_t s9_ipi_poll_inited = 0;
++uint32_t s9_ipi_poll_capped = 0;
++uint32_t s9_ipi_poll_handled = 0;
++
++static void
++s9_ipi_poll_init(void)
++{
++	uint32_t usec = 0;
++
++	if (PE_parse_boot_argn("s9ipipoll", &usec, sizeof(usec)) && usec != 0) {
++		uint64_t ticks = 0;
++		nanoseconds_to_absolutetime((uint64_t)usec * NSEC_PER_USEC, &ticks);
++		os_atomic_store(&s9_ipi_poll_ticks, ticks, relaxed);
++	}
++	os_atomic_store(&s9_ipi_poll_inited, 1, release);
++}
+ 
+ void __attribute__((noreturn))
+ cpu_idle(void)
+@@ -621,6 +642,17 @@
+ 		// <rdar://problem/15827409> CPU1 Stuck in WFIWT Because of MMU Prefetch
+ 		typhoon_prepare_for_wfi();
+ #endif
++		if (__improbable(os_atomic_load(&s9_ipi_poll_inited, acquire) == 0)) {
++			s9_ipi_poll_init();
++		}
++		if (s9_ipi_poll_ticks != 0) {
++			/* S9+: wake within s9_ipi_poll_ticks; timer_intr() resyncs rtcPop when this pop comes early. */
++			uint64_t s9_now = mach_absolute_time();
++			if (cpu_data_ptr->rtcPop == 0 || cpu_data_ptr->rtcPop > s9_now + s9_ipi_poll_ticks) {
++				ml_set_decrementer((uint32_t)s9_ipi_poll_ticks);
++				os_atomic_inc(&s9_ipi_poll_capped, relaxed);
++			}
++		}
+ 		__builtin_arm_dsb(DSB_SY);
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3098,6 +3098,21 @@
+ 
+ 	entropy_collect();
+ 
++	{
++		/* S9+ (m4-ios27-root62): pick up a cross-core signal whose SGI never arrived (see s9_ipi_poll_ticks). */
++		extern uint64_t s9_ipi_poll_ticks;
++		extern uint32_t s9_ipi_poll_handled;
++		extern void cpu_signal_handler(void);
++		if (s9_ipi_poll_ticks != 0) {
++			cpu_signal_t s9_sig = os_atomic_load(&cdp->cpu_signal, acquire);
++			if ((s9_sig & ~SIGPdisabled) != 0 &&
++			    (!(s9_sig & SIGPdisabled) ||
++			    (os_atomic_load(&cdp->cpu_flags, relaxed) & (InitState | StartedState)) == (InitState | StartedState))) {
++				os_atomic_inc(&s9_ipi_poll_handled, relaxed);
++				cpu_signal_handler();
++			}
++		}
++	}
+ 
+ 	sleh_interrupt_handler_epilogue();
+ #if MACH_ASSERT

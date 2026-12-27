@@ -1,0 +1,790 @@
+diff --git a/NativeAdrenoGpuContext.cpp b/NativeAdrenoGpuContext.cpp
+index 284c11d5c66eb08476a3a59d25349c1ef28ce38f..c62f59210a310760b0c13765365cf2489b9b58db 100644
+--- a/NativeAdrenoGpuContext.cpp
++++ b/NativeAdrenoGpuContext.cpp
+@@ -39,6 +39,7 @@ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
+          * them. Every process table maps all of them: cleaning their 8548 KiB at each submission was 351 of a submission's 579 us
+          * (macOS run61). */
+         if(!status)status=buffers_[i].declareSynchronized();
++        if(!status)buffers_[i].markShared();
+     }
+     if(!status) {
+         step(Prepare);
+@@ -210,6 +211,19 @@ IOReturn NativeAdrenoGpuContext::endFault(uint32_t out[4])
+     if(io->write32(io->cookie,(size_t)offset+0x58,out[0]) || io->barrier(io->cookie))return kIOReturnIOError;
+     return kIOReturnSuccess;
+ }
++IOReturn NativeAdrenoGpuContext::peekFault(uint32_t *fsr) const
++{
++    if(!fsr)return kIOReturnBadArgument;*fsr=0;
++    if(!ready_)return kIOReturnNotReady;
++    NativeAdrenoSmmuContext &smmu=const_cast<NativeAdrenoSmmuContext &>(smmu_);
++    const ArmSmmu4KIo *io=smmu.ioHandle();
++    const uint64_t offset=smmu.stateHandle()->context_offset;
++    if(!offset)return kIOReturnNotReady;
++    uint32_t value=0;
++    if(io->read32(io->cookie,(size_t)offset+0x58,&value))return kIOReturnIOError;
++    *fsr=value&~UINT32_C(0x600);   /* bits 9-10: the context's format, not a fault (endFault) */
++    return kIOReturnSuccess;
++}
+ IOReturn NativeAdrenoGpuContext::readTtbr0(uint64_t *out) const
+ {
+     if(!out)return kIOReturnBadArgument;*out=0;
+diff --git a/NativeAdrenoGpuContext.h b/NativeAdrenoGpuContext.h
+index 6270caeea23c5c3609baca4fb80f44afe5e059c2..47694dc93a2118f86190bc4144091beca72a9163 100644
+--- a/NativeAdrenoGpuContext.h
++++ b/NativeAdrenoGpuContext.h
+@@ -94,6 +94,9 @@ public:
+      * a stalled transaction (FSR.SS) is terminated through CB_RESUME and the latched FSR written back. out[] = FSR, FAR lo, FAR hi,
+      * FSYNR0 as found; FSR (its fault bits) 0 when no fault was latched. */
+     IOReturn endFault(uint32_t out[4]);
++    /* The bank's FSR fault bits as they are now (0: none latched), without ending anything: the hang check's look every 50 ms, so a
++     * latched fault starts the recovery at once instead of after the no-progress rule's one to two periods (docs G5, the fault window). */
++    IOReturn peekFault(uint32_t *fsr) const;
+     /* The bank's TTBR0 as the SMMU holds it now. */
+     IOReturn readTtbr0(uint64_t *out) const;
+     /* A one-dword indirect buffer (CP_NOP) in the scratch page of p's address space, for the CP table-switch check. */
+diff --git a/NativeAdrenoMemory.cpp b/NativeAdrenoMemory.cpp
+index cfd371f861f2f91ea584b107e6cfbb3f36f99b27..f245453ebeb8cb3e81ac1326c7db1583f0b8c053 100644
+--- a/NativeAdrenoMemory.cpp
++++ b/NativeAdrenoMemory.cpp
+@@ -534,6 +534,7 @@ IOReturn NativeAdrenoMemory::publishForDevice(size_t offset,size_t bytes,bool wr
+     if(!bytes || ((offset|bytes)&4095) || offset>bytes_ || bytes>bytes_-offset)return kIOReturnBadArgument;
+     /* Pages every CPU mapping holds non-cacheable carry no line to clean. */
+     if(!holdsCpuLines(include_write_combined))return kIOReturnSuccess;
++    if(tracksTouches(phase,offset,bytes))return maintainTouched(phase);
+     if(imported_) {NativeAdrenoNotePhase(phase,bytes);return maintainImported(offset,bytes,writes?NativeAdrenoCleanInvalidate:NativeAdrenoClean);}
+     if(write_combined_) {  /* no CPU mapping should cache these pages; if one does, reach its lines through the physical pages */
+         NativeAdrenoNotePhase(phase,bytes);
+@@ -550,12 +551,48 @@ IOReturn NativeAdrenoMemory::acquireDeviceWrites(size_t offset,size_t bytes,unsi
+     if(!bytes || ((offset|bytes)&4095) || offset>bytes_ || bytes>bytes_-offset)return kIOReturnBadArgument;
+     if(grant_ || (imported_ && owner_uncached_))return kIOReturnSuccess;
+     /* Imported pages may hold the owner's unrelated dirty lines next to the GPU's writes: clean as well as invalidate. */
++    if(tracksTouches(phase,offset,bytes))return maintainTouched(phase);
+     if(imported_) {NativeAdrenoNotePhase(phase,bytes);return maintainImported(offset,bytes,NativeAdrenoCleanInvalidate);}
+     if(write_combined_)return kIOReturnSuccess;
+     NativeAdrenoNotePhase(phase,bytes);
+     if(!mapping_)return maintainImported(offset,bytes,NativeAdrenoInvalidate);   /* system memory */
+     return NativeAdrenoMaintainOwnedPages(static_cast<unsigned char *>(mapping_)+offset,bytes,NativeAdrenoInvalidate);
+ }
++/* Cleans and invalidates the pages of a whole import that a CPU touched since the last pass. A page is taken (its touched state cleared,
++ * the mappings' translations dropped) before its lines are maintained, so a store that comes after is seen by the next pass. Submission
++ * and completion ask the same question: at a submission a touched page may hold dirty lines the GPU must see, at a completion lines
++ * from before the GPU's writes; a page nobody touched since its last clean and invalidate holds neither. */
++extern "C" {uint64_t (*native_adreno_take_touched)(uint32_t,unsigned)=nullptr;volatile uint64_t native_adreno_touched[4];}
++bool NativeAdrenoMemory::tracksTouches(unsigned phase,size_t offset,size_t bytes) const
++{
++    return imported_ && native_adreno_take_touched && !offset && bytes==bytes_ &&
++        (phase==NativeAdrenoPhaseSubmit || phase==NativeAdrenoPhaseComplete);
++}
++IOReturn NativeAdrenoMemory::maintainTouched(unsigned phase)
++{
++    const unsigned row=phase==NativeAdrenoPhaseComplete?2:0;
++    size_t asked=0,maintained=0;
++    IOReturn status=kIOReturnSuccess;
++    for(size_t i=0;i<span_count_ && !status;++i) {
++        const NativeAdrenoPhysicalSpan &span=spans_[i];
++        for(uint64_t at=0;at<span.bytes && !status;) {
++            const unsigned count=(unsigned)(span.bytes-at>64*4096?64:(span.bytes-at)/4096);
++            const uint64_t touched=native_adreno_take_touched((uint32_t)((span.physical+at)>>12),count);
++            asked+=count;
++            for(unsigned first=0;first<count && !status;) {
++                if(!(touched>>first&1)) {++first;continue;}
++                unsigned end=first+1;while(end<count && (touched>>end&1))++end;
++                status=NativeAdrenoMaintainPhysicalPages(span.physical+at+first*UINT64_C(4096),(size_t)(end-first)*4096,
++                    NativeAdrenoCleanInvalidate);
++                maintained+=end-first;first=end;
++            }
++            at+=count*UINT64_C(4096);
++        }
++    }
++    if(maintained)NativeAdrenoNotePhase(phase,maintained*4096);
++    native_adreno_touched[row]=native_adreno_touched[row]+asked;native_adreno_touched[row+1]=native_adreno_touched[row+1]+maintained;
++    return status;
++}
+ /* Imported pages have no kernel mapping here (and write-combined ones only a non-cacheable one); maintain each span's part of
+  * [offset, offset+bytes) by physical address. */
+ IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
+diff --git a/NativeAdrenoMemory.h b/NativeAdrenoMemory.h
+index 1d532389afb61d406c0f0cee953f2ba8ee599996..0e6e50ea9283d81d882527f07e0301ad003d2d4a 100644
+--- a/NativeAdrenoMemory.h
++++ b/NativeAdrenoMemory.h
+@@ -24,6 +24,13 @@ IOReturn NativeAdrenoMaintainOwnedPages(void *,size_t,NativeAdrenoCacheOperation
+ /* The same over whole physical pages of DRAM, through the kernel's physical aperture: data cache lines are physically tagged, so this
+  * reaches lines another task's mapping left (an imported IOSurface). Apple's sys_dcache_flush is only a DSB, so user space cannot. */
+ IOReturn NativeAdrenoMaintainPhysicalPages(uint64_t physical,size_t bytes,NativeAdrenoCacheOperation);
++/* Board hook: which of the pages [page, page+count) (physical page numbers, count at most 64) a CPU touched through any mapping since the
++ * hook was last asked, bit i for page+i, in an answer that forgets: the kernel takes the pages' referenced bits and makes the next
++ * access fault. With it, the passes of a submission and a completion maintain only the touched pages of an import; without it (null),
++ * all of them. native_adreno_touched: [0] pages asked about and [1] maintained at submissions, [2] and [3] at
++ * completions. */
++extern "C" uint64_t (*native_adreno_take_touched)(uint32_t page,unsigned count);
++extern "C" volatile uint64_t native_adreno_touched[4];
+ /* Every CPU mapping of the spans' pages becomes write-combined (true) or takes the default cacheable attribute again (false). */
+ IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *,size_t count,bool write_combined);
+ /* int-100 found a write-combined BO's page back at the default (cacheable) attribute with dirty IB lines: XNU's view machinery sets a page's
+@@ -67,8 +74,11 @@ class NativeAdrenoMemory final {
+     bool prepared_=false,quarantined_=false,write_combined_=false,system_=false,borrowed_=false,owned_=false;
+     bool import_noted_=false;   /* an import counted in native_adreno_import_memory until release() */
+     bool synchronized_=false;   /* declareSynchronized(): its writers keep the device's view current themselves */
++    bool shared_=false;         /* markShared(): mapped in every table and kept while the driver runs */
+     IOReturn takeSegments(IOBufferMemoryDescriptor *,size_t bytes,uint64_t limit,bool contiguous);
+     IOReturn takeRuns(const NativeAdrenoPoolGrant *,size_t bytes,uint64_t limit);
++    bool tracksTouches(unsigned phase,size_t offset,size_t bytes) const;
++    IOReturn maintainTouched(unsigned phase);
+     IOReturn maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation);
+ public:
+     NativeAdrenoMemory()=default;
+@@ -160,6 +170,10 @@ public:
+     IOReturn holdForDevice();
+     IOReturn retireAfterQuiescence();
+     void quarantine() {quarantined_=true;}
++    /* The GPU context's own buffers: every process table maps them and none frees them, so a process table's failure leaves them in use
++     * (NativeAdrenoVm::fail). Quarantining them refused every later address space at their map (m4-ios27-g5p). */
++    void markShared() {shared_=true;}
++    bool shared() const {return shared_;}
+     /* Requires real CPU/device exclusion and retained ownership. Before GPU
+      * writes, clean+invalidate; after genuine completion, invalidate only.
+      * CPU must not dirty these pages while the device owns access. */
+diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
+index cf790cb16abf869ea48b2474c20fe16924a624c5..7d8ed46ed5c4f7dbb74a5dbca0ba5e1cb412fcbd 100644
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -99,6 +99,7 @@ bool gMailboxMapped=false;
+ class AGXDeviceUserClient;
+ /* The render server's connection serves the mailbox; it is retained while set (under g.lock), so the poller never runs on a freed object. */
+ static AGXDeviceUserClient *gMailboxOwner=nullptr;
++static AGXDeviceUserClient *gServer=nullptr;   /* the render server's connection (row 0), for native_adreno_test_prove_server */
+ void nativeAdrenoMailboxPoller(void *,wait_result_t);
+ static IOReturn runCore(AGXDeviceUserClient *,uint32_t method,const void *input,size_t input_size,void *output,size_t output_size,uint64_t *lockWait);
+ /* Every call into a connection, for the boot export (kernel.gpucalls.bin): when it came in (mach units), microseconds in the driver and
+@@ -162,8 +163,8 @@ extern "C" {volatile uint32_t native_adreno_cp_aperture[4];
+ /* The CP switch check: the bank's image (NativeAdrenoGpuContext::observeContext) before the switch [0..7] and after it [8..15], and the
+  * kit status of each [16], [17]; a fault the switch left latched: FAR lo, hi, FSYNR0 [18..20] and the status after clearing it [21]. */
+ volatile uint32_t native_adreno_cp_image[22];
+-/* The newest 8 GPU restarts: [0] sequence, [1..2] time (us), [3] the fence it hung on, [4] status, [5] jobs replayed, [6] stranded << 0 | guilty << 1,
+- * [7] why the second ring was given up (0 not). */
++/* The newest 8 GPU restarts: [0] sequence, [1..2] time (us), [3] the fence it hung on, [4] status, [5] jobs replayed, [6] stranded << 0 | guilty << 1 |
++ * jobs replayed as NOPs << 8, [7] why the second ring was given up (0 not). */
+ volatile uint32_t native_adreno_recover_log[8][12];volatile uint32_t native_adreno_recover_log_count;
+ /* checkCpSwitch's step results: createVm, probeBuffer, submit, waitAll, readTtbr0 (each 0 when it passed, ffffffff when not reached). */
+ volatile uint32_t native_adreno_cp_check[6]={0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};}
+@@ -261,6 +262,15 @@ extern "C" {volatile uint32_t native_adreno_recovery[8];}
+ /* SMMU context faults ended before a restart (NativeAdrenoGpuContext::endFault): [0] how many, then the last one's FSR, FAR lo, FAR hi,
+  * FSYNR0. A latched FSR fails every later table operation's proof of the bank, so a restart that left it would poison the tables. */
+ extern "C" {volatile uint32_t native_adreno_recovery_fault[5];}
++/* The same for a fault latched again between that end and the restart's reset (a hung job that goes on faulting: the hang test's poll of
++ * address 0, m4-ios27-g5x), ended after the restart: [0] how many, then FSR, FAR lo, FAR hi, FSYNR0. Left latched, it failed every later
++ * address space's attach (kit Fault) and would fail the kernel table's next proof. */
++extern "C" {volatile uint32_t native_adreno_recovery_late_fault[5];}
++/* Faults the hang check saw latched on its 50 ms look (NativeAdrenoGpuContext::peekFault), before the no-progress rule would have
++ * named a hang: [0] recoveries started then, [1] faults ended with no job outstanding (nothing to blame, nothing to replay), [2] the
++ * last one's FSR, [3] its FAR lo, [4] ms from the hang check's previous full check. While a fault is latched every table that proves
++ * the bank sees it (m4-ios27-g5p, g5z: backboardd's and other processes' tables lost in the ~1 s before the hang check fired). */
++extern "C" {volatile uint32_t native_adreno_recovery_early[5];}
+ /* The board's GPU restart (a6xx_recover's reset and hw_init), installed before or after publication. */
+ extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart,void *cookie)
+ {
+@@ -270,22 +280,50 @@ extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart,void *cook
+ }
+ /* msm's hangcheck timer: every DRM_MSM_HANGCHECK_DEFAULT_PERIOD (500 ms, msm_gpu.h) the ring is checked for progress; a hang restarts the
+  * GPU through the board's hook and replays the other submissions (recover_worker). Without a hook a hang is only counted. */
++/* s9gpufaultpeek=0 turns the 50 ms look off (the hang check alone, as before 2026-12-11). */
++static unsigned faultPeek()
++{
++    static unsigned on=~0u;
++    if(on==~0u) {unsigned v=1;PE_parse_boot_argn("s9gpufaultpeek",&v,sizeof(v));on=v;}
++    return on;
++}
+ static void nativeAdrenoHangcheck(void *,wait_result_t)
+ {
++    unsigned tick=0;
+     for(;;) {
+-        IOSleep(500);
++        /* Every 50 ms a look at the bank's FSR while jobs are outstanding (the GPU is powered then); the full check every 500 ms. */
++        IOSleep(faultPeek()?50:500);
++        tick=faultPeek()?(tick+1)%10:0;
+         IOLockLock(g.lock);
+-        bool hung=false;
+-        if(g.submit && !g.submit->hangCheck(&hung) && hung) {
++        bool hung=false,early=false;
++        uint32_t peeked=0;
++        if(tick && (!g.submit || !g.context || !g.restart || g.submit->poisoned() || !g.submit->outstanding() || g.context->peekFault(&peeked) || !peeked)) {
++            IOLockUnlock(g.lock);
++            continue;
++        }
++        if(tick) {
++            early=true;
++            native_adreno_recovery_early[2]=peeked;native_adreno_recovery_early[4]=tick*50;
++        }
++        if(early || (g.submit && !g.submit->hangCheck(&hung) && hung)) {
+             native_adreno_recovery[0]=native_adreno_recovery[0]+1;
++            if(early)native_adreno_recovery_early[0]=native_adreno_recovery_early[0]+1;
+             if(g.restart) {
+                 uint32_t fault[4]={};
+                 if(g.context && !g.context->endFault(fault) && fault[0]) {
+                     native_adreno_recovery_fault[0]=native_adreno_recovery_fault[0]+1;
+                     for(unsigned i=0;i<4;++i)native_adreno_recovery_fault[1+i]=fault[i];
++                    if(early)native_adreno_recovery_early[3]=fault[1];
+                 }
+                 NativeAdrenoRecovery result{};
+                 const IOReturn status=g.submit->recover(g.restart,g.restart_cookie,&g.clock,&result);
++                {
++                    uint32_t late[4]={};
++                    if(g.context && !g.context->endFault(late) && late[0]) {
++                        native_adreno_recovery_late_fault[0]=native_adreno_recovery_late_fault[0]+1;
++                        for(unsigned i=0;i<4;++i)native_adreno_recovery_late_fault[1+i]=late[i];
++                    }
++                }
+                 native_adreno_recovery[3]=result.fence;native_adreno_recovery[4]=uint32_t(status?status:result.status);
+                 native_adreno_recovery[5]=native_adreno_recovery[5]+result.replayed;
+                 if(result.guilty)native_adreno_recovery[6]=native_adreno_recovery[6]+1;
+@@ -297,7 +335,7 @@ static void nativeAdrenoHangcheck(void *,wait_result_t)
+                     const uint32_t n=native_adreno_recover_log_count;volatile uint32_t *row=native_adreno_recover_log[n&7];
+                     const uint64_t now=g.clock.now_us?g.clock.now_us(g.clock.cookie):0;
+                     row[0]=n+1;row[1]=uint32_t(now);row[2]=uint32_t(now>>32);row[3]=result.fence;row[4]=uint32_t(status?status:result.status);
+-                    row[5]=result.replayed;row[6]=(g.submit->lastRecoveryStranded()?1u:0u)|(result.guilty?2u:0u);row[7]=g.submit->deadReason();
++                    row[5]=result.replayed;row[6]=(g.submit->lastRecoveryStranded()?1u:0u)|(result.guilty?2u:0u)|(result.dropped<<8);row[7]=g.submit->deadReason();
+                     for(unsigned i=0;i<4;++i)row[8+i]=g.submit->recoveryInfo(i);
+                     native_adreno_recover_log_count=n+1;
+                 }
+@@ -305,7 +343,16 @@ static void nativeAdrenoHangcheck(void *,wait_result_t)
+                 if(!status)g.status.noteSuspend();
+             }
+         }
++        /* A fault latched with nothing outstanding has no job to blame: only ended, so the next table to prove the bank finds it clear. */
++        if(!tick && !hung && g.context && g.submit && !g.submit->outstanding()) {
++            uint32_t fault[4]={};
++            if(!g.context->endFault(fault) && fault[0]) {
++                native_adreno_recovery_early[1]=native_adreno_recovery_early[1]+1;
++                native_adreno_recovery_early[2]=fault[0];native_adreno_recovery_early[3]=fault[1];
++            }
++        }
+         IOLockUnlock(g.lock);
++        if(early)continue;
+         /* msm's hangcheck_handler retires here too ("workaround for missing irq"): a fence whose interrupt was lost still wakes its
+          * waiters and moves the rings within one period. */
+         fencePass(true);
+@@ -407,6 +454,7 @@ public:
+     bool mount(bool kernel);
+     friend IOReturn runCore(AGXDeviceUserClient *,uint32_t,const void *,size_t,void *,size_t,uint64_t *);
+     friend void nativeAdrenoMailboxPoller(void *,wait_result_t);
++    friend IOReturn proveServerTable();
+     IOReturn clientClose() APPLE_KEXT_OVERRIDE;
+     void free() APPLE_KEXT_OVERRIDE;
+     IOReturn clientMemoryForType(UInt32 type,IOOptionBits *options,IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE;
+@@ -477,7 +525,9 @@ bool AGXDeviceUserClient::mount(bool kernel)
+     NativeAdrenoVm *vm=kernel?g.vm:space?space->vm():nullptr;
+     if(!opened && !vm)opened=kIOReturnNotReady;
+     if(!opened)opened=core->open(NativeAdrenoAbiVersion,vm,g.submit,g.ring,g.input_bits,g.output_bits);
+-    if(opened!=kIOReturnSuccess) {native_adreno_mount_fail[0]=space?2:1;native_adreno_mount_fail[1]=uint32_t(opened);native_adreno_mount_fail[2]=0;native_adreno_mount_fail[3]=native_adreno_mount_fail[3]+1;}
++    /* [2]: for step 1 where createVm stopped (native_adreno_table_switches[7]: 2 its tables, 0x30|op<<8 the attach, 4+i the map of the
++     * context's buffer i); for step 3 the queue range's base, high word. */
++    if(opened!=kIOReturnSuccess) {native_adreno_mount_fail[0]=space?2:1;native_adreno_mount_fail[1]=uint32_t(opened);native_adreno_mount_fail[2]=space?0:native_adreno_table_switches[7];native_adreno_mount_fail[3]=native_adreno_mount_fail[3]+1;}
+     if(opened==kIOReturnSuccess) {
+         if(g.timer)core->attachTimer(g.timer);
+         if(g.info)core->attachDeviceInfo(g.info);
+@@ -501,6 +551,7 @@ bool AGXDeviceUserClient::mount(bool kernel)
+             if(kernel)g.kernel_client=true;
+             ++g.opened;
+             if(NativeAdrenoClientRecord *record=clientRecord(name_))record->slot=row;
++            if(row==0)gServer=this;
+         } else {
+             native_adreno_mount_fail[0]=3;native_adreno_mount_fail[1]=uint32_t(scoped);native_adreno_mount_fail[2]=uint32_t(base>>32);native_adreno_mount_fail[3]=native_adreno_mount_fail[3]+1;
+             core->releaseAll(&g.clock,0);
+@@ -574,6 +625,20 @@ IOReturn AGXDeviceUserClient::clientClose()
+     IOReturn status=kIOReturnSuccess;
+     AGXDeviceUserClient *mailbox=nullptr;
+     if(gMailboxOwner==this) {mailbox=gMailboxOwner;gMailboxOwner=nullptr;gMailboxMapped=false;}
++    if(gServer==this)gServer=nullptr;
++    /* A connection whose table failed (NativeAdrenoVm::fail) cannot be torn down: every unmap of the poisoned table is refused, and the
++     * connection stayed live with its row, the render server's row 0 and mailbox too (m4-ios27-g5p). Its core, table and BOs are left
++     * as they are (never freed, so no page of them reaches another owner) and its row goes back for the process that replaces it. */
++    if(live_ && space_ && space_->vm()->poisoned()) {
++        native_adreno_vm_lost[2]=native_adreno_vm_lost[2]+1;
++        core_=nullptr;space_=nullptr;
++        live_=false;
++        if(kernel_)g.kernel_client=false;
++        if(row_<4)g.rows[row_]=false;
++        row_=4;
++        ++g.closed;native_adreno_metal_diag.closes=native_adreno_metal_diag.closes+1;
++        if(NativeAdrenoClientRecord *record=clientRecord(name_)) {record->closes=record->closes+1;record->slot=0xff;}
++    }
+     if(live_) {
+         const uint64_t peak=core_->windowPeak();
+         status=core_->releaseAll(&g.clock,2000000);
+@@ -1424,6 +1489,17 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *vm,NativeAdrenoSubmit
+     service->registerService();
+     return kIOReturnSuccess;
+ }
++/* The board's fault test (s9gpuhangfault=2): the render server's table proves the bank now, as its every 64th map or unmap does. Run
++ * while a client's fault is latched it fails, as backboardd's did in m4-ios27-g5p, and backboardd loses its device. */
++IOReturn proveServerTable()
++{
++    if(!g.lock)return kIOReturnNotReady;
++    IOLockLock(g.lock);
++    const IOReturn status=gServer && gServer->live_ && gServer->space_?gServer->space_->vm()->prove():kIOReturnNotFound;
++    IOLockUnlock(g.lock);
++    return status;
++}
++extern "C" IOReturn native_adreno_test_prove_server() {return proveServerTable();}
+ extern "C" uint32_t native_adreno_publish_stats(uint32_t *closed)
+ {
+     if(closed)*closed=g.closed;
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index 93cc23909c1b70368ba30362b54306b4bbb47733..6a2da5e8524aa75f06e3922155e978e6a1aa8ee4 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -83,6 +83,9 @@ extern "C" {volatile uint32_t native_adreno_fence_pending[8];}
+  * timed-out waits that fence had seen when it did. */
+ /* [4] bus drains, [5] client halt acknowledge, [6] arbiter halt acknowledge, [7] the fence of the last drain, [8] drains after which that fence completed */
+ extern "C" {volatile uint32_t native_adreno_unstick[15];}
++/* Set by a board whose GPU the stall handler's stages do not fit (an A630 has no GBIF, and its compute jobs hold the CP on one packet for
++ * longer than the 50 ms the first stage allows): the stages are skipped and only the snapshot is taken. */
++extern "C" {volatile uint32_t native_adreno_stall_stages_off;}
+ /* The IBs of the last submissions: [slot] fence, iova low/high, bytes, then the first 28 dwords of the first IB. The words are a
+  * diagnostic (diag=1, zero otherwise) and are read through NativeAdrenoVm::headWords: the board's uncached reader makes and removes
+  * a kernel mapping for every word, 28 pairs a submission under the driver's lock. */
+@@ -213,6 +216,24 @@ IOReturn NativeAdrenoSubmit::useVm(NativeAdrenoVm *vm,const NativeAdrenoRingCloc
+     native_adreno_table_switches[1]=native_adreno_table_switches[1]+1;
+     table_vm_=vm;return kIOReturnSuccess;
+ }
++/* recover()'s table switch before replaying the job of fence next. useVm's waitAll waits for every active job, and the ones not replayed
++ * yet are above the ring's count (the restart set it back to hung), so it refused them as a bad argument and the recovery stopped. In
++ * mode 1 the GPU is idle for the CPU's TTBR0 write once it finished the last job replayed (next-1; none right after the restart). A
++ * timeout leaves the submit object usable: hangCheck sees the unfinished replay and recovers again from where this one stopped. */
++IOReturn NativeAdrenoSubmit::replayVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock,uint32_t hung,uint32_t next)
++{
++    if(table_mode_!=1 || vm==table_vm_)return useVm(vm,clock);
++    if(!clock || !write_table_)return kIOReturnBadArgument;
++    if(next-1!=hung) {
++        uint32_t observed=0;
++        const NativeAdrenoRingFence state=ring(0)->observeFence(next-1,clock,2000000,&observed);
++        if(state==NativeAdrenoRingFencePoisoned)return poison();
++        if(state!=NativeAdrenoRingFenceComplete)return kIOReturnTimeout;
++    }
++    if(write_table_(table_cookie_,vm->ttbr0()))return poison();
++    native_adreno_table_switches[1]=native_adreno_table_switches[1]+1;
++    table_vm_=vm;return kIOReturnSuccess;
++}
+ IOReturn NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock,uint32_t timeout_us)
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+@@ -422,6 +443,13 @@ IOReturn NativeAdrenoSubmit::release(Job &job)
+ {
+     IOReturn status=kIOReturnSuccess;
+     NativeAdrenoVm *vm=job.vm?job.vm:vm_;
++    /* A process table that failed (lostTable) keeps its BOs referenced and quarantined: the job is dropped without retiring them. Its
++     * refusal poisoned the submit object for every client (m4-ios27-g5p: restart 2 stopped after the GPU reset, nothing replayed). */
++    if(lostTable(vm)) {
++        native_adreno_vm_lost[1]=native_adreno_vm_lost[1]+1;
++        gpuTraceEvent(GpuTraceRetire,job.owner,job.fence,job.queue,job.ring,job.submit_us,0,0,0,job.replays);
++        job={};return kIOReturnSuccess;
++    }
+     for(size_t i=0;i<job.count;++i) {
+         IOReturn retired=vm->retireJobAfterCompletion(job.handles[i]);
+         if(retired)status=retired;else ++stats_.references_retired;
+@@ -784,7 +812,7 @@ void NativeAdrenoSubmit::noteStall(uint32_t observed,const NativeAdrenoRingClock
+      * 5 ms against 1 ms waits, so most "stalls" are ordinary jobs still running; the write pointer is never dropped (fenced writes saw no
+      * drop) and invalidating at map time changed nothing. i553: the handler ran on 6712 of 6911 jobs. It now waits for 50 ms without
+      * progress, measured in time (a timed-out wait is one poll, 100 us or less), and so does the snapshot below. */
+-    if(kick_due && !working) {
++    if(kick_due && !working && !native_adreno_stall_stages_off) {
+         native_adreno_unstick[0]=native_adreno_unstick[0]+1;native_adreno_unstick[1]=stall_fence;stall_stage=1;
+         const uint32_t r0=stalled->readPointer(),w0=stalled->writePointer()&0xffff;
+         (void)vm_->invalidateTlb();(void)stalled->kick();
+@@ -792,7 +820,7 @@ void NativeAdrenoSubmit::noteStall(uint32_t observed,const NativeAdrenoRingClock
+         log(stall_fence,1,pending,r0&0xffff,w0);
+     }
+     /* Still stopped well after that: the way a6xx drains the bus before a reset, which lets a write that was never acknowledged end. */
+-    if(now && stage_due(stall_stage,1,pending,200000)) {
++    if(now && !native_adreno_stall_stages_off && stage_due(stall_stage,1,pending,200000)) {
+         uint32_t ack[2]={};
+         native_adreno_unstick[4]=native_adreno_unstick[4]+1;native_adreno_unstick[7]=stall_fence;stall_stage=3;
+         const uint32_t r0=stalled->readPointer(),w0=stalled->writePointer()&0xffff;
+@@ -1086,11 +1114,19 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
+     }
+     uint32_t nop=0;
+     if(AdrenoPM4Type7(0x10,0,&nop)!=AdrenoPM4Success) {native_adreno_recover_trace[0]=4;return poison();}   /* CP_NOP */
++    /* Mode 1 switches tables only with the GPU idle. If a replayed job keeps it busy past replayVm's wait (it hangs again, and the next
++     * hang check restarts on it), the jobs after it that need another table go as NOPs: their fences still complete in order and their
++     * work is lost, as a guilty job's is. Jobs on the table the GPU already runs are still replayed. */
++    bool switch_stuck=false;
+     for(uint32_t next=hung+1;next && next<=last;++next) {
+         Job *job=find(next);
+         NativeAdrenoVm *vm=job && job->vm?job->vm:vm_;
+-        const bool run=job && !vm->unusable() && job->word_count;
+-        status=useVm(vm,clock);
++        /* A lost table's job goes as a NOP on the table the GPU runs: that table is never installed again. */
++        const bool lost=job && lostTable(vm);
++        bool run=job && !lost && !vm->unusable() && job->word_count;
++        status=lost?kIOReturnSuccess:switch_stuck && vm!=table_vm_?kIOReturnTimeout:replayVm(vm,clock,hung,next);
++        if(status==kIOReturnTimeout && !poisoned_) {switch_stuck=true;run=false;status=kIOReturnSuccess;}
++        if((switch_stuck || lost) && !run && job)++out->dropped;
+         if(status) {native_adreno_recover_trace[0]=5;native_adreno_recover_trace[1]=uint32_t(status);return poison();}
+         ring(0)->useContext(job?job->context:0);
+         uint32_t value=0;
+diff --git a/NativeAdrenoSubmit.h b/NativeAdrenoSubmit.h
+index 3ba898a519ff7580db6eb79ade2d5d6c89d88091..0cc579bb6b01e61c1af0839ba55c877db12ca6b5 100644
+--- a/NativeAdrenoSubmit.h
++++ b/NativeAdrenoSubmit.h
+@@ -45,6 +45,7 @@ struct NativeAdrenoRecovery {
+     uint32_t replayed;         /* submissions given to the ring again after the restart */
+     NativeAdrenoVm *guilty;    /* the VM of the hung submission, null when no job held that fence */
+     IOReturn status;
++    uint32_t dropped;          /* replayed as NOPs: mode 1 could not switch to their table (the GPU stayed busy past the wait) */
+ };
+ /* Each client's queues are one range of the shared queue space: client n owns [n << 32, (n + 1) << 32). */
+ enum : uint64_t {NativeAdrenoQueueRange=UINT64_C(1)<<32};
+@@ -115,6 +116,7 @@ private:
+     void *table_cookie_=nullptr;
+     IOReturn (*write_table_)(void *,uint64_t ttbr0)=nullptr;
+     IOReturn useVm(NativeAdrenoVm *,const NativeAdrenoRingClock *,unsigned index=0);
++    IOReturn replayVm(NativeAdrenoVm *,const NativeAdrenoRingClock *,uint32_t hung,uint32_t next);
+     NativeAdrenoRing *ring_=nullptr;
+     /* Ring 0 serves requested high priorities; ring 1 serves normal and low work in mode 2.
+      * Queue ordering is preserved across priority changes. Board policy enables preemption. */
+@@ -190,6 +192,9 @@ public:
+      * must have been given their own preemption state (NativeAdrenoRing::setPreempt). */
+     IOReturn setPreemption(NativeAdrenoRing *high,NativeAdrenoRing *low,const PreemptSetup &setup,bool on);
+     bool preemption() const {return preempt_on_ && ring_count_>1;}
++    /* A process table that failed (NativeAdrenoVm::fail): its client lost its device; the kernel's own table never counts as lost here,
++     * its failure poisons the GPU. */
++    bool lostTable(const NativeAdrenoVm *vm) const {return vm && vm!=vm_ && vm->poisoned();}
+     NativeAdrenoPreemptStats preemptStats() const {return preempt_.stats();}
+     /* The interrupt's side of a switch: the ring the CP moved to is the one whose write pointer is given again. Returns whether a
+      * switch completed. Called from the GPU interrupt (native_adreno_preempt_irq). */
+diff --git a/NativeAdrenoVm.cpp b/NativeAdrenoVm.cpp
+index dbe1361df4ace5576a9f6fef76133dbd437ab255..160f67948fcd114bcc4264b36c47de00b8dbad23 100644
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -2,6 +2,12 @@
+ #include "NativeAdrenoVm.h"
+ #include "NativeAdrenoVmAlias.h"
+ extern "C" volatile uint32_t native_adreno_trace_stage;
++/* Process tables lost (NativeAdrenoVm.h): [0] failed, [1] jobs on them dropped without retiring, [2] connections closed by abandoning
++ * them, [3] the last failure's kit status. */
++extern "C" {volatile uint32_t native_adreno_vm_lost[4];}
++/* Audits put off for a latched fault (deferFault): [0] how many, [1] given up after DeferLimit in a row (the table failed as before),
++ * [2] the FSR the last one found. */
++extern "C" {volatile uint32_t native_adreno_vm_deferred[3];}
+ extern "C" {int (*native_adreno_dram_read32)(uint64_t,uint32_t *);int (*native_adreno_cached_read32)(uint64_t,uint32_t *);
+     int (*native_adreno_line_audit)(uint64_t,size_t,uint32_t *,uint32_t *);}
+ #include <string.h>
+@@ -113,14 +119,28 @@ ArmSmmu4KStatus NativeAdrenoVm::observeCheap()
+     if(++since_audit_>=64) {
+         since_audit_=0;
+         ArmSmmu4KStreamResult routes;
+-        return ArmSmmu4KObserveStreams(&io_,streams_,context_,&routes);
++        const ArmSmmu4KStatus status=ArmSmmu4KObserveStreams(&io_,streams_,context_,&routes);
++        if(status==ArmSmmu4KFault)native_adreno_vm_deferred[2]=routes.context.fault_status;
++        return deferFault(status);
+     }
+     return ArmSmmu4KSuccess;
+ }
++ArmSmmu4KStatus NativeAdrenoVm::deferFault(ArmSmmu4KStatus status)
++{
++    if(status!=ArmSmmu4KFault) {if(!status)deferred_=0;return status;}
++    if(deferred_>=DeferLimit) {native_adreno_vm_deferred[1]=native_adreno_vm_deferred[1]+1;return status;}
++    ++deferred_;since_audit_=63;   /* the next operation audits again */
++    native_adreno_vm_deferred[0]=native_adreno_vm_deferred[0]+1;
++    return ArmSmmu4KSuccess;
++}
+ IOReturn NativeAdrenoVm::fail(ArmSmmu4KStatus status)
+ {
+     poisoned_=true;result_.operation=status;result_.complete=false;
+-    for(size_t i=0;mappings_ && i<high_;++i)if(mappings_[i].memory)mappings_[i].memory->quarantine();
++    /* A process table's failure is its own: the context's shared buffers stay with the other tables (the pages are never freed, so a
++     * stale leaf of this table cannot reach another owner). The kernel table's failure faults the streams and ends the GPU anyway. */
++    if(!fault_streams_) {native_adreno_vm_lost[0]=native_adreno_vm_lost[0]+1;native_adreno_vm_lost[3]=uint32_t(status);}
++    for(size_t i=0;mappings_ && i<high_;++i)
++        if(mappings_[i].memory && (fault_streams_ || !mappings_[i].memory->shared()))mappings_[i].memory->quarantine();
+     for(auto &r:regions_)if(r.arena) {r.tables->quarantine();r.state->poisoned=1;}
+     if(fault_streams_) {
+         ArmSmmu4KStreamResult routes;
+@@ -208,6 +228,16 @@ bool NativeAdrenoVm::growMappings()
+     mappings_=made;order_=order;care_=care;mapping_capacity_=size;
+     return true;
+ }
++IOReturn NativeAdrenoVm::prove()
++{
++    if(!attached_ || poisoned_)return kIOReturnNotReady;
++    since_audit_=0;
++    ArmSmmu4KStreamResult routes;
++    ArmSmmu4KStatus status=ArmSmmu4KObserveStreams(&io_,streams_,context_,&routes);
++    if(status==ArmSmmu4KFault)native_adreno_vm_deferred[2]=routes.context.fault_status;
++    status=deferFault(status);
++    return status?fail(status):kIOReturnSuccess;
++}
+ IOReturn NativeAdrenoVm::invalidateAsid()
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+diff --git a/NativeAdrenoVm.h b/NativeAdrenoVm.h
+index b2392224fffc0dfc890b2f5c3ea85e7eeceb0e24..fdad5a6f4beddef27f810dbef1a38715f394e44c 100644
+--- a/NativeAdrenoVm.h
++++ b/NativeAdrenoVm.h
+@@ -63,6 +63,8 @@ extern "C" volatile uint32_t native_adreno_sync_audit[6];
+  * and the driver's own synchronized buffers are cleaned and invalidated at every map, unmap and submission like memory nobody
+  * declared. */
+ extern "C" volatile uint32_t native_adreno_maint_all;
++extern "C" volatile uint32_t native_adreno_vm_lost[4];
++extern "C" volatile uint32_t native_adreno_vm_deferred[3];
+ class NativeAdrenoVm final {
+     struct Mapping {
+         NativeAdrenoMemory *memory=nullptr;
+@@ -130,7 +132,12 @@ class NativeAdrenoVm final {
+      * map/unmap pay a full extra audit only every 64th operation (int-139: 4 full walks of the 2 GiB aperture made every map 70 ms). */
+     ArmSmmu4KStatus observeStreamsOnly() const;
+     ArmSmmu4KStatus observeCheap();
+-    unsigned since_audit_=0;
++    /* An audit that found only a latched fault (kit Fault: the context image matched, FSR did not) is put off to the next operation, at
++     * most DeferLimit times in a row: the fault is the job's that ran into it, not this table's, and the hang check ends it within 50 ms.
++     * m4-ios27-g5p/g5z: failing the table there cost backboardd (and any other process in the window) its device. */
++    ArmSmmu4KStatus deferFault(ArmSmmu4KStatus status);
++    static constexpr unsigned DeferLimit=64;
++    unsigned since_audit_=0,deferred_=0;
+     IOReturn fail(ArmSmmu4KStatus);
+     Mapping *find(uint64_t);
+     const Mapping *find(uint64_t) const;
+@@ -230,6 +237,8 @@ public:
+     unsigned asid() const {return context_?context_->asid:0;}
+     /* TLBIASID of this VM's ASID (its translations only), for an ASID about to be given to another table. */
+     IOReturn invalidateAsid();
++    /* observeCheap's proof of the bank and its routes, now (a failure fails the VM as it would there). */
++    IOReturn prove();
+     size_t objectCount() const {return objects_;}
+     /* The mapping a new one at iova would meet first (the first whose last byte is at or past iova), for the map failure record:
+      * its address, bytes, handle, jobs in flight and kind. False when the address lies in no region or nothing is there. */
+diff --git a/README.md b/README.md
+index 9cf1b55c8e9c4314abe3cf1344661e51854b8dcb..572cf4b3495eec886ceeb9ef1aab969ddbe44ce4 100644
+--- a/README.md
++++ b/README.md
+@@ -12,6 +12,10 @@ Build and interface details: [documentation](https://unixnu.com/drivers/adreno74
+ 
+ A waiter sleeps until the completion pass finds its fence written on the ring that issued it; its only timeout is the caller's deadline. The board's GPU interrupt handler asks for the pass through `native_adreno_gpu_interrupt(status)`; the pass retires finished jobs, looks at the switch between the two rings again and wakes the waiters. The hang check runs one pass per period. A wait that pauses under the driver's lock drives the ring switch itself. `gpu-fence-wake=0` keeps the board's timed pause for the waiters. Counters: `native_adreno_fence_wake`.
+ 
++## Hang recovery
++
++The hang check restarts the GPU through the board's hook, retires what finished, drops the hung job and replays the later ones with their own fence numbers. With CPU table switching (mode 1) the restart installs the kernel table, and the replay switches to each job's table once the GPU finished the jobs replayed before it. A job whose table cannot be installed in time is replayed as a NOP, so the fence order stays whole. `native_adreno_recover_trace` records where a failed recovery stopped. A process table that fails (a proof of the bank while a client's fault is latched) is lost alone: the GPU context's buffers, which every table maps, are marked shared and not quarantined with it, recovery drops its jobs and replays them as NOPs, and its connection's close gives back its row without freeing what the table maps (`native_adreno_vm_lost`). The hang check ends a fault again after the restart, so one the hung job raised again before the reset does not fail every later proof (`native_adreno_recovery_late_fault`).
++
+ ## CPU cache maintenance
+ 
+ The GPU maps its own memory non-cacheable, so it sees what DRAM holds. User BOs are write-combined for the CPU. The GPU context's eleven kernel buffers (SQE, rings, memptrs, preemption records, 8548 KiB) are declared synchronized (`NativeAdrenoMemory::declareSynchronized`): their users write them through a non-cacheable view or clean what they stored, so a map, an unmap and a submission leave them alone. The first 8 submissions and every 1024th compare the head of each buffer as a CPU cache and DRAM hold it; a dirty line ends that trust and the buffers are cleaned at every submission again. A submission, a completion and the write-combine re-assertion visit only the mappings they have work for. `gpu-maint-all=1` visits every mapping and maintains the synchronized buffers like any other memory, for a comparison. Counters: `native_adreno_maint_kind` (maintenance at submissions by kind of mapping), `native_adreno_maint_walk` (mappings visited), `native_adreno_sync_audit`, `native_adreno_sync_skips`, `native_adreno_submit_us` (a submission's time by phase). The submission log reads the first IB's words only with `diag=1`.
+diff --git a/tests/hostsim/deferred_bo.cpp b/tests/hostsim/deferred_bo.cpp
+index e1fd959f036785d7ad6397402fb9111adb5f2c7f..d689f125079f690624d87d5ecded9178b978d3e6 100644
+--- a/tests/hostsim/deferred_bo.cpp
++++ b/tests/hostsim/deferred_bo.cpp
+@@ -41,7 +41,9 @@ int main(int argc,char **argv) {
+     const bool fenceError=!std::strcmp(argv[2],"fence-error"),freeError=!std::strcmp(argv[2],"free-error");
+     const bool leaseError=!std::strcmp(argv[2],"lease-error"),viewError=!std::strcmp(argv[2],"view-error");
+     const bool cleanupError=!std::strcmp(argv[2],"map-cleanup-error");
+-    const bool fatal=fenceError||freeError||leaseError||viewError||cleanupError;
++    /* A refused CPU unmap (view-error) is not fatal since patches/mesa/turnip-darwin-unmap-refused.patch: the driver may have removed the
++     * mapping itself (dropViews), so Turnip logs it and still hands the lease and the BO back, and the allocation succeeds. */
++    const bool fatal=fenceError||freeError||leaseError||cleanupError;
+     void *library=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);REQUIRE(library);
+     auto get=(PFN_vkGetInstanceProcAddr)dlsym(library,"vk_icdGetInstanceProcAddr");REQUIRE(get);
+     auto live=(unsigned(*)())dlsym(RTLD_DEFAULT,"host_gpu_live_objects");
+diff --git a/tests/hostsim/host_gpu_service.cpp b/tests/hostsim/host_gpu_service.cpp
+index d2754370df6f56f8a8b383cd7455154a55a4c112..46e4a48c49fb2f74ec8bd7ef1cbb3f73c50b6914 100644
+--- a/tests/hostsim/host_gpu_service.cpp
++++ b/tests/hostsim/host_gpu_service.cpp
+@@ -66,7 +66,8 @@ int timeread(void *,uint32_t address,uint32_t *value) {
+     if(address==0x0980)ticks+=1000;
+     *value=address==0x0980?uint32_t(ticks):(address==0x0981?uint32_t(ticks>>32):0);return 0;
+ }
+-const NativeAdrenoAbiDeviceInfo info={0x43050a01u,3u<<20,0x1000000ull,0x1fffffffff000ull,0x20000000ull,0x60000000ull,
++/* The client window starts where the driver's does (GpuClientVaStart), above the kernel's fixed buffers (preemption 0x10000000-0x30008000). */
++const NativeAdrenoAbiDeviceInfo info={0x43050a01u,3u<<20,0x1000000ull,0x1fffffffff000ull,GpuClientVaStart,0x60000000ull,
+     16,6,1,4,NativeAdrenoDeviceClientIova,0};
+ const NativeAdrenoRingIo ringio{nullptr,cwrite,cread,cbarrier};
+ const NativeAdrenoRingCache ringcache{nullptr,cpublish,cacquire};
+diff --git a/tests/test_gpuctx.cpp b/tests/test_gpuctx.cpp
+index 275299b7354acd2c7be3541f1ca85d9bc94f62f4..3c85a9d7a6317ce2f6b4d8d65855ef1d01fd6387 100644
+--- a/tests/test_gpuctx.cpp
++++ b/tests/test_gpuctx.cpp
+@@ -91,8 +91,48 @@ int main()
+     mark=calls.size();
+     CHECK(context.destroyVm(space)==kIOReturnSuccess && onBuffers(context,mark,NativeAdrenoInvalidate)==GpuBufferCount-1);
+     native_adreno_maint_all=0;
++    /* m4-ios27-g5p: a client's GPU fault stays latched in the bank's FSR until the hang check restarts the GPU, and every table operation
++     * in that time fails its proof of the bank. A process table that failed then quarantined all it mapped, the context's own buffers
++     * too, and every later address space was refused at their map (createVm 0xe00002c2): the restarted backboardd got no device. The
++     * failed table is lost; the next process must still get one. */
++    CHECK(context.createVm(&space)==kIOReturnSuccess);
++    static NativeAdrenoMemory bo;
++    CHECK(bo.allocate(4096,40,true,4096)==kIOReturnSuccess);
++    mmio[(0x20000+0x58)/4]=0x80000402;   /* SS | TF, as g5p's fault */
++    /* A process table proves the bank at every 64th map or unmap (observeCheap): the client's own BOs go on coming and going. */
++    auto churn=[&](unsigned limit) {
++        unsigned ops=0;
++        for(IOReturn status=kIOReturnSuccess;!status && ops<limit;) {
++            uint64_t handle=0;
++            status=space->vm()->map(&bo,0,GpuClientVaStart+0x4000,3,0,2,&handle);++ops;
++            if(!status) {status=space->vm()->unmap(handle);++ops;}
++        }
++        return ops;
++    };
++    /* 2026-12-11: an audit that finds only the latched fault is put off to the next operation (deferFault), so a fault the hang check
++     * ends within its 50 ms look costs this table nothing; the first audit after the end passes and the count starts again. */
++    const uint32_t deferred=native_adreno_vm_deferred[0];
++    CHECK(churn(100)==100 && !space->vm()->poisoned());
++    /* the first audit comes within 64 operations, then every operation audits */
++    CHECK(native_adreno_vm_deferred[0]-deferred>=100-64 && native_adreno_vm_deferred[0]-deferred<100 && native_adreno_vm_deferred[2]==0x80000402);
++    mmio[(0x20000+0x58)/4]=0;
++    CHECK(churn(200)==200 && !space->vm()->poisoned());
++    /* A fault no one ends: after DeferLimit audits in a row the table fails as before. */
++    mmio[(0x20000+0x58)/4]=0x80000402;
++    const uint32_t given_up=native_adreno_vm_deferred[1];
++    const unsigned ops=churn(400);
++    CHECK(ops<400 && space->vm()->poisoned() && native_adreno_vm_deferred[1]==given_up+1);
++    /* A process that opens while the fault is latched fails its attach (createVm's first proof of the bank) before any map. */
++    NativeAdrenoProcessVm *next=nullptr;
++    CHECK(context.createVm(&next)!=kIOReturnSuccess && !next);
++    mmio[(0x20000+0x58)/4]=0;            /* the restart's endFault */
++    for(unsigned i=0;i<GpuBufferCount;++i)CHECK(!context.buffer(i).quarantined());
++    CHECK(context.createVm(&next)==kIOReturnSuccess && next);
++    CHECK(context.destroyVm(next)==kIOReturnSuccess);
+     std::printf("PASS: GPU context bring-up declares its 11 buffers (8548 KiB) synchronized; a process address space maps, submits over "
+-        "and unmaps them with no CPU cache maintenance; the probe cleans the page it stored into; gpu-maint-all restores the passes\n");
++        "and unmaps them with no CPU cache maintenance; the probe cleans the page it stored into; gpu-maint-all restores the passes; "
++        "a process table puts off its audit under a latched fault, fails only past the limit, and then leaves the context's buffers usable "
++        "for the next one\n");
+ }
+ IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,size_t count,bool){return spans && count?kIOReturnSuccess:kIOReturnBadArgument;}
+ IOReturn NativeAdrenoReassertWriteCombined(const NativeAdrenoPhysicalSpan *spans,size_t count,uint32_t *reset)
+diff --git a/tests/test_maintenance.cpp b/tests/test_maintenance.cpp
+index 194a99f198309851a04b66d4be6d2eb72037815b..30489dc8501ecdbe0b1404df93c98e03a3757ad3 100644
+--- a/tests/test_maintenance.cpp
++++ b/tests/test_maintenance.cpp
+@@ -262,6 +262,23 @@ int main()
+             native_adreno_maint_kind[NativeAdrenoKindImportWritten][0]==a.kind[NativeAdrenoKindImportWritten][0]+1);
+         CHECK(s.vm.acquireImported()==kIOReturnSuccess && fixture.physical_calls==a.physical+6);
+         CHECK(native_adreno_maint_walk[3]==a.walk[3]+1 && native_adreno_maint_walk[4]==a.walk[4]+2);
++        /* With the board's touched-page hook: every page is asked about once a pass, only the touched ones are maintained; a
++         * completion asks about the imports the GPU writes alone. */
++        {
++            static uint64_t pages;static unsigned asked;static uint64_t answer;
++            native_adreno_take_touched=[](uint32_t,unsigned count) {++asked;pages+=count;return answer;};
++            const uint64_t was[4]={native_adreno_touched[0],native_adreno_touched[1],native_adreno_touched[2],native_adreno_touched[3]};
++            const unsigned calls=fixture.physical_calls;
++            answer=0;
++            CHECK(s.vm.publishMapped()==kIOReturnSuccess && s.vm.acquireImported()==kIOReturnSuccess);
++            CHECK(fixture.physical_calls==calls && asked==6 && pages==6);
++            answer=1;
++            CHECK(s.vm.publishMapped()==kIOReturnSuccess && fixture.physical_calls==calls+4);
++            CHECK(s.vm.acquireImported()==kIOReturnSuccess && fixture.physical_calls==calls+6 && asked==12);
++            CHECK(native_adreno_touched[0]==was[0]+8 && native_adreno_touched[1]==was[1]+4 && native_adreno_touched[2]==was[2]+4 &&
++                native_adreno_touched[3]==was[3]+2);
++            native_adreno_take_touched=nullptr;
++        }
+         native_adreno_io_coherent=1;
+         Counters b;
+         CHECK(s.vm.publishMapped()==kIOReturnSuccess && s.vm.acquireImported()==kIOReturnSuccess);
+diff --git a/tests/test_submit.cpp b/tests/test_submit.cpp
+index 5374b07d01aa236678f21c9ad4bd47a686184fb0..7459e1275597a4b27201ec665ec2eac458ec69e7 100644
+--- a/tests/test_submit.cpp
++++ b/tests/test_submit.cpp
+@@ -328,6 +328,102 @@ int main()
+         CHECK(p.submit.recover([](void *,NativeAdrenoRing *,uint32_t)->IOReturn {return kIOReturnIOError;},nullptr,&ringclock,&result)==kIOReturnIOError);
+         CHECK(p.submit.poisoned());
+     }
++    /* Mode 1 (the CPU writes TTBR0 with the GPU idle) after a hang in a client's job (g5l): the restart puts the kernel table back and
++     * sets the ring's count back to the hung fence, so the client's later jobs are above it. Their replay switches to the client's table
++     * without waiting for them (useVm's waitAll refused them as a bad argument, and the device stayed poisoned). */
++    {
++        Path p;CHECK(exposed(p)==kIOReturnSuccess);
++        NativeAdrenoTablePages tables2;NativeAdrenoMemory object2;ArmSmmu4KLiveArena arena2;ArmSmmu4KLiveState state2{};
++        ArmSmmu4KLiveVisibility visibility2;NativeAdrenoVm vm2;
++        CHECK(NativeAdrenoPrepareSmmuMemory(&tables2,32,40,0x800000,65536,0,16,&arena2,&state2,&visibility2)==0);
++        ArmSmmu4KContextConfig context2=context;context2.lower=&arena2.config;context2.lower_tables=&state2.tables;context2.asid=2;
++        NativeAdrenoVmRegion lower2={&tables2,&arena2,&state2};
++        /* The bank holds the table of the VM that works on it (the board's TTBR0 write in mode 1). */
++        ArmSmmu4KContextImage image2;ArmSmmu4KContextConfig actual2=context2;
++        CHECK(ArmSmmu4KEncodeContext(&actual2,&image2)==ArmSmmu4KSuccess);
++        auto bank=[](const ArmSmmu4KContextImage &image) {
++            mmio[0x1008/4]=image.cbar;mmio[0x1808/4]=image.cba2r;
++            mmio[CB/4]=image.sctlr;mmio[(CB+0x10)/4]=image.tcr2;mmio[(CB+0x30)/4]=image.tcr;
++            std::memcpy(mmio+(CB+0x20)/4,&image.ttbr0,8);std::memcpy(mmio+(CB+0x28)/4,&image.ttbr1,8);mmio[(CB+0x38)/4]=image.mair0;
++        };
++        bank(image2);
++        CHECK(vm2.attach(&smmuio,&context2,&streams,&lower2,nullptr,32,1000)==0);
++        uint64_t handle2=0;
++        CHECK(object2.allocate(8192,40,false,8192)==0 && vm2.map(&object2,0,0x800000,3,0,2,&handle2)==0);
++        bank(context_image);
++        static unsigned writes;static uint64_t written;writes=0;written=0;
++        auto write=[](void *,uint64_t ttbr0)->IOReturn{++writes;written=ttbr0;std::memcpy(mmio+(CB+0x20)/4,&ttbr0,8);return 0;};
++        CHECK(p.submit.setTableSwitching(1,write,nullptr)==0);
++        NativeAdrenoSubmitBuffer buffer2{handle2,0x800000,4096};
++        uint32_t fence=0;
++        for(uint32_t n=1;n<=3;++n)CHECK(p.submit.submit(&vm2,&buffer2,1,0,&fence,&ringclock)==0 && fence==n);
++        CHECK(writes==1 && written==vm2.ttbr0());
++        auto restart=[](void *,NativeAdrenoRing *ring,uint32_t completed)->IOReturn {return ring->restart(completed);};
++        NativeAdrenoRecovery result{};
++        CHECK(p.submit.recover(restart,nullptr,&ringclock,&result)==kIOReturnSuccess);
++        CHECK(!p.submit.poisoned() && result.fence==1 && result.guilty==&vm2 && result.replayed==2 && result.dropped==0);
++        CHECK(writes==3 && written==vm2.ttbr0());   /* the kernel table at the restart, then the client's before job 2 */
++        CHECK(p.ring.lastSubmitted()==3 && p.submit.outstanding()==2);
++        fencemem[1]=3;
++        CHECK(p.submit.wait(3,&ringclock,1000)==kIOReturnSuccess && p.submit.wait(2,&ringclock,1000)==kIOReturnSuccess);
++        CHECK(p.submit.outstanding()==0);
++        NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,4096};   /* the kernel's VM again: the GPU is idle, so the switch is immediate */
++        CHECK(p.submit.submit(&p.vm,&buffer,1,0,&fence,&ringclock)==0 && fence==4 && writes==4 && written==p.vm.ttbr0());
++        std::puts("PASS mode-1 recovery replays a client's jobs on its own table");
++    }
++    /* g5p: the client's table failed while its hung job's fault was latched (a process table's every 64th operation proves the bank).
++     * Retiring the hung job on that table failed, recover() returned early with the GPU restarted but nothing replayed, and the submit
++     * object was poisoned for every client. A lost table's jobs are dropped (their BOs stay with the table) and go as NOPs. */
++    {
++        Path p;CHECK(exposed(p)==kIOReturnSuccess);
++        NativeAdrenoTablePages tables2;NativeAdrenoMemory object2;ArmSmmu4KLiveArena arena2;ArmSmmu4KLiveState state2{};
++        ArmSmmu4KLiveVisibility visibility2;NativeAdrenoVm vm2;
++        CHECK(NativeAdrenoPrepareSmmuMemory(&tables2,32,40,0x800000,65536,0,16,&arena2,&state2,&visibility2)==0);
++        ArmSmmu4KContextConfig context2=context;context2.lower=&arena2.config;context2.lower_tables=&state2.tables;context2.asid=2;
++        NativeAdrenoVmRegion lower2={&tables2,&arena2,&state2};
++        ArmSmmu4KContextImage image2;ArmSmmu4KContextConfig actual2=context2;
++        CHECK(ArmSmmu4KEncodeContext(&actual2,&image2)==ArmSmmu4KSuccess);
++        auto bank=[](const ArmSmmu4KContextImage &image) {
++            mmio[0x1008/4]=image.cbar;mmio[0x1808/4]=image.cba2r;
++            mmio[CB/4]=image.sctlr;mmio[(CB+0x10)/4]=image.tcr2;mmio[(CB+0x30)/4]=image.tcr;
++            std::memcpy(mmio+(CB+0x20)/4,&image.ttbr0,8);std::memcpy(mmio+(CB+0x28)/4,&image.ttbr1,8);mmio[(CB+0x38)/4]=image.mair0;
++        };
++        bank(image2);
++        vm2.keepStreamsOnFailure();
++        CHECK(vm2.attach(&smmuio,&context2,&streams,&lower2,nullptr,32,1000)==0);
++        uint64_t handle2=0;
++        CHECK(object2.allocate(8192,40,false,8192)==0 && vm2.map(&object2,0,0x800000,3,0,2,&handle2)==0);
++        bank(context_image);
++        static unsigned writes;static uint64_t written;writes=0;written=0;
++        auto write=[](void *,uint64_t ttbr0)->IOReturn{++writes;written=ttbr0;std::memcpy(mmio+(CB+0x20)/4,&ttbr0,8);return 0;};
++        CHECK(p.submit.setTableSwitching(1,write,nullptr)==0);
++        NativeAdrenoSubmitBuffer buffer2{handle2,0x800000,4096};
++        uint32_t fence=0;
++        for(uint32_t n=1;n<=3;++n)CHECK(p.submit.submit(&vm2,&buffer2,1,0,&fence,&ringclock)==0 && fence==n);
++        /* The fault: the client's next map and unmap fail their proof of the bank. */
++        static NativeAdrenoMemory spare;CHECK(spare.allocate(4096,40,false,4096)==0);
++        mmio[(CB+0x58)/4]=0x80000402;
++        unsigned ops=0;
++        for(IOReturn status=kIOReturnSuccess;!status && ops<200;) {
++            uint64_t h=0;status=vm2.map(&spare,0,0x808000,3,0,2,&h);++ops;
++            if(!status) {status=vm2.unmap(h);++ops;}
++        }
++        CHECK(vm2.poisoned() && !p.vm.poisoned());
++        mmio[(CB+0x58)/4]=0;   /* the hang check's endFault before the restart */
++        const uint32_t lost=native_adreno_vm_lost[1];
++        auto restart=[](void *,NativeAdrenoRing *ring,uint32_t completed)->IOReturn {return ring->restart(completed);};
++        NativeAdrenoRecovery result{};
++        CHECK(p.submit.recover(restart,nullptr,&ringclock,&result)==kIOReturnSuccess);
++        CHECK(!p.submit.poisoned() && result.fence==1 && result.guilty==&vm2 && result.replayed==2 && result.dropped==2);
++        CHECK(native_adreno_vm_lost[1]==lost+1);   /* the hung job, released at the restart */
++        CHECK(written==p.vm.ttbr0());              /* the NOPs run on the kernel table: the lost one is never installed again */
++        fencemem[1]=3;
++        CHECK(p.submit.wait(3,&ringclock,1000)==kIOReturnSuccess && p.submit.wait(2,&ringclock,1000)==kIOReturnSuccess);
++        CHECK(p.submit.outstanding()==0 && native_adreno_vm_lost[1]==lost+3);
++        NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,4096};   /* every other client goes on */
++        CHECK(p.submit.submit(&p.vm,&buffer,1,0,&fence,&ringclock)==0 && fence==4);
++        std::puts("PASS a client table lost under a latched fault: recovery drops its jobs and the GPU goes on");
++    }
+     {
+         Path p;CHECK(exposed(p)==kIOReturnSuccess);NativeAdrenoRing low;
+         uint32_t lowmem[8192]{},lowfence[1024]{};uint8_t rec[2][64]{},info[2][32]{};

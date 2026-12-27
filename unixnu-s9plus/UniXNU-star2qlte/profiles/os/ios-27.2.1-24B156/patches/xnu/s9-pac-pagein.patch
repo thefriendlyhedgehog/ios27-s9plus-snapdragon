@@ -1,0 +1,413 @@
+S9+: rewrite arm64e user code at page-in for a core without FEAT_PAuth, by a code-range manifest built on the Mac
+(scripts/s9-code-ranges.py) and the rules of scripts/s9_pac_rules.py. unixnu-s9plus/docs/ios26-27.md section 4.
+
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 60d8aa6..bf3c968 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -472,6 +472,7 @@ bsd/kern/tty_pty.c			optional pty
+ bsd/kern/tty_subr.c			standard
+ bsd/kern/tty_tty.c			standard
+ bsd/kern/ubc_subr.c			standard
++bsd/kern/s9_pac_pagein.c			standard
+ bsd/kern/uipc_domain.c			optional sockets bound-checks
+ bsd/kern/uipc_mbuf.c			optional sockets bound-checks
+ bsd/kern/uipc_mbuf_mcache.c		optional sockets config_mbuf_mcache
+diff --git a/bsd/kern/s9_pac_pagein.c b/bsd/kern/s9_pac_pagein.c
+new file mode 100644
+index 0000000..3235f19
+--- /dev/null
++++ b/bsd/kern/s9_pac_pagein.c
+@@ -0,0 +1,358 @@
++/*
++ * s9_pac_pagein.c: arm64e user code made to run on the Galaxy S9+ (Cortex-A75/A55, no FEAT_PAuth), one page at a time.
++ *
++ * unixnu-s9plus/docs/ios26-27.md section 4. A non-hint PAC instruction (retab, blraa, autda, pacga, ldraa, ...) is
++ * UNDEFINED on these cores; each has a one-word non-PAC equivalent, so a page of arm64e code is rewritten in place, word for
++ * word, after it passed signature validation and before it is mapped (vm_page_validate_cs_mapped_slow, next to
++ * cs_text_fixup_page). The page is never written back (file pages are clean), so a re-read page is validated and rewritten
++ * again.
++ *
++ * Which words are code comes from the Mac: scripts/s9-code-ranges.py lists, per signed file (keyed by the CDHash the kernel
++ * validated it with), the file ranges of its instruction sections, and the rule candidates in them that its data guard
++ * rejects. The loader hands that manifest over as /chosen/memory-map/S9CodeRanges, or, as the bytes themselves, in /chosen's
++ * s9-code-ranges property (scripts/s9-adt-code-ranges.py adds it to the payload's ADT; upstream DarwinBoot passes unknown
++ * properties through, so the handoff needs no loader change). A file the manifest doesn't name is left
++ * alone. The rules are scripts/s9_pac_rules.py's, in the same order; keep the two in step (test-s9-pac-rules.sh checks them).
++ *
++ * Manifest, little endian:
++ *   header  "S9CODER1", u32 version (1), u32 files, u32 ranges, u32 excludes, u64 bytes
++ *   files   [files]    u8 cdhash[20], u32 first range, u32 ranges, u32 first exclude, u32 excludes, u32 expected rewrites
++ *                      sorted by cdhash
++ *   ranges  [ranges]   u32 offset, u32 length: slice-relative, 4-aligned, sorted and disjoint within a file
++ *   exclude [excludes] u32 slice-relative offset of a candidate word to leave, sorted within a file
++ */
++#include <stdint.h>
++#include <stdbool.h>
++
++#define S9_NOP  0xD503201Fu
++#define S9_RET  0xD65F03C0u
++#define S9_ERET 0xD69F03E0u
++
++/* The replacement of one word, or false to leave it: s9_pac_rules.rewrite(). */
++static bool
++s9_pac_rewrite_word(uint32_t w, uint32_t *out)
++{
++	uint32_t rn = (w >> 5) & 31;
++
++	if ((w & 0xFFFFFBFFu) == 0xD65F0BFFu) {                         /* retaa/retab */
++		*out = S9_RET;
++		return true;
++	}
++	if ((w & 0xFFFFF81Fu) == 0xD61F081Fu || (w & 0xFFFFF800u) == 0xD71F0800u) {     /* br*aa(z)/br*ab(z) */
++		*out = 0xD61F0000u | rn << 5;
++		return true;
++	}
++	if ((w & 0xFFFFF81Fu) == 0xD63F081Fu || (w & 0xFFFFF800u) == 0xD73F0800u) {     /* blr*aa(z)/blr*ab(z) */
++		*out = 0xD63F0000u | rn << 5;
++		return true;
++	}
++	if ((w & 0xFFFFFBFFu) == 0xD69F0BFFu) {                         /* eretaa/eretab */
++		*out = S9_ERET;
++		return true;
++	}
++	if ((w & 0xFFE0FC00u) == 0x9AC03000u) {                         /* pacga -> movz #0 (low half 0, as PACGA's) */
++		*out = 0xD2800000u | (w & 31u);
++		return true;
++	}
++	if ((w & 0xFFFF0000u) == 0xDAC10000u) {                         /* pac*, aut*, xpac* */
++		uint32_t op = (w >> 10) & 0x3F;
++		if (op <= 7 || (op <= 15 && rn == 31) || ((op == 16 || op == 17) && rn == 31)) {
++			*out = S9_NOP;
++			return true;
++		}
++		return false;
++	}
++	if ((w & 0xFF200400u) == 0xF8200400u) {                         /* ldraa/ldrab */
++		uint32_t rt = w & 31;
++		int32_t imm10 = (int32_t)(((w >> 22) & 1) << 9 | ((w >> 12) & 0x1FF));
++		int32_t offset = (imm10 & 0x200 ? imm10 - 0x400 : imm10) * 8;
++		if ((w >> 11) & 1) {
++			if (offset >= -256 && offset <= 255) {
++				*out = 0xF8400C00u | ((uint32_t)offset & 0x1FF) << 12 | rn << 5 | rt;
++				return true;
++			}
++			return false;
++		}
++		if (offset >= 0 && offset <= 32760) {
++			*out = 0xF9400000u | (uint32_t)(offset / 8) << 10 | rn << 5 | rt;
++			return true;
++		}
++		if (offset >= -256 && offset < 0) {
++			*out = 0xF8400000u | ((uint32_t)offset & 0x1FF) << 12 | rn << 5 | rt;
++			return true;
++		}
++		return false;
++	}
++	if ((w & 0xFFFFFFE0u) == 0xD53B42A0u) {                         /* mrs Xt, dit -> movz Xt, #0 */
++		*out = 0xD2800000u | (w & 31);
++		return true;
++	}
++	if ((w & 0xFFFFFFE0u) == 0xD51B42A0u || (w & 0xFFFFF0FFu) == 0xD503405Fu) {     /* msr dit */
++		*out = S9_NOP;
++		return true;
++	}
++	return false;
++}
++
++#ifdef S9_PAC_PAGEIN_HOST
++/* For test-s9-pac-rules.sh: the C rules over words on stdin (hex, one per line), the result or "-" on stdout. */
++#include <stdio.h>
++int
++main(void)
++{
++	unsigned w;
++	while (scanf("%x", &w) == 1) {
++		uint32_t out;
++		if (s9_pac_rewrite_word(w, &out)) {
++			printf("%08x\n", out);
++		} else {
++			printf("-\n");
++		}
++	}
++	return 0;
++}
++#else /* !S9_PAC_PAGEIN_HOST */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/sysctl.h>
++#include <sys/vnode.h>
++#include <sys/vnode_internal.h>
++#include <sys/ubc_internal.h>
++#include <kern/startup.h>
++#include <kern/kalloc.h>
++#include <libkern/section_keywords.h>
++#include <os/atomic_private.h>
++#include <mach/machine.h>
++#include <mach/vm_param.h>
++#include <pexpert/device_tree.h>
++#include <pexpert/pexpert.h>
++
++/* As bsd/kern/kern_trustcache.c: the physical aperture, from outside MACH_KERNEL_PRIVATE. */
++typedef uint64_t s9_paddr_t __kernel_ptr_semantics;
++extern vm_map_address_t phystokv(s9_paddr_t pa);
++
++struct s9cr_header {
++	char            magic[8];
++	uint32_t        version;
++	uint32_t        files;
++	uint32_t        ranges;
++	uint32_t        excludes;
++	uint64_t        bytes;
++};
++struct s9cr_file {
++	uint8_t         cdhash[20];
++	uint32_t        range_first;
++	uint32_t        range_count;
++	uint32_t        exclude_first;
++	uint32_t        exclude_count;
++	uint32_t        expected;
++};
++struct s9cr_range {
++	uint32_t        offset;
++	uint32_t        length;
++};
++_Static_assert(sizeof(struct s9cr_header) == 32, "manifest header");
++_Static_assert(sizeof(struct s9cr_file) == 40, "manifest file");
++
++static SECURITY_READ_ONLY_LATE(const struct s9cr_file *) s9cr_files;
++static SECURITY_READ_ONLY_LATE(const struct s9cr_range *) s9cr_ranges;
++static SECURITY_READ_ONLY_LATE(const uint32_t *) s9cr_excludes;
++static SECURITY_READ_ONLY_LATE(uint32_t) s9cr_file_count;
++static TUNABLE(uint32_t, s9_pac_pagein_enable, "s9-pac-pagein", 1);
++
++/* kern.s9_pac.*: pages rewritten, words rewritten, words a rule didn't fit, pages of arm64e files the manifest lacks. */
++static uint64_t s9_pac_pages, s9_pac_words, s9_pac_unfit, s9_pac_unknown;
++static int32_t s9_pac_files = -1;
++SYSCTL_NODE(_kern, OID_AUTO, s9_pac, CTLFLAG_RD | CTLFLAG_LOCKED, 0, "S9+ arm64e page-in rewrite");
++SYSCTL_INT(_kern_s9_pac, OID_AUTO, files, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_files, 0, "files in the manifest (-1: none)");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, pages, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_pages, "pages rewritten");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, words, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_words, "words rewritten");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, unfit, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_unfit, "candidates no rule fits");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, unknown, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_unknown, "arm64e pages without a manifest entry");
++
++static bool
++s9cr_check(const uint8_t *base, uint64_t size)
++{
++	const struct s9cr_header *h = (const void *)base;
++	if (size < sizeof(*h) || memcmp(h->magic, "S9CODER1", 8) != 0 || h->version != 1 || h->bytes != size) {
++		return false;
++	}
++	uint64_t need = sizeof(*h) + (uint64_t)h->files * sizeof(struct s9cr_file) +
++	    (uint64_t)h->ranges * sizeof(struct s9cr_range) + (uint64_t)h->excludes * sizeof(uint32_t);
++	if (need != size) {
++		return false;
++	}
++	const struct s9cr_file *f = (const void *)(h + 1);
++	for (uint32_t i = 0; i < h->files; i++) {
++		if ((uint64_t)f[i].range_first + f[i].range_count > h->ranges ||
++		    (uint64_t)f[i].exclude_first + f[i].exclude_count > h->excludes) {
++			return false;
++		}
++		if (i && memcmp(f[i - 1].cdhash, f[i].cdhash, sizeof(f[i].cdhash)) >= 0) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static void
++s9_pac_pagein_init(void)
++{
++	DTEntry node;
++	const DTMemoryMapRange *range;
++	const uint8_t *source = NULL;
++	unsigned int length;
++	uint64_t size = 0;
++
++	if (!s9_pac_pagein_enable) {
++		printf("s9 pac: disabled (s9-pac-pagein=0)\n");
++		return;
++	}
++	if (SecureDTLookupEntry(NULL, "chosen/memory-map", &node) == kSuccess &&
++	    SecureDTGetProperty(node, "S9CodeRanges", (const void **)&range, &length) == kSuccess &&
++	    length == sizeof(*range) && range->length != 0) {
++		source = (const uint8_t *)phystokv(range->paddr);
++		size = range->length;
++	} else if (SecureDTLookupEntry(NULL, "chosen", &node) == kSuccess &&
++	    SecureDTGetProperty(node, "s9-code-ranges", (const void **)&source, &length) == kSuccess && length != 0) {
++		size = length;
++	} else {
++		printf("s9 pac: no code-range manifest; arm64e code is not rewritten\n");
++		return;
++	}
++	if (!s9cr_check(source, size)) {
++		printf("s9 pac: code-range manifest malformed (%llu bytes), ignored\n", size);
++		return;
++	}
++	/* Used where the loader put it: the device tree (and a memory-map range) stays mapped, read-only, for the kernel's
++	 * lifetime, and xnu-12377's kalloc panics on Z_NOFAIL at this size (m3-ios27-boot4: 279480 bytes). */
++	const struct s9cr_header *h = (const void *)source;
++	s9cr_files = (const void *)(h + 1);
++	s9cr_ranges = (const void *)(s9cr_files + h->files);
++	s9cr_excludes = (const void *)(s9cr_ranges + h->ranges);
++	s9cr_file_count = h->files;
++	s9_pac_files = (int32_t)h->files;
++	printf("s9 pac: code-range manifest: %u files, %u ranges, %u excluded words\n", h->files, h->ranges, h->excludes);
++}
++STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, s9_pac_pagein_init);
++
++static const struct s9cr_file *
++s9cr_lookup(const uint8_t *cdhash)
++{
++	uint32_t lo = 0, hi = s9cr_file_count;
++	while (lo < hi) {
++		uint32_t mid = lo + (hi - lo) / 2;
++		int c = memcmp(s9cr_files[mid].cdhash, cdhash, sizeof(s9cr_files[mid].cdhash));
++		if (c == 0) {
++			return &s9cr_files[mid];
++		}
++		if (c < 0) {
++			lo = mid + 1;
++		} else {
++			hi = mid;
++		}
++	}
++	return NULL;
++}
++
++static bool
++s9cr_excluded(const struct s9cr_file *f, uint32_t offset)
++{
++	const uint32_t *e = s9cr_excludes + f->exclude_first;
++	uint32_t lo = 0, hi = f->exclude_count;
++	while (lo < hi) {
++		uint32_t mid = lo + (hi - lo) / 2;
++		if (e[mid] == offset) {
++			return true;
++		}
++		if (e[mid] < offset) {
++			lo = mid + 1;
++		} else {
++			hi = mid;
++		}
++	}
++	return false;
++}
++
++/*
++ * Rewrites the code words of this validated page of vp (kva: a writable kernel address of the page). Returns the number of
++ * words written, so the caller makes the instruction cache coherent.
++ */
++uint32_t s9_pac_pagein_page(struct vnode *vp, memory_object_offset_t page_offset, void *kva);
++uint32_t
++s9_pac_pagein_page(struct vnode *vp, memory_object_offset_t page_offset, void *kva)
++{
++	struct cs_blob *blob;
++
++	if (s9cr_files == NULL || vp == NULLVP) {
++		return 0;
++	}
++	/* The blob that covers this page, as cs_validate_hash() finds it. */
++	for (blob = ubc_get_cs_blobs(vp); blob != NULL; blob = blob->csb_next) {
++		off_t offset = (off_t)page_offset - blob->csb_base_offset;
++		if (offset >= blob->csb_start_offset && offset < blob->csb_end_offset) {
++			break;
++		}
++	}
++	if (blob == NULL) {
++		return 0;
++	}
++	const struct s9cr_file *f = s9cr_lookup(blob->csb_cdhash);
++	if (f == NULL) {
++		if (blob->csb_cpu_type == CPU_TYPE_ARM64 &&
++		    (blob->csb_cpu_subtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) {
++			uint64_t n = os_atomic_inc(&s9_pac_unknown, relaxed);
++			if (n <= 16) {
++				printf("s9 pac: %s: arm64e, not in the manifest (page 0x%llx)\n",
++				    vp->v_name ? vp->v_name : "?", (unsigned long long)page_offset);
++			}
++		}
++		return 0;
++	}
++	if ((off_t)page_offset < blob->csb_base_offset) {
++		return 0;
++	}
++	uint64_t start = (uint64_t)((off_t)page_offset - blob->csb_base_offset), end = start + PAGE_SIZE;
++	const struct s9cr_range *r = s9cr_ranges + f->range_first;
++	uint32_t lo = 0, hi = f->range_count, written = 0, unfit = 0;
++
++	/* The first range that ends after the page starts. */
++	while (lo < hi) {
++		uint32_t mid = lo + (hi - lo) / 2;
++		if ((uint64_t)r[mid].offset + r[mid].length <= start) {
++			lo = mid + 1;
++		} else {
++			hi = mid;
++		}
++	}
++	uint32_t *words = kva;
++	for (uint32_t i = lo; i < f->range_count && r[i].offset < end; i++) {
++		uint64_t from = r[i].offset > start ? r[i].offset : start;
++		uint64_t to = (uint64_t)r[i].offset + r[i].length < end ? (uint64_t)r[i].offset + r[i].length : end;
++		for (uint64_t at = (from + 3) & ~3ULL; at + 4 <= to; at += 4) {
++			uint32_t w = words[(at - start) / 4], out;
++			if (!s9_pac_rewrite_word(w, &out)) {
++				/* A word in a rule's encoding space that no rule fits (an ldraa offset out of range). */
++				if ((w & 0xFF200400u) == 0xF8200400u || (w & 0xFFFF0000u) == 0xDAC10000u) {
++					unfit++;
++				}
++				continue;
++			}
++			if (f->exclude_count && s9cr_excluded(f, (uint32_t)at)) {
++				continue;
++			}
++			words[(at - start) / 4] = out;
++			written++;
++		}
++	}
++	if (written) {
++		os_atomic_inc(&s9_pac_pages, relaxed);
++		os_atomic_add(&s9_pac_words, written, relaxed);
++	}
++	if (unfit) {
++		os_atomic_add(&s9_pac_unfit, unfit, relaxed);
++	}
++	return written;
++}
++#endif /* !S9_PAC_PAGEIN_HOST */
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+index 81edcc8..c3f4f6a 100644
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -8954,9 +8954,14 @@ vm_page_validate_cs_mapped_slow(
+ 
+ #if __arm64__
+ 	/* Boot-argument fixups of signed text land after validation, through the physical aperture, before any mapping. */
+-	if (validated == VMP_CS_ALL_TRUE && tainted == VMP_CS_ALL_FALSE &&
+-	    cs_text_fixup_page(vnode, mo_offset, (void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT)) != 0) {
+-		cache_sync_page(VM_PAGE_GET_PHYS_PAGE(page));
++	if (validated == VMP_CS_ALL_TRUE && tainted == VMP_CS_ALL_FALSE) {
++		void *kva = (void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT);
++		/* S9+: arm64e code rewritten for a core without FEAT_PAuth (bsd/kern/s9_pac_pagein.c). */
++		uint32_t written = cs_text_fixup_page(vnode, mo_offset, kva);
++		written += s9_pac_pagein_page(vnode, mo_offset, kva);
++		if (written != 0) {
++			cache_sync_page(VM_PAGE_GET_PHYS_PAGE(page));
++		}
+ 	}
+ #endif
+ 
+diff --git a/osfmk/vm/vm_protos.h b/osfmk/vm/vm_protos.h
+index bf510c9..3daa140 100644
+--- a/osfmk/vm/vm_protos.h
++++ b/osfmk/vm/vm_protos.h
+@@ -286,6 +286,7 @@ extern boolean_t cs_validate_range(struct vnode *vp,
+     vm_size_t size,
+     unsigned *result);
+ extern uint32_t cs_text_fixup_page(struct vnode *vp, memory_object_offset_t page_offset, void *kva);
++extern uint32_t s9_pac_pagein_page(struct vnode *vp, memory_object_offset_t page_offset, void *kva);
+ extern void cs_validate_page(
+ 	struct vnode *vp,
+ 	memory_object_t pager,

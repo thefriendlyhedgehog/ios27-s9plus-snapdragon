@@ -1,0 +1,341 @@
+diff --git a/arch/arm/mach-snapdragon/Makefile b/arch/arm/mach-snapdragon/Makefile
+index 2360b7c6..928acb40 100644
+--- a/arch/arm/mach-snapdragon/Makefile
++++ b/arch/arm/mach-snapdragon/Makefile
+@@ -9,6 +9,7 @@ ifeq ($(CONFIG_SPL_BUILD),y)
+ obj-y += board_spl.o
+ else
+ obj-y += board.o
++obj-$(CONFIG_DEBUG_UART_FB) += fbcon.o
+ obj-$(CONFIG_EFI_HAVE_CAPSULE_SUPPORT) += capsule_update.o
+ endif
+ 
+diff --git a/arch/arm/mach-snapdragon/board.c b/arch/arm/mach-snapdragon/board.c
+index 87adb100..75af7771 100644
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
+@@ -1,4 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0+
++
++/* star2qlte bring-up: show FDT/memory choices on the framebuffer console */
++#define DEBUG
+ /*
+  * Common initialisation for Qualcomm Snapdragon boards.
+  * U-Boot proper only, see mem_map.c and dram.c for parts shared with SPL
+diff --git a/arch/arm/mach-snapdragon/dram.c b/arch/arm/mach-snapdragon/dram.c
+index 0b97b698..14bcf4fe 100644
+--- a/arch/arm/mach-snapdragon/dram.c
++++ b/arch/arm/mach-snapdragon/dram.c
+@@ -1,4 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0+
++
++/* star2qlte bring-up: show the memory map on the framebuffer console */
++#define DEBUG
+ /*
+  * Memory layout parsing for Qualcomm.
+  */
+diff --git a/arch/arm/mach-snapdragon/fbcon.c b/arch/arm/mach-snapdragon/fbcon.c
+new file mode 100644
+index 00000000..18ca722c
+--- /dev/null
++++ b/arch/arm/mach-snapdragon/fbcon.c
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Debug UART that draws into the framebuffer the previous bootloader left
++ * scanning out, for phones with no reachable serial port.
++ *
++ * It works from the very first instruction of board_init_f (MMU off) and
++ * after relocation (MMU on, so the framebuffer must not be a no-map region
++ * and every glyph is flushed out of the cache). Text wraps back to the top
++ * when it reaches the bottom; the row after the cursor is kept blank so the
++ * newest line is easy to spot.
++ *
++ * It stops drawing once a real video device has probed, so it doesn't fight
++ * the video console for the same pixels.
++ */
++
++#include <cpu_func.h>
++#include <debug_uart.h>
++#include <hang.h>
++#include <linux/types.h>
++#include <video_font_ter16x32.h>
++
++#define FB_BASE		CONFIG_DEBUG_UART_BASE
++#define FB_WIDTH	1440
++#define FB_HEIGHT	2960
++
++#define FONT_W		16
++#define FONT_H		32
++/* Keep clear of the curved screen edges and the top cutout */
++#define MARGIN_X	48
++#define MARGIN_Y	96
++#define COLS		((FB_WIDTH - 2 * MARGIN_X) / FONT_W)
++#define ROWS		((FB_HEIGHT - 2 * MARGIN_Y) / FONT_H)
++
++#define BLACK		0xff000000
++#define WHITE		0xffffffff
++#define YELLOW		0xffffff00
++
++/*
++ * Pre-relocation .bss isn't usable, but .data is plain RAM here (ABL loaded
++ * us) and gets carried across relocation, so keep the cursor in .data.
++ */
++static int fb_col __section(".data") = 0;
++static int fb_row __section(".data") = -1;
++static bool fb_stopped __section(".data") = false;
++static u32 fb_fg __section(".data") = WHITE;
++
++static u32 *fb_line(int row, int y)
++{
++	return (u32 *)FB_BASE + (MARGIN_Y + row * FONT_H + y) * FB_WIDTH;
++}
++
++static void fb_flush_rows(int row, int count)
++{
++	ulong start = (ulong)fb_line(row, 0);
++	ulong end = (ulong)fb_line(row + count, 0);
++
++	flush_dcache_range(start, end);
++}
++
++static void fb_clear_row(int row)
++{
++	int y, x;
++
++	for (y = 0; y < FONT_H; y++) {
++		u32 *line = fb_line(row, y);
++
++		for (x = 0; x < FB_WIDTH; x++)
++			line[x] = BLACK;
++	}
++	fb_flush_rows(row, 1);
++}
++
++static void fb_draw(int col, int row, unsigned char c, u32 fg)
++{
++	const unsigned char *glyph = video_fontdata_16x32 + c * FONT_H * 2;
++	int x, y;
++
++	for (y = 0; y < FONT_H; y++) {
++		u16 bits = glyph[y * 2] << 8 | glyph[y * 2 + 1];
++		u32 *px = fb_line(row, y) + MARGIN_X + col * FONT_W;
++
++		for (x = 0; x < FONT_W; x++)
++			px[x] = bits & (0x8000 >> x) ? fg : BLACK;
++	}
++	fb_flush_rows(row, 1);
++}
++
++static void fb_newline(void)
++{
++	fb_row = (fb_row + 1) % ROWS;
++	fb_col = 0;
++	fb_clear_row(fb_row);
++	fb_clear_row((fb_row + 1) % ROWS);
++}
++
++static inline void _debug_uart_init(void)
++{
++	int i;
++
++	if (fb_row >= 0)
++		return;
++
++	/* Wipe ABL's warning screen so stale pixels don't look like output */
++	for (i = 0; i < ROWS; i++)
++		fb_clear_row(i);
++	fb_row = 0;
++}
++
++static inline void _debug_uart_putc(int ch)
++{
++	if (fb_stopped || fb_row < 0)
++		return;
++
++	switch (ch) {
++	case '\r':
++		return;
++	case '\n':
++		fb_newline();
++		return;
++	case '\t':
++		ch = ' ';
++		break;
++	}
++
++	if (fb_col == COLS)
++		fb_newline();
++	fb_draw(fb_col++, fb_row, ch, fb_fg);
++}
++
++DEBUG_UART_FUNCS
++
++/* Called once a real video console owns the framebuffer */
++void fbcon_stop(void)
++{
++	fb_stopped = true;
++}
++
++void board_hang(void)
++{
++	fb_fg = YELLOW;
++	printascii("\n*** hang() ***\n");
++}
+diff --git a/arch/arm/mach-snapdragon/mem_map.c b/arch/arm/mach-snapdragon/mem_map.c
+index f64ec0c6..54c239a8 100644
+--- a/arch/arm/mach-snapdragon/mem_map.c
++++ b/arch/arm/mach-snapdragon/mem_map.c
+@@ -1,4 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0+
++
++/* star2qlte bring-up: show the memory map on the framebuffer console */
++#define DEBUG
+ /*
+  * Common initialisation for Qualcomm Snapdragon boards.
+  *
+diff --git a/board/samsung/starqltechn/star2qlte-debug.config b/board/samsung/starqltechn/star2qlte-debug.config
+new file mode 100644
+index 00000000..78dd8dac
+--- /dev/null
++++ b/board/samsung/starqltechn/star2qlte-debug.config
+@@ -0,0 +1,6 @@
++# Galaxy S9+: no serial port, so draw early output into ABL's framebuffer
++CONFIG_DEBUG_UART=y
++CONFIG_DEBUG_UART_FB=y
++CONFIG_DEBUG_UART_BASE=0x9d400000
++CONFIG_DEBUG_UART_CLOCK=1
++CONFIG_DEBUG_UART_ANNOUNCE=y
+diff --git a/drivers/core/device.c b/drivers/core/device.c
+index 6024534f..9c8efba9 100644
+--- a/drivers/core/device.c
++++ b/drivers/core/device.c
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include <cpu_func.h>
++#include <debug_uart.h>
+ #include <errno.h>
+ #include <event.h>
+ #include <log.h>
+@@ -493,6 +494,12 @@ int device_probe(struct udevice *dev)
+ 	if (dev_get_flags(dev) & DM_FLAG_ACTIVATED)
+ 		return 0;
+ 
++	if (IS_ENABLED(CONFIG_DEBUG_UART_FB)) {
++		printascii("probe ");
++		printascii(dev->name);
++		printascii("\n");
++	}
++
+ 	ret = device_notify(dev, EVT_DM_PRE_PROBE);
+ 	if (ret)
+ 		return ret;
+@@ -605,6 +612,10 @@ int device_probe(struct udevice *dev)
+ 	if (ret)
+ 		goto fail_event;
+ 
++	/* The video console owns the framebuffer from here on */
++	if (IS_ENABLED(CONFIG_DEBUG_UART_FB) && device_get_uclass_id(dev) == UCLASS_VIDEO)
++		fbcon_stop();
++
+ 	return 0;
+ fail_event:
+ fail_uclass:
+diff --git a/drivers/serial/Kconfig b/drivers/serial/Kconfig
+index bcb0c865..e97e43da 100644
+--- a/drivers/serial/Kconfig
++++ b/drivers/serial/Kconfig
+@@ -335,6 +335,15 @@ config DEBUG_UART_MSM
+ 	  will need to provide parameters to make this work. The driver will
+ 	  be available until the real driver-model serial is running.
+ 
++config DEBUG_UART_FB
++	bool "Framebuffer left on by the previous bootloader"
++	depends on ARCH_SNAPDRAGON
++	help
++	  Select this on phones with no reachable serial port. Debug output is
++	  drawn straight into the continuous-splash framebuffer that ABL left
++	  scanning out, from the start of board_init_f until a video console
++	  takes over. Set DEBUG_UART_BASE to the framebuffer address.
++
+ config DEBUG_UART_MSM_GENI
+ 	bool "Qualcomm GENI UART debug"
+ 	depends on ARCH_SNAPDRAGON
+diff --git a/include/debug_uart.h b/include/debug_uart.h
+index d5e397d5..b795fc71 100644
+--- a/include/debug_uart.h
++++ b/include/debug_uart.h
+@@ -83,6 +83,9 @@ void printch(int ch);
+  */
+ void printascii(const char *str);
+ 
++/* Stop the framebuffer debug UART once a video console has taken over */
++void fbcon_stop(void);
++
+ /**
+  * printhex2() - Output a 2-digit hex value
+  *
+diff --git a/include/hang.h b/include/hang.h
+index 27cda493..364580e2 100644
+--- a/include/hang.h
++++ b/include/hang.h
+@@ -17,6 +17,14 @@
+  * This function does not return.
+  */
+ void hang(void) __attribute__ ((noreturn));
++
++/**
++ * board_hang() - last chance for the board to report a hang
++ *
++ * Called by hang() just before it spins forever, e.g. to show the console on
++ * a device that has no serial port.
++ */
++void board_hang(void);
+ #endif
+ 
+ #endif
+diff --git a/include/initcall.h b/include/initcall.h
+index 220a55ad..d855e650 100644
+--- a/include/initcall.h
++++ b/include/initcall.h
+@@ -12,8 +12,16 @@
+ 
+ _Static_assert(EVT_COUNT < 256, "Can only support 256 event types with 8 bits");
+ 
++#ifdef CONFIG_DEBUG_UART_FB
++#include <debug_uart.h>
++#define INITCALL_TRACE(_name) do { printascii("> " _name "\n"); } while (0)
++#else
++#define INITCALL_TRACE(_name) do { } while (0)
++#endif
++
+ #define INITCALL(_call) \
+ 	do { \
++		INITCALL_TRACE(#_call); \
+ 		if (_call()) { \
+ 			printf("%s(): initcall %s() failed\n", __func__, \
+ 			       #_call); \
+diff --git a/lib/hang.c b/lib/hang.c
+index f3c3c896..5ef936c9 100644
+--- a/lib/hang.c
++++ b/lib/hang.c
+@@ -12,6 +12,10 @@
+ #include <stdio.h>
+ #include <os.h>
+ 
++__weak void board_hang(void)
++{
++}
++
+ /**
+  * hang - stop processing by staying in an endless loop
+  *
+@@ -28,6 +32,7 @@ void hang(void)
+ 	puts("### ERROR ### Please RESET the board ###\n");
+ #endif
+ 	bootstage_error(BOOTSTAGE_ID_NEED_RESET);
++	board_hang();
+ 	if (IS_ENABLED(CONFIG_SANDBOX))
+ 		os_exit(1);
+ 	for (;;)

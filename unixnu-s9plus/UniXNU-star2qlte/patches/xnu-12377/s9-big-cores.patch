@@ -1,0 +1,139 @@
+Prefer the big cores for interactive work (star2qlte, iOS 27.2.1, 24B156; after m4-ios27-user66).
+
+The kernel is built for equal cores and takes the lowest-numbered idle one, which is a small core here; realtime threads always
+took CPU 0, idle or not. s9big=<mask> (default 0xf0, CPUs 4-7; 0 turns it off): threads at priority 31 and above take an idle
+big core first, lower ones an idle small core, realtime ones an idle big core, then any idle core; and a running thread leaves
+a small core at its next check (at the latest its quantum's end) when a big core is idle.
+
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -3199,6 +3199,9 @@
+ 
+ #endif /* !SCHED_TEST_HARNESS */
+ 
++/* S9+ s9-big-cores (sched_prim.c) */
++extern bool s9_big_avoid(processor_t processor, thread_t thread, ast_t reason);
++
+ const struct sched_dispatch_table sched_clutch_dispatch = {
+ 	.sched_name                                     = "clutch",
+ 	.init                                           = sched_clutch_init,
+@@ -3219,8 +3222,8 @@
+ 	.processor_runq_count                           = sched_clutch_runq_count,
+ 	.processor_bound_count                          = sched_clutch_processor_bound_count,
+ 	.multiple_psets_enabled                         = TRUE,
+-	.avoid_processor_enabled                        = FALSE,
+-	.thread_avoid_processor                         = NULL,
++	.avoid_processor_enabled                        = TRUE,
++	.thread_avoid_processor                         = s9_big_avoid,
+ 	.update_thread_bucket                           = sched_clutch_update_thread_bucket,
+ 	.cpu_init_completed                             = NULL,
+ 	.thread_eligible_for_pset                       = NULL,
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -4733,6 +4733,50 @@
+ 	return nset;
+ }
+ 
++/*
++ * S9+ s9-big-cores: this kernel is built for equal cores (no __AMP__, one pset), and picks the lowest-numbered idle one.
++ * On star2qlte CPUs 0-3 are the small cores (1.77 GHz) and 4-7 the big ones (2.8 GHz). s9big=<mask> is the big cores' CPU
++ * mask (default 0xf0, 0 turns this off). Threads at BASEPRI_DEFAULT and above take an idle big core first, lower ones an
++ * idle small core first. A thread running on a small core moves when it is next checked and a big core is idle.
++ */
++static uint32_t s9_big_parsed;
++static uint32_t s9_big_arg = 0xf0;
++uint32_t s9_big_moves = 0;      /* running threads asked to leave a small core */
++cpumap_t s9_big_map(void);
++bool s9_big_avoid(processor_t processor, thread_t thread, ast_t reason);
++
++cpumap_t
++s9_big_map(void)
++{
++	if (__improbable(os_atomic_load(&s9_big_parsed, acquire) == 0)) {
++		uint32_t mask = 0xf0;
++		PE_parse_boot_argn("s9big", &mask, sizeof(mask));
++		os_atomic_store(&s9_big_arg, mask, relaxed);
++		os_atomic_store(&s9_big_parsed, 1, release);
++	}
++	return os_atomic_load(&s9_big_arg, relaxed);
++}
++
++/* sched_clutch's thread_avoid_processor; the pset is locked by both callers */
++bool
++s9_big_avoid(processor_t processor, thread_t thread, __unused ast_t reason)
++{
++	cpumap_t big = s9_big_map();
++	processor_set_t pset = processor->processor_set;
++
++	if (big == 0 || bit_test(big, processor->cpu_id) || thread->bound_processor != PROCESSOR_NULL ||
++	    thread->sched_pri < BASEPRI_DEFAULT || thread->sched_pri >= BASEPRI_RTQUEUES) {
++		return false;
++	}
++	if ((pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & big) == 0) {
++		return false;
++	}
++	if ((thread->state & (TH_RUN | TH_WAIT | TH_IDLE)) == TH_RUN) {
++		os_atomic_inc(&s9_big_moves, relaxed);
++	}
++	return true;
++}
++
+ #if CONFIG_SCHED_SMT
+ /*
+  *	choose_processor_smt:
+@@ -5165,6 +5209,12 @@
+ 
+ 	assert3u(thread->sched_pri, <=, MAXPRI);
+ 
++	/* S9+ s9-big-cores: the idle cores this thread should look at first */
++	cpumap_t s9_first = 0;
++	if (s9_big_map() != 0 && thread->sched_pri < BASEPRI_RTQUEUES) {
++		s9_first = (thread->sched_pri >= BASEPRI_DEFAULT) ? s9_big_map() : ~s9_big_map();
++	}
++
+ 	/*
+ 	 * At this point, we may have a processor hint, and we may have
+ 	 * an initial starting pset. If the hint is not in the pset, or
+@@ -5195,6 +5245,10 @@
+ 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
+ 					uint64_t idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
+ 					uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
++					if (s9_first != 0 && !bit_test(s9_first, processor->cpu_id) && (idle_map & s9_first) != 0) {
++						processor = PROCESSOR_NULL;
++						break;
++					}
+ 					/*
+ 					 * If the rotation bitmask to force a migration is set for this core and there's an idle core that
+ 					 * that needn't be avoided, don't continue running on the same core.
+@@ -5271,6 +5325,10 @@
+ 
+ 		/* there shouldn't be a pending AST if the processor is idle */
+ 		assert((idle_map & pset->pending_AST_URGENT_cpu_mask) == 0);
++
++		if ((idle_map & s9_first) != 0) {
++			return processor_array[lsb_first(idle_map & s9_first)];
++		}
+ 
+ 		/*
+ 		 * Look at the preferred cores first.
+--- a/osfmk/kern/sched_rt.c
++++ b/osfmk/kern/sched_rt.c
+@@ -1085,6 +1085,18 @@
+ 		cpu_map &= ~pset->rt_pending_spill_cpu_mask;
+ 	}
+ 
++	{
++		/* S9+ s9-big-cores (sched_prim.c): an idle big core, then any idle core, then a big one; not always CPU 0 */
++		extern cpumap_t s9_big_map(void);
++		cpumap_t big = s9_big_map(), idle = cpu_map & pset->cpu_state_map[PROCESSOR_IDLE];
++		if (big != 0) {
++			cpumap_t pick = (idle & big) ? (idle & big) : idle ? idle : (cpu_map & big);
++			if (pick != 0) {
++				return processor_array[lsb_first(pick)];
++			}
++		}
++	}
++
+ 	int rotid = lsb_first(cpu_map);
+ 	if (rotid >= 0) {
+ 		return processor_array[rotid];

@@ -1,0 +1,5 @@
+# The SoC repository sits next to this one in the S9+ project and isn't published yet.
+[[source]]
+name = "sdm845"
+kind = "soc"
+local = "../UniXNU-sdm845-common"

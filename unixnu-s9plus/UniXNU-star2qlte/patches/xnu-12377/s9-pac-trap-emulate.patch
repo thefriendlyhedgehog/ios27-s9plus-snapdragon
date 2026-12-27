@@ -1,0 +1,189 @@
+S9+ 24B156: execute a PAC word that reaches the core unrewritten as its replacement, instead of SIGILL.
+
+The page-in rewrite (s9-pac-pagein.patch) replaces each non-hint PAC word with a one-word v8.2 equivalent after a page passes
+its signature check. A page can still reach a process unrewritten. Every run since fix3 (fix3, dgov1, dgov2, keep1) has the
+same one: AMFI kills SafariConfigurationSubscriber for a launch constraint while it is in dyld, XNU's exit-time text check
+re-hashes that dyld page (rewritten, so it "differs") and frees it, and the next xpcproxy dies of SIGILL on dyld's retab at
+0x5ab0. The trap's own read of the PC gives the original word. Older runs had dozens more, in xpcproxy, softwareupdated,
+aonsensed, privacyaccountingd, seld, parsec-fbf and deleted.
+
+When s9_undef_emulate sees an EL0 word that a page-in rule covers, it runs the rule's replacement: ret/br/blr from the
+register, nop, eor (pacga), movz #0 (mrs dit), or the ldr forms (copyin; a faulting load still raises the exception as before).
+kern.s9_pac.traps counts them. The first 32 (then powers of two) are logged with how many rule words the PC's page still
+holds, which tells a page that came in unrewritten from a single missed word.
+
+--- a/bsd/kern/s9_pac_pagein.c
++++ b/bsd/kern/s9_pac_pagein.c
+@@ -171,6 +171,19 @@
+ SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, unfit, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_unfit, "candidates no rule fits");
+ SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, unknown, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_unknown, "arm64e pages without a manifest entry");
+ 
++/*
++ * S9+ (s9-pac-trap-emulate.patch): the same rules for the EL0 undefined-instruction handler (osfmk/arm64/s9_undef_emulate.c),
++ * which executes a word's replacement when one reaches the core unrewritten, and counts it here.
++ */
++uint64_t s9_pac_traps;
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, traps, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_traps, "unrewritten words executed by the trap handler");
++bool s9_pac_rule(uint32_t w, uint32_t *out);
++bool
++s9_pac_rule(uint32_t w, uint32_t *out)
++{
++	return s9_pac_rewrite_word(w, out);
++}
++
+ static bool
+ s9cr_check(const uint8_t *base, uint64_t size)
+ {
+--- a/osfmk/arm64/s9_undef_emulate.c
++++ b/osfmk/arm64/s9_undef_emulate.c
+@@ -308,6 +308,141 @@
+ bool s9_undef_emulate(arm_context_t *context);
+ 
+ /*
++ * S9+ (s9-pac-trap-emulate.patch): a PAC word the page-in rewrite (bsd/kern/s9_pac_pagein.c) should have replaced, executed as
++ * its replacement. A page can reach a process unrewritten: every run since fix3 has had xpcproxy die of SIGILL on dyld's
++ * retab at 0x5ab0 right after AMFI killed SafariConfigurationSubscriber (whose exit-time text check frees the rewritten dyld
++ * page), and the trap's own read of the PC shows the original word. The replacement is one word that a v8.2 core has:
++ * ret, br, blr, nop, eor, ldr or movz, so the handler runs it here. The first 32 are logged with how many rule words the page
++ * still holds (all of a page's: it came in unrewritten; one: a single word was missed).
++ */
++extern bool s9_pac_rule(uint32_t w, uint32_t *out);
++extern uint64_t s9_pac_traps;
++
++static uint64_t
++s9_pac_xreg(arm_saved_state_t *state, unsigned n, bool sp)
++{
++	if (n < 29) {
++		return (uint64_t)get_saved_state_reg(state, n);
++	}
++	if (n == 29) {
++		return (uint64_t)get_saved_state_fp(state);
++	}
++	if (n == 30) {
++		return (uint64_t)get_saved_state_lr(state);
++	}
++	return sp ? (uint64_t)get_saved_state_sp(state) : 0;
++}
++
++static void
++s9_pac_set_xreg(arm_saved_state_t *state, unsigned n, uint64_t value, bool sp)
++{
++	if (n < 29) {
++		set_user_saved_state_reg(state, n, (register_t)value);
++	} else if (n == 29) {
++		set_saved_state_fp(state, (register_t)value);
++	} else if (n == 30) {
++		set_user_saved_state_lr(state, (register_t)value);
++	} else if (sp) {
++		set_saved_state_sp(state, (register_t)value);
++	}
++}
++
++static int
++s9_pac_sext9(uint32_t w)
++{
++	int v = (int)((w >> 12) & 0x1FF);
++	return v & 0x100 ? v - 0x200 : v;
++}
++
++/* Execute repl (s9_pac_rule's replacement of a trapped word) at the user PC. False: leave it to EXC_BAD_INSTRUCTION. */
++static bool
++s9_pac_trap_execute(arm_saved_state_t *state, uint32_t repl)
++{
++	uint64_t pc = (uint64_t)get_saved_state_pc(state);
++	uint32_t rn = (repl >> 5) & 31, rt = repl & 31;
++
++	if (repl == 0xD503201Fu) {                                      /* nop */
++		set_user_saved_state_pc(state, (register_t)(pc + 4));
++		return true;
++	}
++	if ((repl & 0xFFFFFC1Fu) == 0xD65F0000u) {                      /* ret Xn */
++		set_user_saved_state_pc(state, (register_t)s9_pac_xreg(state, rn, false));
++		return true;
++	}
++	if ((repl & 0xFFFFFC1Fu) == 0xD61F0000u) {                      /* br Xn */
++		set_user_saved_state_pc(state, (register_t)s9_pac_xreg(state, rn, false));
++		return true;
++	}
++	if ((repl & 0xFFFFFC1Fu) == 0xD63F0000u) {                      /* blr Xn */
++		uint64_t target = s9_pac_xreg(state, rn, false);
++		s9_pac_set_xreg(state, 30, pc + 4, false);
++		set_user_saved_state_pc(state, (register_t)target);
++		return true;
++	}
++	if ((repl & 0xFFE0FC00u) == 0xCA000000u) {                      /* eor Xd, Xn, Xm (pacga) */
++		uint32_t rm = (repl >> 16) & 31;
++		s9_pac_set_xreg(state, rt, s9_pac_xreg(state, rn, false) ^ s9_pac_xreg(state, rm, false), false);
++		set_user_saved_state_pc(state, (register_t)(pc + 4));
++		return true;
++	}
++	if ((repl & 0xFFFFFFE0u) == 0xD2800000u) {                      /* movz Xt, #0 (mrs dit) */
++		s9_pac_set_xreg(state, rt, 0, false);
++		set_user_saved_state_pc(state, (register_t)(pc + 4));
++		return true;
++	}
++	uint64_t base = s9_pac_xreg(state, rn, true), addr, value;
++	bool writeback = false;
++	if ((repl & 0xFFC00000u) == 0xF9400000u) {                      /* ldr Xt, [Xn, #imm] */
++		addr = base + (uint64_t)((repl >> 10) & 0xFFF) * 8;
++	} else if ((repl & 0xFFE00C00u) == 0xF8400C00u) {               /* ldr Xt, [Xn, #simm]! */
++		addr = base + (uint64_t)(int64_t)s9_pac_sext9(repl);
++		writeback = true;
++	} else if ((repl & 0xFFE00C00u) == 0xF8400000u) {               /* ldur Xt, [Xn, #simm] */
++		addr = base + (uint64_t)(int64_t)s9_pac_sext9(repl);
++	} else {
++		return false;                                           /* eret: not at EL0 */
++	}
++	if (copyin((user_addr_t)addr, (char *)&value, sizeof(value)) != 0) {
++		return false;                                           /* the load would fault: let it crash as before */
++	}
++	if (writeback) {
++		s9_pac_set_xreg(state, rn, addr, true);
++	}
++	s9_pac_set_xreg(state, rt, value, false);
++	set_user_saved_state_pc(state, (register_t)(pc + 4));
++	return true;
++}
++
++static bool
++s9_pac_trap(arm_saved_state_t *state, uint32_t insn)
++{
++	uint32_t repl;
++	uint64_t pc = (uint64_t)get_saved_state_pc(state);
++
++	if (!s9_pac_rule(insn, &repl)) {
++		return false;
++	}
++	uint64_t n = os_atomic_inc(&s9_pac_traps, relaxed);
++	if (n <= 32 || (n & (n - 1)) == 0) {
++		/* How many rule words the page at the PC still holds. */
++		uint32_t left = 0, words = 0, w, o;
++		user_addr_t page = (user_addr_t)(pc & ~(uint64_t)(4096 - 1));
++		for (uint32_t i = 0; i < 4096 / 4; i++) {
++			if (copyin(page + i * 4, (char *)&w, sizeof(w)) != 0) {
++				break;
++			}
++			words++;
++			if (s9_pac_rule(w, &o)) {
++				left++;
++			}
++		}
++		printf("s9 pac trap #%llu: pid %d pc 0x%llx insn 0x%08x -> 0x%08x; page holds %u rule words in %u\n", n,
++		    proc_selfpid(), (unsigned long long)pc, insn, repl, left, words);
++	}
++	return s9_pac_trap_execute(state, repl);
++}
++
++/*
+  * The EL0 hook (sleh_synchronous, ESR_EC_UNCATEGORIZED). True: the instruction was executed and the PC advanced.
+  * False: not ours; the caller raises EXC_BAD_INSTRUCTION as before.
+  */
+@@ -327,7 +462,7 @@
+ 		return false;
+ 	}
+ 	if (s9_undef_classify(insn) == S9_EMU_NONE) {
+-		return false;
++		return s9_pac_trap(state, insn);
+ 	}
+ 
+ 	arm_neon_saved_state64_t *ns = neon_state64(&context->ns);

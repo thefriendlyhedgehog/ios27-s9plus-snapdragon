@@ -1,0 +1,13 @@
+"schema_version" = 2
+
+["soc"]
+"name" = "sdm845"
+"description" = "Qualcomm SDM845 (Snapdragon 845)"
+# Values in dts/sdm845.dtsi come from mainline Linux 7.3's sdm845.dtsi as built for the
+# Galaxy S9+ (linux-s9plus in the S9+ project).
+"source_repository" = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+"source_revision" = "v7.3"
+
+
+["components"]
+"include" = ["ArmCpu", "ArmDTPlatform"]

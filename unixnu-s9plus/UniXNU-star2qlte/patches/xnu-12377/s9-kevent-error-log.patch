@@ -1,0 +1,144 @@
+S9+ 24B156: log kevents handed back with an error (diagnostic).
+
+locationd crash-loops on 24B156; some of its deaths are libdispatch's "BUG IN LIBDISPATCH: Unexpected error from kevent"
+with EINVAL (m4-ios27-keep3: s9trap x0 0x16, brk 1 in libdispatch). This logs each event copied out with EV_ERROR and a
+nonzero error other than ENOENT: pid, name, error, ident, filter, flags, fflags, qos and udata. The first 48, then powers of
+two.
+
+The rest of its deaths are SIGSEGV/SIGBUS in libdispatch's queue drain, with no crash report ("Too many corpses"). sleh.c's
+user abort path gets an s9fault line like s9-trap-log.patch's s9trap (exec-log>=1, first 24): ESR, FAR, PC, LR, SP, a few
+registers, the slide and the frame chain, then the 8 words before LR, the object at x0 and the table its first word
+points to (locationd calls 0 through it from the queue drain).
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -7573,13 +7573,37 @@
+  *
+  * @brief
+  * Handles the copyout of a kevent/kevent64 event.
++ */
++/*
++ * S9+ (s9-kevent-error-log.patch): an event handed back with EV_ERROR and an error in data. locationd dies in libdispatch's
++ * "Unexpected error from kevent" with EINVAL (m4-ios27-keep3, s9trap x0 0x16); this says which filter and ident. The first
++ * 48 (ENOENT from EV_DELETE excluded), then powers of two.
+  */
++static void
++s9_kevent_error_log(const struct kevent_qos_s *kevp)
++{
++	static uint32_t s9_kev_errors;
++
++	if (__probable(!(kevp->flags & EV_ERROR) || kevp->data == 0 || kevp->data == ENOENT)) {
++		return;
++	}
++	uint32_t n = os_atomic_inc(&s9_kev_errors, relaxed);
++	if (n <= 48 || (n & (n - 1)) == 0) {
++		proc_t p = current_proc();
++		printf("s9kev: %u pid %d %s: error %lld ident 0x%llx filter %d flags 0x%x fflags 0x%x qos 0x%x udata 0x%llx\n", n,
++		    proc_getpid(p), proc_best_name(p), (long long)kevp->data, (unsigned long long)kevp->ident, kevp->filter,
++		    kevp->flags, kevp->fflags, kevp->qos, (unsigned long long)kevp->udata);
++	}
++}
++
+ static int
+ kevent_legacy_copyout(struct kevent_qos_s *kevp, user_addr_t *addrp, unsigned int flags)
+ {
+ 	int advance;
+ 	int error;
+ 
++	s9_kevent_error_log(kevp);
++
+ 	assert((flags & (KEVENT_FLAG_LEGACY32 | KEVENT_FLAG_LEGACY64)) != 0);
+ 
+ 	/*
+@@ -7649,6 +7673,7 @@
+ static inline int
+ kevent_modern_copyout(struct kevent_qos_s *kevp, user_addr_t *addrp)
+ {
++	s9_kevent_error_log(kevp);
+ 	int error = copyout((caddr_t)kevp, *addrp, sizeof(struct kevent_qos_s));
+ 	if (__probable(!error)) {
+ 		*addrp += sizeof(struct kevent_qos_s);
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1579,7 +1579,73 @@
+ 	    frames[10], frames[11], count);
+ }
+ 
++/*
++ * S9+ (s9-kevent-error-log.patch): the same for a user data or instruction abort that becomes EXC_BAD_ACCESS (SIGSEGV,
++ * SIGBUS). locationd dies of SIGSEGV/SIGBUS in libdispatch's queue drain, calling 0 or a data address, and no crash report
++ * gets written ("Too many corpses"). The first 24 (exec-log>=1): the process, ESR, fault address, PC, LR, SP, x0-x3, the slide
++ * and the frame chain.
++ */
+ static void
++s9_fault_log(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr)
++{
++	static int s9_faults = 0;
++	int exec_log = 0;
++	if (!PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) || exec_log < 1 || s9_faults >= 24) {
++		return;
++	}
++	int n = ++s9_faults;
++	struct proc *p = current_proc();
++	uint64_t fp = get_saved_state_fp(state);
++	uint32_t slide = 0;
++	vm_shared_region_t sr = vm_shared_region_get(current_task());
++	if (sr) {
++		slide = sr->sr_slide;
++		vm_shared_region_deallocate(sr);
++	}
++	printf("s9fault: %d pid %d %s esr %#llx far %#llx pc %#llx lr %#llx sp %#llx slide %#x\n", n, p ? proc_pid(p) : -1,
++	    p ? proc_best_name(p) : "?", esr, (uint64_t)fault_addr, (uint64_t)get_saved_state_pc(state),
++	    (uint64_t)get_saved_state_lr(state), (uint64_t)get_saved_state_sp(state), slide);
++	printf("s9fault: %d x0 %#llx x1 %#llx x2 %#llx x3 %#llx x8 %#llx x16 %#llx x17 %#llx\n", n,
++	    (uint64_t)get_saved_state_reg(state, 0), (uint64_t)get_saved_state_reg(state, 1),
++	    (uint64_t)get_saved_state_reg(state, 2), (uint64_t)get_saved_state_reg(state, 3),
++	    (uint64_t)get_saved_state_reg(state, 8), (uint64_t)get_saved_state_reg(state, 16),
++	    (uint64_t)get_saved_state_reg(state, 17));
++	uint64_t frames[12] = {0};
++	int count = 0;
++	for (; count < 12 && fp && !(fp & 7); count++) {
++		uint64_t pair[2];
++		if (copyin((user_addr_t)fp, pair, sizeof(pair))) {
++			break;
++		}
++		frames[count] = pair[1];
++		if (pair[0] <= fp) {
++			count++;
++			break;
++		}
++		fp = pair[0];
++	}
++	printf("s9fault: %d frames %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx (%d)\n", n,
++	    frames[0], frames[1], frames[2], frames[3], frames[4], frames[5], frames[6], frames[7], frames[8], frames[9],
++	    frames[10], frames[11], count);
++	/* The call site (8 words before LR), the object at x0, and the table its first word points to. */
++	uint64_t lr = get_saved_state_lr(state), x0 = get_saved_state_reg(state, 0);
++	uint32_t code[8] = {0};
++	uint64_t obj[6] = {0}, tab[12] = {0};
++	if (lr >= 32) {
++		(void)copyin((user_addr_t)(lr - 32), code, sizeof(code));
++	}
++	(void)copyin((user_addr_t)x0, obj, sizeof(obj));
++	if (obj[0] & 0x0000007fffffffffULL) {
++		(void)copyin((user_addr_t)(obj[0] & 0x0000007fffffffffULL), tab, sizeof(tab));
++	}
++	printf("s9fault: %d code %08x %08x %08x %08x %08x %08x %08x %08x\n", n, code[0], code[1], code[2], code[3], code[4],
++	    code[5], code[6], code[7]);
++	printf("s9fault: %d obj %#llx %#llx %#llx %#llx %#llx %#llx\n", n, obj[0], obj[1], obj[2], obj[3], obj[4], obj[5]);
++	printf("s9fault: %d tab %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n", n, tab[0], tab[1],
++	    tab[2], tab[3], tab[4], tab[5], tab[6], tab[7], tab[8], tab[9], tab[10], tab[11]);
++}
++
++static void
+ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
+ {
+ 	exception_type_t           exception = EXC_BREAKPOINT;
+@@ -2228,6 +2294,7 @@
+ 	}
+ #endif /* HAS_MTE */
+ 
++	s9_fault_log(state, esr, fault_addr);
+ 	exception_triage(exc, codes, numcodes);
+ 	__builtin_unreachable();
+ }

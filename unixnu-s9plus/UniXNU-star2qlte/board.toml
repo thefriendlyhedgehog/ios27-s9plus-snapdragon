@@ -1,0 +1,460 @@
+schema_version = 2
+
+[board]
+name = "star2qlte"
+soc = "SDM845"
+soc_source = "sdm845"
+# iOS 27.2.1 (24B156) for iPhone12,1: profiles/os/ios-27.2.1-24B156 here, symlinked into UniXNU/profiles/os/
+# (unixnu-s9plus/docs/ios26-27.md). iPadOS 17.7.11 (21H461) is retired; git history keeps its board settings.
+os_profile = "ios-27.2.1-24B156"
+description = "Samsung Galaxy S9+ (Snapdragon 845)"
+kit = "star2qlte"
+
+[components]
+# SoftwareAES is bound to 24B156's IOAESAccelerator (scripts/build-software-aes-fileset.py): AppleImage4 waits for one before its sysctls answer.
+# M4 (m4-ios27-root27): AppleKeyStoreState is staged again; build-sdm845-ufs-probe.py --fileset builds a patched copy of it
+# (package/AppleKeyStoreState-24B156.patch) with package/KeyStoreProbe.cpp into the probe archive.
+# M4 (the display): GopFramebuffer, for NativeLegacyDisplay, bound to 24B156's IOMobileFramebufferLegacy by
+# scripts/build-gop-legacy-display-fileset.py (SpringBoard asserts "[displays count] > 0" without a display).
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "AppleKeyStoreState", "GopFramebuffer"]
+
+[kernel]
+defconfig = "star2qlte-ios27_defconfig"
+config_fragments = ["os:configs/ipados.config"]
+# The SoC and device patches, rebased onto xnu-12377 (patches/xnu-12377/ in this and the sdm845 repo).
+patch_series = ["os:patches/xnu/series", "soc:patches/xnu-12377/series", "device:patches/xnu-12377/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "patch-armcpu-sdm845.py",
+  "component:ArmCpu",
+  "patch-armcpu-sdm845.py --restore",
+  "build-mockfs-fixture.py",
+  "build-libpthread-kernel.py",
+  # Built unpatched against this kernel (the builder wants every included component listed; nothing links this object):
+  # build-sdm845-ufs-probe.py --fileset compiles its own patched copy into the probe archive.
+  "component:AppleKeyStoreState",
+  # M6: --gpu adds the GPU probe (s9gpu=, off by default), its Adreno closure and the accelerator bound to 24B156's
+  # IOAcceleratorES (package/ioaccelerator-base-abi-24B156.json, scripts/audit-ioaccelerator-fileset.py).
+  "build-sdm845-ufs-probe.py --fileset --gpu",
+  "build-sdm845-ufs-block-bindings.py --audit sdm845-storage-audit-24B156.json",
+  "component:SoftwareAES",
+  "build-software-aes-fileset.py --audit software-aes-audit-24B156.json",
+  # The GOP display: NativeLegacyDisplay on 24B156's IOMobileFramebufferLegacy (package/legacy-display-24B156.json, from
+  # scripts/audit-legacy-display-fileset.py), with package/LegacyDisplayProbe.cpp and NativeGOPPresenter, after the UFS probe
+  # archive it links beside; CONFIG_XNU_NATIVE_LEGACY_DISPLAY in star2qlte-ios27_defconfig links it.
+  "build-gop-legacy-display-fileset.py --audit legacy-display-24B156.json",
+]
+# The UFS probe and block device, with the touch, buttons, thermal, battery, Wi-Fi and USB (Sdm845Dwc3, package/usb-xdci-24B156.json)
+# units, but not the GPU probe's Adreno closure (package/Sdm845FilesetStubs.cpp stands in). Sdm845UfsBlock is
+# bound to 24B156's own IOBlockStorageDevice (package/sdm845-storage-audit-24B156.json, from scripts/audit-sdm845-storage-fileset.py
+# on the kernelcache and this kernel's map); star2qlte-ios27_defconfig force-loads the archive. SoftwareAES's NativeAES the same
+# way: bound to 24B156's IOAESAccelerator (package/software-aes-audit-24B156.json, from scripts/audit-software-aes-fileset.py),
+# force-loaded by the defconfig, its personality in patches/xnu-12377/s9-ufs-probe-personality.patch. Without it AppleImage4's
+# start waits for an IOAESAccelerator for good and launchd's first AppleImage4 sysctl never returns (m4-ios27-root11).
+
+[device_tree]
+source = "device:dts/star2qlte.dts"
+include_dirs = ["soc:dts"]
+
+# uefi-s9plus in the S9+ project: a Mu-Silicium device package, built on Linux with CLANGPDB.
+# UniXNU's modules aren't in its DSC/FDF yet.
+[firmware]
+config = "star2qlte"
+dsc = "Platforms/Samsung/star2qltePkg/star2qlte.dsc"
+fd = "Build/star2qltePkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+packages = ["{uefi}", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}"]
+
+[firmware.defines]
+DEVICE_MODEL = "star2qlte"
+
+# The payload's files go on the microSD card's FAT ESP under \EFI\UniXNU, and rEFInd starts
+# UniXNU.efi from there. UniXNU reads unixnu.toml from the volume it was started from, so no
+# RAM-disk payload is needed.
+[payload]
+volume = "S9UNIXNU"
+size_mib = 448   # with the restore ramdisk as the Data ramdisk (scripts/make-ramdisk-root.py), 176 MiB
+loader = "firmware"
+title = "UniXNU"
+dram_size = "0x17d5c0000"           # 0x80000000..0x1fd5c0000, as uefi-s9plus hands it out
+kernel_args = ["-v"]
+# iOS 27.2.1 (24B156): corecrypto's stored integrity MAC (__TEXT,__fips_hmacs in dyld_shared_cache_arm64e.21) for its __text as
+# the PAC page-in rewrite leaves it, HMAC-SHA256 with a zero key; cc_fips_test, a RequireSuccess boot task, checks it
+# (unixnu-s9plus/docs/ios26-27.md, m4-ios27-root19/20). Each entry applies only where the original bytes match, so other builds are
+# left alone. Redo both if the rewrite of corecrypto changes.
+text_fixups = [
+    "dyld_shared_cache_arm64e.21,39abef8,2c25a61383a05b5ab0f66f8a2ac63c31,2dfa2e032cc9c6cc616849ddbf27ff83",
+    "dyld_shared_cache_arm64e.21,39abf08,5f0703af0f6a96ff2745f7448301a6cb,3d1e80f3db0e25157229217f6c0c60bf",
+    # 24B156's usermanagerd: past the "no UserSessions to Load" panic onto its first-boot path (default session, uid 501).
+    # cbz w0 -> b at 0x1000464f0, after splitUserVolumeEnabled, which /filesystems e-apfs sets; the panic test can't pass
+    # with an unencrypted Data volume (docs/ios26-27.md, m4-ios27-root23).
+    "usermanagerd,464f0,a0000034,05000014",
+    # and past "unable to locate Primary user": cbz w0 -> b at 0x1000468ac, after the next splitUserVolumeEnabled call,
+    # onto the non-split path that creates the mobile user (uid 501) when it's missing (m4-ios27-root26).
+    "usermanagerd,468ac,e0050034,2f000014",
+    # 24B156's CoreBrightness, for the panel brightness service (package/Sdm845Backlight.cpp, on unless s9backlight=0;
+    # unixnu-s9plus/HANDOFF-ios27-usable.md, light4-light8). -[BrightnessSystemInternal init] picks VMBLControl, which drops every
+    # request, when _CBU_IsVirtualMachine (MobileGestalt IsVirtualDevice, from vmm-present above) is true: its bl becomes mov w0,#0,
+    # so backboardd gets BLControl, as on a phone (UniXNU's scripts/appsync/BacklightMode.m does the same through AppSync).
+    "dyld_shared_cache_arm64e.38,4eb3ce8,82f60094,00008052",
+    # and __DisplayEvaluateClocking fades on a CADisplayLink while the display's byte 0x159 is 1, but no iOS client registers for this
+    # framebuffer's vsync messages, so the link never fires and a fade (the wake from display-off) never ends: b.ne -> b, so every
+    # fade is clocked by its own __DisplayScheduleTimer at the same rate.
+    "dyld_shared_cache_arm64e.38,4e575ec,e1030054,1f000014",
+    # 24B156's QuartzCore, for landscape (unixnu-s9plus/HANDOFF-ios27-usable.md, uw64-uw67). CA::OGL::MetalContext::get_surface draws a
+    # landscape frame into a texture turned by the GPU's tile store when framebuffer compression is off. This GPU has no such store: the
+    # Metal bridge turns it with four 16 MB copies each time a frame's passes are interrupted (Calendar 440 ms a frame against 27).
+    # tbnz w8,#2 -> nop at 0x18434f310 takes the path of devices with compression: landscape layers drawn into the portrait surface.
+    "dyld_shared_cache_arm64e.01,3f4f310,88101037,1f2003d5",
+    # CoreMotion's CLOrientationNotifier: when the orientation device arrives after a client has started, its callback sends the device a
+    # configuration (form factor, cover) through a handle it hasn't opened yet, and SpringBoard crashed at a start (uw70, null at 0x1a8787f14).
+    # The kernel ignores that configuration anyway. bl sendConfiguration -> nop at 0x1a8932a1c.
+    "dyld_shared_cache_arm64e.11,532a1c,cd54f997,1f2003d5",
+    # 24B156's AVFCapture, for the camera made in user space (package/s9tools/s9cam.m; HANDOFF-ios27-usable.md, "Cameras"). For each session
+    # preset cameracaptured marks one format; -[AVCaptureFigVideoDevice deviceFormatForSessionPreset:sourceVideoFormat:] wants that one in
+    # the pixel format the app's output uses (420v or 420f) and else returns nil, and the app dies in _setActiveFormat (cam12, the code
+    # scanner). Only for cameras of the external type it settles for the format there is. ccmp (that type) -> nop at 0x1ae153ffc: for all.
+    "dyld_shared_cache_arm64e.11,5d53ffc,a0025afa,1f2003d5",
+    # and its CMCapture (cam13). -[BWMultiStreamCameraSourceNode _registerStreamOutputHandlers] gives a built-in camera's stream a handler for
+    # depth even when its format has no depth output; a CMIOExtension stream refuses that (-12780) and the session never starts.
+    # b.eq (skip it for other camera types) -> b at 0x1b0ada850: depth only where the format lists it. This phone has no depth camera.
+    "dyld_shared_cache_arm64e.13,6da850,80000054,04000014",
+    # cameracaptured prepares the portrait filters' shaders at its start, and CoreImage traps on them (this Metal has no reflection for their
+    # kernels): it died 1-2 s after each start. bl _PrewarmThreadSafeSBPs -> nop at 0x1b0db8ce8; the filters aren't offered here.
+    "dyld_shared_cache_arm64e.13,9b8ce8,d8000094,1f2003d5",
+    # CMCapture, -[FigCaptureVideoPreviewSinkConfiguration primaryCaptureRectModificationEnabled] (0x1b0e912c0) returns 0: the plain preview.
+    # Camera asks for a crop inside the preview (4:3, movable), whose rectangle comes from Apple's sensor data. Without that it is empty and
+    # rounded up to 16x16: a 16x16 picture, scaled up to the viewfinder (cam15-cam17). Every user of the setting reads it here.
+    "dyld_shared_cache_arm64e.13,a912c0,00c04039,00008052",
+    # CMCapture's folder of camera tuning (_FigCaptureGetModelSpecificName, unique-model without its "AP") is N104 whatever unique-model says: the
+    # only one in this system. Without it apps that want motion data with their video ended cameracaptured (cam20: tuningParameters nil in
+    # BWMotionAttachmentsNode). csel -> nop at 0x1b0a75d88 takes the constant "V64s" always, and that string becomes "N104"; its other user
+    # chooses a portrait filter, not offered here.
+    "dyld_shared_cache_arm64e.13,675d88,0811939a,1f2003d5",
+    "dyld_shared_cache_arm64e.13,e9dcea,5636347300,4e31303400",
+    # 24B156's SpringBoardHome: the home screen's grid, 5 x 6 instead of 4 x 6 (the owner's wish, 2026-12-24). _defaultRootMetrics + 0x360 is the
+    # portrait columns and rows of the 390 x 844 iPhones, the class our 440 x 844 points fall into; the spacing is worked out from them.
+    "dyld_shared_cache_arm64e.17,5de68e0,04060000,05060000",
+    # The same grid's rows. iOS spaces them so that two rows are as tall as a small widget is wide, and with five columns that left 19 points: six
+    # bunched rows over an empty third of the screen. 40 points instead (d1 at the end of _SBHDefaultIconListPhoneIconSpacingWithGridSizeAnd-
+    # SmallIconSize, 0x1c5e449a8).
+    "dyld_shared_cache_arm64e.17,5a449a8,01396a1e21386a1e,8808e8d20101679e",
+    # And its dock: the glass begins 12 points from the edge, and so do five columns' icons, so the dock's icons had no margin at all. This class
+    # of screens now gets __SBHDefaultDockAdditionalIconInset too (type 17, bit 17 of its mask), and that is 3/16 of an icon instead of a tenth: 12 points.
+    "dyld_shared_cache_arm64e.17,5a44d08,a9ccaf72,e9ccaf72",
+    "dyld_shared_cache_arm64e.17,5a44d54,004144fd,0010691e",
+    # 24B156's UIKit, the status bar: +[_UIStatusBarVisualProvider_Split visualProviderSubclassForScreen:visualProviderInfo:] knows nine widths in
+    # pixels, not 1320, and answers nil; the design iOS falls back to has no clock. Phones with an exclusion area (0x185ad3c2c) now get
+    # _UIStatusBarVisualProvider_Split1284_Wide at once, the iPhone 13 Pro Max's (428 points wide, 47 high, as ours).
+    "dyld_shared_cache_arm64e.01,56d3c2c,48602d9000bd40f9,88b234f000c11291",
+    # The status bar on the screen is SystemStatusUI's, with a copy of that table: +[STUIStatusBarVisualProvider_Phone visualProviderSubclassFor-
+    # Screen:visualProviderInfo:] (0x226a4f324) takes its Split1284_Wide too (STUIStatusBarVisualProvider_Fallback is the one without a clock).
+    "dyld_shared_cache_arm64e.36,664f324,009543f9,00b543f9",
+    # 24B156's UIKit, -[UIScreen _ensureComputedMainScreenDPI]: it asks MobileGestalt for main-screen-pitch, which our display doesn't report, so
+    # points per millimetre stayed 0 and the keyboard, which places the emoji key in millimetres, put it on the screen's left edge. 485 pixels per
+    # inch: the panel's 529 at 1440 pixels, seen as 1320.
+    "dyld_shared_cache_arm64e.01,446fb78,010080d26561e394400400b4,a83c80520801631e0a000014",
+    "dyld_shared_cache_arm64e.01,446fbe0,e00314aa,0a000014",
+    # CMCapture, a front camera beside the back one. FigCaptureExternalCameraReplacesBuiltIn has one front-or-back answer for all outside cameras (back).
+    # _CMIOExtensionFigCaptureStreamCreate: cbz -> b at 0x1b10208cc asks each stream for its position instead, and the two port types it picks from
+    # become the built-in ones, BackFacingCamera and FrontFacingCamera (ldr at 0x1b1020950 and 0x1b102095c).
+    "dyld_shared_cache_arm64e.13,c208cc,20010034,09000014",
+    "dyld_shared_cache_arm64e.13,c20950,085d41f9,086141f9",
+    "dyld_shared_cache_arm64e.13,c2095c,087541f9,087141f9",
+    # csu_createSourceInfoDictionariesFromAVCaptureSessionPlistForCaptureDeviceIDs gives each source its ID and name by the same flag, so both came out
+    # as the back camera. At 0x1b0e0ebf0 the source's position is known ([sp, #0x214]: 1 back, 2 front): from there b to 0x1b0e0ec20, the branch for
+    # when the flag is off, never taken here. It holds 15 instructions now: the ID and the model ID again, by position, then back to the name with
+    # position in the flags. (Until cam29 the stream's number in its device chose, but iOS only takes a device's first stream: s9cam has two devices.)
+    "dyld_shared_cache_arm64e.13,a0ebf0,e8ff5a39,0c000014",
+    "dyld_shared_cache_arm64e.13,a0ec20,f5bb41f9e00315aae23340f9030080d2,e81742b91f050071e92347a93311889a",
+    "dyld_shared_cache_arm64e.13,a0ec30,a882c895f30300aae00317aae20313aa,e00317aae20313aae3ef40f91535c895",
+    "dyld_shared_cache_arm64e.13,a0ec40,e3bf40f91335c895e00315aaadf1c895,e00317aae20313aae3e740f91135c895",
+    "dyld_shared_cache_arm64e.13,a0ec50,e25740f9b71dc895c00000b4,e81742b91f050071e8ffff17",
+    # The microphone for apps that record video. CMCapture knows it only from the built-in cameras' list (N104/AVCaptureSession.plist), read once
+    # iOS has found a built-in camera. Ours come from s9cam, so there was none: AVCaptureDevice had no audio device and Camera's videos no sound.
+    # csu_createSourceInfoDictionariesFromAVCaptureSessionPlistForCaptureDeviceIDs, 0x1b0e0e768: no device, but the built-in cameras' ID: clear the
+    # error and read the list all the same (it was the code for a log line; any other ID goes on to the next as before).
+    "dyld_shared_cache_arm64e.13,a0e768,fff305b9ffc3143948a51df000a942f9,e00313aae22340f97cd7c79520cc0034",
+    "dyld_shared_cache_arm64e.13,a0e778,e2c31791e3c314910100805227e4cc95,ff0f05b9000080d23a0000141f2003d5",
+    # From that list only the microphone is taken: no cameras (0x1b0e08048), no two-channel recording, as one microphone works (0x1b0e083f4),
+    # and none of the settings for all cameras, which ours never had (0x1b0e084b4).
+    "dyld_shared_cache_arm64e.13,a08048,02020094,000080d2",
+    "dyld_shared_cache_arm64e.13,a083f4,e0000034,07000014",
+    "dyld_shared_cache_arm64e.13,a084b4,9f37c895,000080d2",
+    # Photos made by s9cam itself (CMIOExtensionPropertyStreamAsyncStillCaptureEnabled): -[BWMultiStreamCameraSourceNode
+    # _registerStreamOutputHandlers] gives the still output a handler for finished files in place of the one for pictures, and
+    # iOS's Camera never asks for a finished file, so each photo failed. cbz w0 -> b at 0x1b0ada8e4 leaves the one for pictures.
+    "dyld_shared_cache_arm64e.13,6da8e4,80000034,04000014",
+    # and their size: 1920x1080, what s9cam makes, instead of the most that fits into 4224x3024 (0x1b1020e88, 0x1b1020e9c).
+    "dyld_shared_cache_arm64e.13,c20e88,001082d2007ac1f2,00f080d20087c0f2",
+    "dyld_shared_cache_arm64e.13,c20e9c,097a815208108252,0987805208f08052",
+    # Camera's heat (cam40's profile of cameracaptured): FigObjectDetectionMetadataGenerator finds faces with a neural network on the CPU here, every
+    # 25 ms, so without a pause (~60 % of its time). Now every 2 s, and a face is kept 2.5 s (was 0.5): at 500 ms (cam41) nothing was won, as one search takes about that long. 0x1b0ed72b4, 0x1b0ed72c4.
+    "dyld_shared_cache_arm64e.13,ad72b4,280380d2,08fa80d2",
+    "dyld_shared_cache_arm64e.13,ad72c4,883e8052,88388152",
+    # and the QR search, 17 %: 2 a second while no code is in view (was 5); it speeds up by itself once one is. 0x1b0e6140c.
+    "dyld_shared_cache_arm64e.13,a6140c,0090621e,0010601e",
+    # Camera's flash on Auto: -[CAMViewfinderViewController _stillImageCaptureRequestWithCurrentSettingsAsBurst:maximumLength:] asks for on or off
+    # by the device's flashActive, which is yes here in any light. ldrb w2,[sp,#0x4f] -> mov x2,x0 at 0x1bf779100 passes the mode itself
+    # (_displayedFlashModeForMode:flashActive:'s answer), and s9cam decides from its own exposure.
+    "dyld_shared_cache_arm64e.15,7379100,e23f4139,e20300aa",
+    # 24B156's CameraUI: the flash and Live Photo bar sits 4 points below the top of the 16:9 picture. That picture is 440 x 782 points here with
+    # 93 below it, so on our 844 points it starts at -31 and the bar is off the screen. 4 -> 31 points (fmov d1 at 0x1bf637c38, 31 is its limit).
+    "dyld_shared_cache_arm64e.15,7237c38,0110621e,01f0671e",
+    # 24B156's CameraUI again: AVGestalt says the model has an HEVC encoder, so Camera asks for HEIC photos, AVCapturePhotoOutput has only JPEG for this
+    # camera ("settings.processedFileType must be present in self.availablePhotoFileTypes") and Camera aborts at the shutter. There is no HEVC encoder
+    # here: mov x10, x0 -> mov w10, #0 at 0x1bf6026e4 (CAMCaptureCapabilities initWithHostProcess:) makes the answer no, for photos and videos.
+    "dyld_shared_cache_arm64e.15,72026e4,ea0300aa,0a008052",
+    # 24B156's locationd, which picks the GPS receiver by the model (product-id above): an iPhone 11 has Intel's modem, and
+    # its receiver's constructor waits for ever for it (libICEClient), so locationd's own heartbeat ended it every 240 s and Maps' permission
+    # prompt timed out (uw64-uw67). cbz w0 -> b at 0x101786e4c, onto CLGnssUnknownDevice, as on an unknown model.
+    "locationd,1786e4c,20020034,25000014",
+    # 24B156's bluetoothd, for the Bluetooth transport (package/Sdm845Bluetooth.cpp, s9bt=6; unixnu-s9plus/HANDOFF-ios27-usable.md,
+    # bt6): its power init logs "running inside a Virtual Machine, so skipping chip initialization" and never opens the H4 transport
+    # when the platform's virtual-machine test (kern.hv_vmm_present, from vmm-present above) is true: cbz w0 -> b at 0x100635c94,
+    # so it always initialises the chip.
+    "bluetoothd,635c94,c0020034,16000014",
+    # and its BlueTool "boot" script: BlueTool has no platform / chipset / firmware entry for this board (no MobileGestalt product
+    # hash match, manufacturer -1) and answers result 10, which bluetoothd turns into status 2 and exit(1), so launchd restarts it
+    # every ~10 s. The kernel has already powered and patched the chip (s9bt=6), so the reply's status is taken as 0:
+    # csel w8,wzr,w8,eq -> mov w8,#0 at 0x1004dddf4 (bt7).
+    "bluetoothd,4dddf4,e803881a,08008052",
+    # Switching Bluetooth off ended in a jump to 0 (2026-12-22, uw22): the stack's end calls the transport's slot 0x60 unless the
+    # transport is type 0 or 11, and this H4 transport's (type 1, "\x01" at 0x100c2d8c0) is empty. bluetoothd then crashed at every
+    # start, since it starts by ending the stack when Bluetooth is off, and Settings froze ~9 s at a time waiting for it.
+    # b.ne -> nop at 0x10030c554: that step returns for every transport.
+    "bluetoothd,30c554,41000054,1f2003d5",
+    # The BCM4361 has no LE Extended Advertising (LE features EF 01, commands 0x2041-0x2043 not in its mask), and bluetoothd takes it
+    # for granted, so every LE scan ended with status 628 before it reached the chip and no LE mouse could appear. Both flags off,
+    # it uses the 4.0 commands (0x200b-0x200d): extended scanning, orr w21,w19,w8 -> mov w21,#0 at 0x1006578c8; extended connections,
+    # mov x20,x28 -> mov x20,#0 at 0x100657774.
+    "bluetoothd,6578c8,7502082a,15008052",
+    "bluetoothd,657774,f4031caa,140080d2",
+    # No wait for longer packets when a low-energy device connects (uw34, the user's mouse): the stack asks for LE Data Length Extension if both
+    # sides offer it, then holds the link in LE_READY_WAIT_FOR_LENGTH until the chip reports the new length, which never came; the link never
+    # became "ready", so nothing asked the mouse to pair and Settings gave up after 10 s. bl "local EDL supported" -> mov w0,#0 at
+    # 0x1003aa34c. Packets stay at 27 bytes, plenty for a mouse or keyboard.
+    "bluetoothd,3aa34c,cfccfd97,00008052",
+    # One plain advertiser instead of advertising sets (uw35/uw36: the mouse answered pairing with "confirm value failed"). The set-up asks the
+    # chip how many sets it has; the BCM4361 has none, the set-up ends with error 105, and with it the step that gives the chip iOS's random
+    # address (0x2005 was never sent). iOS then connected "from its random address" and worked out the pairing value with an address the
+    # chip never had. cset w2,eq ("use sets") -> mov w2,#0 at 0x1007d57e8, the path that sets the address.
+    "bluetoothd,7d57e8,e2179f1a,02008052",
+    # 3 s before a quiet link counts as lost when a profile sets the connection's parameters (uw37: the mouse dropped exactly 1.0 s after its last
+    # movement, twice). The mouse answers only every ~0.68 s when still (its own latency 44 at 15 ms), and the HID profile asks for a 1 s
+    # limit, so one missed answer ended the link. bluetoothd has 3000 ms for a few devices already: csel w27,w8,w23,eq -> mov w27,w8 at
+    # 0x100817bc8.
+    "bluetoothd,817bc8,1b01971a,fb03082a",
+    # CoreAnimation's snapshots cacheable for the CPU (2026-12-22, uw24/uw26): it asks IOSurface for write-combined memory, and
+    # SpringBoard reads each app's snapshot back out of it to save it as a JPEG in software (this board has no JPEG hardware driver):
+    # ~780 ms of CPU per app switch, 60 % of SpringBoard's samples. An uncached read costs 56 ms a MiB here, a cached one 3.9. With
+    # cacheable memory the JPEG's samples went from 12140 to 1718 and SpringBoard's CPU fell by 40 % over experiments/multitask.
+    # NativeAdreno cleans the pages a CPU touched at each submission (s9-take-touched.patch), so the GPU still sees what it drew.
+    # Only CA::Render::create_iosurface_with_pixel_format's default mode: mov w9,#0x400 (kIOMapWriteCombineCache) -> mov w9,#0 at
+    # 0x1844258a0. (Every CAIOSurfaceCreate surface, 0x184426e1c, also doubled the cache upkeep of a GPU submission: uw25.)
+    "dyld_shared_cache_arm64e.01,40258a0,09808052,09008052",
+    # 24B156's libswift_Concurrency: every Swift wait (Task.sleep, the clocks' sleep) turns its deadline from nanoseconds into ticks of the
+    # counter with Apple's 24 MHz as a constant (ns * 3 / 125). Ours runs at 19.2 MHz, so a wait ended late by a quarter of the uptime: 1 s took
+    # 15 minutes after an hour (experiments/timebase/swift-sleep.sh). Now ns * 12 / 625: b.lo -> b at 0x181beeca4 sends every deadline to
+    # 0x181beed78, which multiplies by 12/625 * 2^64 and keeps the high half. Found by Scion (docs/ios27/TIMEBASE.md, swift-timebase.py, MIT-0)
+    # for the Exynos S9's 26 MHz. The audio frameworks have the same constant in 298 more places, left as they are.
+    "dyld_shared_cache_arm64e.01,17eeca4,a3060054,35000014",
+    "dyld_shared_cache_arm64e.01,17eed78,0805088be9ce97d2e953a3f2e9a5dbf2,090c93d289a9a2f28951c9f2499de0f2",
+    "dyld_shared_cache_arm64e.01,17eed88,89c4e0f2097dc99b,157dc99b87ffff17",
+    # Five small ones for the home screen, from the Exynos S9+ port (danstronics/ios27-s9plus-exynos, tools/ios27/s9plus/cache-patches.py, MIT);
+    # each checked in our 24B156 and measured with experiments/scroll/home.sh (HANDOFF-ios27-usable.md, "home1").
+    # SpringBoardHome: a page's icons and widgets are not taken down at every page change: cbz x0 -> nop at 0x1c5e230f8.
+    "dyld_shared_cache_arm64e.17,5a230f8,e00000b4,1f2003d5",
+    # SpringBoardHome, sweepsSecondHand answers NO (as in Low Power Mode): the Clock icon's hand ticks once a second. Sweeping, it kept a still home
+    # screen drawing 10 frames a second. eor w0, w20, #1 -> mov w0, #0 at 0x1c5fcd64c.
+    "dyld_shared_cache_arm64e.17,5bcd64c,80020052,00008052",
+    # -[SBIconView setContentVisibility:] is always 0, visible: a widget isn't taken down and rebuilt in the middle of a swipe (0x1c5e11534).
+    "dyld_shared_cache_arm64e.17,5a11534,5f0009eb40030054,020080d2490300b4",
+    # The widget container's _updateEffectivePresentationMode is always 2, live, never a snapshot and its rebuild: csel -> mov x20, x8 at 0x1c609a818.
+    "dyld_shared_cache_arm64e.17,5c9a818,1401899a,f40308aa",
+    # SwiftUI, the views widgets are archived as: every VoiceOver description is taken as empty (tbnz -> b at 0x18abfa3d8). The Stocks widget spent a whole
+    # core on them until iOS killed it (ChronodWidgetExtensionWatchdog), again and again after each start. The price: VoiceOver doesn't read inside widgets.
+    "dyld_shared_cache_arm64e.03,27fa3d8,c0f90737,ceffff17",
+    # That one only covers views described item by item. The Stocks widget here takes the function's other way in, one text for the whole view, and
+    # kept its core at 100 % (home1, home2: six of seven stacks under 0x18abfabd8). Both ways now go on as for a view without any text: tbz -> b at
+    # 0x18abfa4e0 (no attachments looked for) and cbz -> b at 0x18abfab40 (no text resolved).
+    "dyld_shared_cache_arm64e.03,27fa4e0,882b0036,5c010014",
+    "dyld_shared_cache_arm64e.03,27fab40,da0a00b4,56000014",
+    # The sound code's own 24 MHz (a real iPhone's timer): this board's runs at 19.2 MHz. CoreAudio paced its I/O thread by the constant and asked for a
+    # 50 ms real-time slice that came out as 62.5 ms here, which the kernel refuses: sound with 4096-frame buffers (YouTube, a dark screen) never started
+    # (snd3, 2026-12-26). UniXNU-sheng's finding; the places are those HakiOS's tools/ios27/speed/audio-timebase.py (MIT) finds with --numer 625 --denom 12.
+    # Only CoreAudio (all 32 of them) and caulk's constant; 122 more in AVFAudio, AudioToolbox and others are left as they are. First 24e6, then 1/24e6.
+    "dyld_shared_cache_arm64e.38,415e2f8,0000000060e37641,00000000804f7241",
+    "dyld_shared_cache_arm64e.73,7f9cd8,0000000060e37641,00000000804f7241",
+    "dyld_shared_cache_arm64e.38,415e4b8,1292f2809f5e663e,96362f6147f66b3e",
+    # ticks * 125 / 3 -> * 625 / 12
+    "dyld_shared_cache_arm64e.38,3b9b9b0,a90f8052,294e8052",
+    "dyld_shared_cache_arm64e.38,3b9b9c0,62008052,82018052",
+    "dyld_shared_cache_arm64e.38,3cfda74,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,3deffe4,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,3f3c814,a80f8052c07e089bc17ec89b62008052,284e8052c07e089bc17ec89b82018052",
+    "dyld_shared_cache_arm64e.38,3f3c8d8,a80f8052e07e089be17ec89b62008052,284e8052e07e089be17ec89b82018052",
+    "dyld_shared_cache_arm64e.38,3f3c9a8,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,3f3caa4,a80f8052a07e089ba17ec89b62008052,284e8052a07e089ba17ec89b82018052",
+    "dyld_shared_cache_arm64e.38,3f3cb60,a80f8052c07e089bc17ec89b62008052,284e8052c07e089bc17ec89b82018052",
+    "dyld_shared_cache_arm64e.38,3f3cc30,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,3f81a0c,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,3fbbc5c,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,401d20c,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,401d260,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,401d348,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,401d3cc,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,401d474,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,401d6d8,b90f8052a07e199ba17ed99b62008052,394e8052a07e199ba17ed99b82018052",
+    "dyld_shared_cache_arm64e.38,401df24,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,40f1128,a90f8052,294e8052",
+    "dyld_shared_cache_arm64e.38,40f1138,62008052,82018052",
+    "dyld_shared_cache_arm64e.38,40f1598,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,40f9120,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,40fa66c,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,40fa85c,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,40fb030,a80f8052207c089b217cc89b62008052,284e8052207c089b217cc89b82018052",
+    "dyld_shared_cache_arm64e.38,40fbda4,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,40fbed0,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    "dyld_shared_cache_arm64e.38,40fc488,a90f8052007d099b017dc99b62008052,294e8052007d099b017dc99b82018052",
+    # the longest real-time slice CoreAudio asks for, 50 ms in ticks (snd4: with the constant right and this one not, it was still refused), and two 100 ms waits
+    "dyld_shared_cache_arm64e.38,3da00e8,09f089524902a072,09c09452c901a072",
+    "dyld_shared_cache_arm64e.38,3fb2adc,09f089524902a072,09c09452c901a072",
+    "dyld_shared_cache_arm64e.38,3f7f3a4,18e093529804a072,18808952b803a072",
+    "dyld_shared_cache_arm64e.38,3f898ec,1ae093529a04a072,1a808952ba03a072",
+    # ns * 3 / 125 -> * 12 / 625, and one second in ticks
+    "dyld_shared_cache_arm64e.38,401d0d8,69008052017dc99b0005088ba20f8052,89018052017dc99b007d099b224e8052",
+    "dyld_shared_cache_arm64e.38,40f1158,68008052017cc89b0004008ba20f8052,88018052017cc89b007c089b224e8052",
+    "dyld_shared_cache_arm64e.38,3fa5ce0,09c08652c92da072,09009f528924a072",
+]
+# patches/xnu/s9-pmsg-console.patch keeps XNU's console in pmsg, which Lineage reads back after
+# RtLogDxe's watchdog resets the phone. entry_probe_reset_delay (with _after, _in, _occurrence)
+# adds the entry probe: a blue and a magenta bar under DarwinBoot's green one at XNU's entry and
+# MMU enable, S9X1/S9X2 in pmsg (this board's copy of scripts/patch-xnu-entry-probe.py), then a
+# reset after one call. That bisected the boot to IOFindBSDRoot (unixnu-s9plus/README.md), with
+# unixnu-s9plus/timed-run.sh telling the probe's reset from the watchdog. panic_screen is off:
+# its code (0xa1f bytes) doesn't fit the padding the probe script finds. The card's unixnu.toml
+# gives each entry its own args, which replace kernel_args: its xnu-panic entry adds s9_panic=1
+# (patches/xnu/s9-panic-test.patch), a panic just before the root-device wait.
+
+[payload.adt]
+# XNU's RAM: DarwinBoot's window, one run of conventional memory. Without this it's 256 MiB,
+# about 187 MB free to XNU. S9Log logs UEFI's free runs (0xA9130000-0xFDE00000, 1356 MiB, and
+# 0x100000000-0x1FD5C0000, 4053 MiB), and 3.5 GiB leaves the upper run about 470 MiB for what
+# UniXNU and DarwinBoot allocate before the window. A window that doesn't fit stops DarwinBoot
+# at "NO WINDOW", before RtLogDxe arms the watchdog.
+# owned_memory_size = "0xE0000000"
+# (3.5 GiB, one run, until 2026-12-22; put it back and drop the table to undo.)
+# Since uw34 one window over both free runs, 0xAA200000-0x1FA200000; the gap at 0xFDE00000-0x100000000 and what the firmware keeps are excluded
+# (window-memory-excluded-ranges.patch reads the table). iOS sees 5358 MiB. Nothing Android's device tree marks no-map lies in either
+# run (Samsung's RKP/TIMA is at 0x9F800000). With 3.5 GiB the everyday boot had 1.4 GB of app memory compressed, with this 0.3 GB.
+owned_memory_size = "0x150000000"
+owned_memory_excluded_ranges = 256
+# A software seed for IOPlatformUUID (with unique_chip_id), not an Apple chip ID.
+chip_id = "845"
+unique_chip_id = "required"
+# The OS image's System volume (unixnu-s9plus/out/root-image/unixnu-root.json), on UFS #30 `unixnu`
+# as disk0s30. XNU's IOFindBSDRoot matches /chosen's root-matching on it when no rd= boot-arg is given
+# (card entry xnu-root); entries with rd=md0 still root on the ramdisk.
+# The root: 24B156's System volume, RaveB24B156.N104OS on #30 (disk0s30 -> disk3s1 in m4-ios27-ufs5).
+# Read from the image as written (iOS27-IPSW/24B156/os/os.dmg's APFS volume superblock, role System).
+root_match_volume_uuid = "A37859E3-8716-4B68-826E-B8ED032F17BE"
+# Data persists on #32 (the owner Data mount), so /chosen must not carry ephemeral-storage. With it,
+# hw.ephemeral_storage is 1 and usermanagerd (os_variant_uses_ephemeral_storage("com.apple.mobile.keybagd"))
+# skips its whole session setup, so no persona is ever made (m4-gpu123..126, the blank widgets).
+persistent_data = true
+
+# m3-hid2: the home screen's status bar was laid out for the profile's 12.9-inch subtype (2732: 1024 points across) and drawn
+# into this panel's 720 x 1480 points (1440 x 2960 at 2x), so its pieces overlapped. 2048 was tried next, but CoreUI rejects it for
+# the pad idiom ("not a matching pair ... Assuming subtype should be 0", m4-gpu127). 2224 is the iPad Pro 10.5"'s (iPad7,3, which this
+# same IPSW serves), a pair CoreUI accepts. HANDOFF "Scaling": the display is 1440 x 2760 (720 x 1380 points, entry xnu-full) or
+# letterboxed (dpu-letterbox-w/-h). The product stays iPad7,1.
+# product1 (2026-12-12): the iPhone 11 (n104ap) identity's /product values, which the 24B156 profile never set (the iPadOS 17 profile had
+# idiom and gamut). Without them MobileGestalt has no answer for kMGArtworkDeviceIdiom, kMGArtworkDisplayGamut and
+# kMGArtworkGraphicsFeatureSetClass, CoreUI faults on every catalog lookup, and Settings' glyph icons don't draw. Values from 24B156's
+# own n104ap device tree, except the gamut: sRGB, since the frames are 8-bit BGRA (fb-bgra=1), as upstream's sheng boards have it.
+# The subtype goes from 2224 (iPad Pro 10.5", a pad pair) to 1792, the phone idiom's pair for iPhone12,1.
+[adt.product.string]
+product-name = "iPhone 11"
+# product3 (2026-12-24): MobileGestalt's HWModelDescriptionForCamera, the model AVFoundation and Camera look the phone's cameras up by (their
+# only use of it). Without it Camera believes there is no rear camera and insists on the front one (cam12). Not n104ap: the iPhone 11 has a second,
+# wider rear lens, so Camera opened at 2x for it and used the over-capture preview, whose crop needs Apple's sensor data and came out empty
+# (cam15). D79AP is the iPhone SE (2nd generation): the same chip and one rear lens, as here (one is offered, package/s9tools/s9cam.m).
+unique-model = "D79AP"
+product-description = "iPhone 11"
+artwork-device-idiom = "phone"
+artwork-display-gamut = "sRGB"
+graphics-featureset-class = "APPLE6"
+graphics-featureset-fallbacks = "APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"
+
+[adt.product.u32]
+artwork-device-subtype = 1792
+artwork-scale-factor = 2
+artwork-dynamic-displaymode = 0
+# No dictation and offline-dictation here, though an iPhone 11 has both: they bring back the Settings switch and the keyboard's key, but nothing on this
+# phone can turn speech into text (tried 2026-12-27, HANDOFF-ios27-usable.md, "Dictation").
+
+# product2 (2026-12-23): iOS's device-type checks (MobileGestalt's MGIsDeviceOfType, MGGetProductType) compare this 20-byte id and nothing else,
+# so without it iOS runs as a device no table knows: CoreMotion had no accelerometer, gyro or compass at all ("No accelerometer; not detecting
+# orientation!"), whatever the kernel published. n104ap's own, from 24B156's device tree (it names the model, not a unit).
+[adt.product.bytes]
+product-id = "4e9bbf98c3d9b4e58450eb4d7a2cc2a4464418cf"
+
+# haptic1 (2026-12-26): MobileGestalt's DeviceSupportsClosedLoopHaptics. With it iOS plays haptics as sound on the audio device "Actuator" (package/s9audio,
+# which feeds Sdm845Motor.cpp); without it, it looks for an old vibrator in IOKit, finds none, and a system sound with a vibration never ends.
+# n104ap's own values; its power-control-features = 2 is left out (a budget kept by Apple's haptics chip).
+[adt.product.haptics.u32]
+closed-loop = 1
+supports-3rd-party-haptics = 1
+
+[adt.buttons.string]
+compatible = "buttons"
+device_type = "buttons"
+
+[adt.buttons.strings]
+button-names = ["hold", "voldown", "volup"]
+
+# scale1 (2026-12-24): no Home button, swipe up from the bottom edge for home and the app switcher (MobileGestalt's HomeButtonType, read from
+# /buttons). n104ap's own value; without it iOS took the phone for one with a Home button, and only the Power button was left.
+[adt.buttons.u32]
+home-button-type = 2
+
+# m3-root7: with the watchdog fed, dyld read the shared cache for ~25 s, then AMFI panicked "AMFI: No PMGR?"
+# (ConfigurationSettings.cpp:235): its developer-mode latch waits for an ApplePMGRNub, and this board has no
+# Apple PMGR. As UniXNU-sheng does: report a virtual platform, so AMFI doesn't wait for one.
+[adt.defaults.u32]
+vmm-present = 1
+# m3-aks1: SpringBoard drew the lock screen (PosterBoard), then iOS idle-slept the system at ~14 min
+# (IOCPUSleepKernel), which this board can't wake from. IOPMrootDomain reads this once boot completes, as on UniXNU-sheng.
+sleep-disabled = 1
+# m4-ios27-root63: with eight cores polling signals the boot ran its full 1500 s, but vnode jetsam ("Initiating vnode jetsam :
+# 1024 desired, ~1950 numvnodes, 0 free") killed daemons over and over. Without this default XNU sizes vnodes as
+# sane_size/64k + 1024, which came to 1024 here. UniXNU's iPadOS 17.7.11 profile sets this value; the iOS 27 profile doesn't
+# (UniXNU's evb10 record: "vnode jetsam killed daemons until /defaults/kern.maxvnodes was set to 66560").
+"kern.maxvnodes" = 66560
+
+# iOS 27.2.1 (24B156), unixnu-s9plus/docs/ios26-27.md. Its profile is profiles/os/ios-27.2.1-24B156 here, symlinked into
+# UniXNU/profiles/os/. It's the board's os_profile; [package.defconfig] picks its own defconfig. M1 builds the kernel alone: the profile's series is the whole xnu-12377 series
+# (no arch: or soc: series, which are xnu-10063's), and none of the 21H461 board archives yet.
+[package.defconfig]
+"ios-27.2.1-24B156-ref" = "star2qlte-ios27_defconfig"
+
+# The arm64e matching reference of the same OS (profiles/os/ios-27.2.1-24B156-ref): the same overrides.
+[os_overrides."ios-27.2.1-24B156-ref".components]
+# M1: the kernel's own components only. The board's AppleKeyStoreState, ShengHidInput and SoftwareAES (and the display
+# and touch components) are built against 21H461's kernel and ABIs; they come back at M4.
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot"]
+
+[os_overrides."ios-27.2.1-24B156-ref".kernel]
+config_fragments = ["os:configs/ipados.config"]
+patch_series = ["os:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "patch-armcpu-sdm845.py",
+  "component:ArmCpu",
+  "patch-armcpu-sdm845.py --restore",
+  "build-libpthread-kernel.py",
+]

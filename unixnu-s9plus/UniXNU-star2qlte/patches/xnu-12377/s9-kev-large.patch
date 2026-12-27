@@ -1,0 +1,30 @@
+Kernel events up to 2 KB. The public source refuses any over MLEN (EMSGSIZE), but iOS 27's IO80211 framework only takes an association's
+result as a 540-byte event: without this, wifid never learns how a join ended (m4-ios27-wfake1: "event 9 was not posted (40)").
+
+diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -9195,7 +9195,7 @@
+ 	}
+ #endif /* SKYWALK && XNU_TARGET_OS_OSX */
+ 
+-	/* Verify the message is small enough to fit in one mbuf w/o cluster */
++	/* Verify the message is small enough to fit in one mbuf, with a cluster if need be (S9+: Wi-Fi's join result is 540 bytes) */
+ 	total_size = KEV_MSG_HEADER_SIZE;
+ 
+ 	for (i = 0; i < 5; i++) {
+@@ -9205,12 +9205,12 @@
+ 		total_size += event_msg->dv[i].data_length;
+ 	}
+ 
+-	if (total_size > MLEN) {
++	if (total_size > MCLBYTES) {
+ 		os_atomic_inc(&kevtstat.kes_toobig, relaxed);
+ 		return EMSGSIZE;
+ 	}
+ 
+-	m = m_get(wait, MT_DATA);
++	m = total_size > MLEN ? m_getcl(wait, MT_DATA, 0) : m_get(wait, MT_DATA);
+ 	if (m == 0) {
+ 		os_atomic_inc(&kevtstat.kes_nomem, relaxed);
+ 		return ENOMEM;

@@ -1,0 +1,19 @@
+Add security.mac.lockdown_mode_state_public (iOS 27.2.1, 24B156; m4-ios27-root28).
+
+24B156's libsystem_darwin os_lockdown_mode_enabled() reads sysctl "security.mac.lockdown_mode_state_public" once and calls
+abort() when sysctlbyname fails. launchd calls it while spawning its first daemons (UserEventAgent-System), so on
+xnu-12377, which has only security.mac.lockdown_mode_state, pid 1 died of SIGABRT ("initproc exited"). 24B156's kernel
+has both names ("Lockdown Mode state (public)"); this adds the public one on the same variable, read only.
+
+--- a/bsd/kern/lockdown_mode.c
++++ b/bsd/kern/lockdown_mode.c
+@@ -39,6 +39,9 @@
+ 
+ SYSCTL_DECL(_security_mac);
+ SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state, CTLFLAG_RD | CTLFLAG_LOCKED, &lockdown_mode_state, 0, "Lockdown Mode state");
++/* star2qlte 24B156: libsystem_darwin's os_lockdown_mode_enabled() reads this name and aborts when it is missing, which
++ * killed launchd (m4-ios27-root28). 24B156's own kernel has it ("Lockdown Mode state (public)"); xnu-12377 does not. */
++SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state_public, CTLFLAG_RD | CTLFLAG_LOCKED, &lockdown_mode_state, 0, "Lockdown Mode state (public)");
+ 
+ __startup_func
+ void

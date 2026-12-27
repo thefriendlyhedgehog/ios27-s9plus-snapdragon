@@ -1,0 +1,4 @@
+# The xnu-12377 ports of patches/xnu/series (iOS 27.2.1 / 24B156), in the same order. Generated from the rebase
+# (unixnu-s9plus/out/xnu12377-rebase): each file is its original header and the exact 12377 diff.
+native-smp-secondary.patch
+sheng-platform-power.patch

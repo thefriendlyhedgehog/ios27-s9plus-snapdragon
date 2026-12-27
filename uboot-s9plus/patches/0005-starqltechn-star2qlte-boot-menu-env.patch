@@ -1,0 +1,151 @@
+diff --git a/board/samsung/starqltechn/star2qlte.config b/board/samsung/starqltechn/star2qlte.config
+new file mode 100644
+index 00000000..03bae3db
+--- /dev/null
++++ b/board/samsung/starqltechn/star2qlte.config
+@@ -0,0 +1,4 @@
++# Galaxy S9+: boot menu of the OSes in /cache/uboot/os (see star2qlte.env)
++CONFIG_ENV_DEFAULT_ENV_TEXT_FILE="board/samsung/starqltechn/star2qlte.env"
++CONFIG_CMD_QCOM_ABLDTB=y
++CONFIG_CMD_OSMENU=y
+diff --git a/board/samsung/starqltechn/star2qlte.env b/board/samsung/starqltechn/star2qlte.env
+new file mode 100644
+index 00000000..b066b9e9
+--- /dev/null
++++ b/board/samsung/starqltechn/star2qlte.env
+@@ -0,0 +1,135 @@
++# Galaxy S9+ (star2qlte) environment, based on board/qualcomm/qcom-phone.env.
++#
++# U-Boot lives in the BOOT partition, so Android boot images are loaded from
++# elsewhere: each OS from /cache/uboot/os/<name>/boot.img (written by
++# uboot-s9plus/android/install.sh), recovery straight from the RECOVERY
++# partition. Linux distributions boot from a microSD card the standard way
++# (extlinux.conf or EFI). Samsung's ABL normally supplies the device tree and
++# ~60 androidboot.* arguments: U-Boot builds the device tree the way ABL does
++# and takes the arguments from the ones ABL gave it (abldtb, below).
++#
++# /cache/uboot/uboot.env, if present, is imported at boot to override these
++# settings, e.g. default_os=<name>.
++
++bootdelay=0
++bootretry=1
++stdin=serial,button-kbd
++stdout=serial,vidconsole
++stderr=serial,vidconsole
++
++# Fastboot is keen to use the address from kconfig, but we
++# allocate its buffer at runtime.
++fastboot=fastboot -l $fastboot_addr_r usb 0
++
++# Always probe for UFS storage, though it should be done by board code.
++# Read ABL's DT (bootargs, board revision) before anything is loaded over it.
++preboot=abldtb init; run usb_switch; scsi scan; run load_settings
++
++# Connect the USB-C port's D+/D- to the SoC. Samsung's kernel opens this
++# switch in the MAX77705's USB-C controller (I2C 0x25 on i2c14) whenever it
++# shuts down or reboots, and the chip keeps that over a warm reboot, so
++# fastboot would never reach the host. Opcode 0x06 (write the switch) with
++# 0x09 (USB): opcode and data to 0x21, 0x00 to 0x41, then the answer at 0x51
++# should read 06 00. usb_switch_read prints the switch (05 09; 05 3f is open).
++usb_switch=mw.w ${scriptaddr} 0x0906 && i2c dev 14 && \
++	i2c write ${scriptaddr} 0x25 0x21 2 -s && i2c mw 0x25 0x41 0 && \
++	sleep 0.1 && i2c md 0x25 0x51 2
++usb_switch_read=i2c dev 14 && i2c mw 0x25 0x21 5 && i2c mw 0x25 0x41 0 && \
++	sleep 0.1 && i2c md 0x25 0x51 2
++
++# Shortcut to enable USB serial gadget and disable bootretry
++serial_gadget=setenv stdin serial,button-kbd,usbacm; \
++	setenv stdout serial,vidconsole,usbacm; \
++	setenv stderr serial,vidconsole,usbacm; \
++	setenv bootretry -1; \
++	echo Enabled U-Boot console serial gadget
++
++android_dev=scsi 0#cache
++android_dir=/uboot
++os_dir=/uboot/os
++default_os=lineage
++load_settings=test -e ${android_dev} ${android_dir}/uboot.env && \
++	ext4load ${android_dev} ${scriptaddr} ${android_dir}/uboot.env && \
++	env import -t ${scriptaddr} ${filesize}
++# Kernel arguments: ABL's own (android_args, set by 'abldtb init' in
++# preboot), or a saved copy if ABL passed none
++load_android_env=test -n "${android_args}" || run load_saved_args
++load_saved_args=echo Using the saved kernel arguments; \
++	ext4load ${android_dev} ${scriptaddr} ${android_dir}/android.env && \
++	env import -t ${scriptaddr} ${filesize}
++# The DT ABL would build: the DTB appended to the kernel that matches this
++# SoC and board revision, minus the nodes Samsung's ABL deletes. bootm fills
++# in /memory and /chosen like ABL does; kaslr-seed stays 0 as ABL leaves it,
++# or bootm would inject a random one and turn on KASLR. If no DTB matches,
++# fall back to a saved copy of ABL's DT (${saved_dtb}).
++android_dt_fixups=fdt addr ${fdt_addr_r} && fdt resize 0x10000 && \
++	fdt rm /reserved-memory/modem_shared_mem_region@BA000000; \
++	fdt rm /reserved-memory/sec_debug_region@0; \
++	fdt rm /soc/qcom,memshare; \
++	fdt set /chosen kaslr-seed <0 0>
++android_saved_dtb=echo Using the saved DT; \
++	ext4load ${android_dev} ${fdt_addr_r} ${saved_dtb} && \
++	fdt addr ${fdt_addr_r} && fdt resize 0x10000
++# Leave a note for Linux in /chosen of how the DT was made (ends by checking
++# the DT is still valid)
++android_dt_info=fdt set /chosen u-boot,abldtb-ids "${abldtb_ids}"; \
++	fdt set /chosen u-boot,abldtb-model "${abldtb_model}"; \
++	fdt addr ${fdt_addr_r}
++load_android_dtb=if abldtb select ${loadaddr} ${fdt_addr_r}; then \
++		run android_dt_fixups android_dt_info; \
++	else \
++		run android_saved_dtb android_dt_info; \
++	fi
++boot_android=bootm ${loadaddr} ${loadaddr} ${fdt_addr_r}
++
++# Boot the Android OS in ${os_dir}/${os}
++boot_os=echo Booting ${os}...; \
++	setenv saved_dtb ${os_dir}/${os}/saved.dtb; \
++	run load_android_env && \
++	ext4load ${android_dev} ${loadaddr} ${os_dir}/${os}/boot.img && \
++	run load_android_dtb && \
++	setenv bootargs ${android_args} androidboot.boot_recovery=0 && \
++	run boot_android
++
++boot_recovery=echo Booting recovery...; \
++	setenv saved_dtb ${os_dir}/${default_os}/saved.dtb; \
++	run load_android_env && \
++	part start scsi 0 recovery rec_start && \
++	part size scsi 0 recovery rec_size && \
++	scsi read ${loadaddr} ${rec_start} ${rec_size} && \
++	run load_android_dtb && \
++	setenv bootargs ${android_args} androidboot.boot_recovery=1 && \
++	run boot_android
++
++# Linux from a microSD card: the first extlinux.conf or EFI bootloader found
++boot_sd=echo Booting from microSD...; bootflow scan -lb mmc
++
++# Boot the default OS; if that fails, fall back to the menu (with a pause to
++# read the error message)
++bootcmd=setenv os ${default_os}; run boot_os; pause; run menucmd
++
++# When entering the menu (either from button press or failed boot)
++# remap bootcmd so it will re-open the menu and we won't get stuck
++# at the console with no way to type
++# The OSes in ${os_dir} come first, then the fixed entries menu_0, menu_1, ...
++menucmd=setenv bootcmd run menucmd; \
++	osmenu ${android_dev} ${os_dir} boot.img "run boot_os; pause"; \
++	bootmenu -1
++
++# Pause is used so the output can be read on the display
++menu_0=Recovery=run boot_recovery; pause
++menu_1=Linux from microSD=run boot_sd; pause
++menu_2=Fastboot=echo "Press any key to exit fastboot mode"; run fastboot
++menu_3=USB mass storage (UFS LUN 0)=echo "Press any key to exit UMS mode"; ums 0 scsi 0
++menu_4=Serial console gadget=run serial_gadget
++menu_5=U-Boot shell=setenv bootretry -1
++menu_6=Reboot=reset
++menu_7=Power off=poweroff
++menu_8=Board info=bdinfo; pause
++menu_9=Dump environment=printenv; pause
++
++# Hold Volume Down while U-Boot loads for the menu, Volume Up for recovery
++button_cmd_0_name=Volume Down
++button_cmd_0=run menucmd
++button_cmd_1_name=Volume Up
++button_cmd_1=run boot_recovery; pause; run menucmd

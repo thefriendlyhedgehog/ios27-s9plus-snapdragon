@@ -1,0 +1,144 @@
+S9+ bring-up diagnostic, default off, on top of s9-exec-log.patch. With exec-log=2: pid 1's lookups (path, result,
+time; the first 150), dyld's load address at exec, and a watcher that prints launchd's threads every 1.5 s (state,
+wait, user PC/LR, kernel return addresses). m3-root5 showed launchd stopping inside dyld before it maps the cache.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2042,7 +2042,14 @@
+ 	{
+ 		int exec_log = 0;
+ 		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
+-			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
++			printf("exec: pid %d %s, dyld at %#llx\n", proc_getpid(p), p->p_comm, (unsigned long long)load_result.dynlinker_mach_header);
++			/* S9+ exec-log=2: watch launchd's threads (osfmk/kern/thread.c, s9_watch_task) */
++			static int s9_watching = 0;
++			if (exec_log >= 2 && proc_getpid(p) == 1 && !s9_watching) {
++				extern void s9_watch_task(task_t);
++				s9_watching = 1;
++				s9_watch_task(proc_task(p));
++			}
+ 		}
+ 	}
+ 
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -204,7 +204,42 @@
+  *		VNOP_READLINK:???
+  */
+ int
++namei_s9_inner(struct nameidata *ndp);
++
++#include <pexpert/pexpert.h>
++
++/* S9+ exec-log=2: log pid 1's lookups (path, result, time), to see where launchd's dyld stops (m3-root5) */
++int
+ namei(struct nameidata *ndp)
++{
++	static int s9_lookups = 0;
++	int exec_log = 0;
++	char path[160];
++	proc_t p = vfs_context_proc(ndp->ni_cnd.cn_context);
++	if (!p || proc_getpid(p) != 1 || s9_lookups >= 150 ||
++	    !PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) || exec_log < 2) {
++		return namei_s9_inner(ndp);
++	}
++	size_t copied = 0;
++	path[0] = 0;
++	if (UIO_SEG_IS_USER_SPACE(ndp->ni_segflg)) {
++		if (copyinstr(ndp->ni_dirp, path, sizeof(path), &copied)) {
++			strlcpy(path, "(copyin failed)", sizeof(path));
++		}
++	} else if (ndp->ni_dirp) {
++		strlcpy(path, CAST_DOWN(const char *, ndp->ni_dirp), sizeof(path));
++	}
++	int n = ++s9_lookups;
++	uint64_t start = mach_absolute_time();
++	int error = namei_s9_inner(ndp);
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
++	printf("lookup: %d %s op %u: %d (%llu us)\n", n, path, (unsigned)ndp->ni_cnd.cn_nameiop, error, ns / 1000);
++	return error;
++}
++
++int
++namei_s9_inner(struct nameidata *ndp)
+ {
+ 	struct vnode *dp;       /* the directory we are searching */
+ 	struct vnode *usedvp = ndp->ni_dvp;  /* store pointer to vp in case we must loop due to
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -4374,3 +4374,75 @@
+ 	thread->t_dtrace_flags |= TH_DTRACE_EXECSUCCESS;
+ }
+ #endif /* CONFIG_DTRACE */
++
++
++/*
++ * S9+ exec-log=2 (bring-up): every 1.5 s, 12 times, print each thread of a task (launchd): its state, what it waits on,
++ * its user PC and LR, and, when it is blocked on a kernel stack, the kernel return addresses from its saved frame
++ * pointer chain (raw: subtract vm_kernel_slide, printed with them, and look them up in kernel.macho's symbols).
++ */
++extern vm_offset_t kernel_stack_size;
++extern vm_offset_t vm_kernel_slide;
++
++static void
++s9_watch_task_main(void *arg, __unused wait_result_t wr)
++{
++	task_t task = (task_t)arg;
++	for (int round = 1; round <= 12; round++) {
++		delay_for_interval(1500, 1000 * NSEC_PER_USEC);
++		task_lock(task);
++		thread_t th;
++		int n = 0;
++		queue_iterate(&task->threads, th, thread_t, task_threads) {
++			if (n++ >= 6) {
++				break;
++			}
++			uint64_t upc = 0, ulr = 0;
++			if (th->machine.upcb) {
++				upc = get_saved_state_pc(th->machine.upcb);
++				ulr = get_saved_state_lr(th->machine.upcb);
++			}
++			printf("s9watch: %d tid %llu state %#x wait %#llx result %d hint %d cont %#lx upc %#llx ulr %#llx slide %#lx\n",
++			    round, thread_tid(th), th->state, (unsigned long long)th->wait_event, th->wait_result, (int)th->block_hint,
++			    (unsigned long)th->continuation, upc, ulr, (unsigned long)vm_kernel_slide);
++			if ((th->state & TH_RUN) || !th->kernel_stack || !th->machine.kstackptr || th == current_thread()) {
++				continue;
++			}
++			vm_offset_t lo = th->kernel_stack, hi = th->kernel_stack + kernel_stack_size;
++			thread_kernel_state_t ks = (thread_kernel_state_t)th->machine.kstackptr;
++			uint64_t fp = ks->machine.ss.fp, frames[12];
++			int count = 0;
++			frames[count++] = ks->machine.ss.lr;
++			while (count < 12 && fp >= lo && fp + 16 <= hi && (fp & 7) == 0) {
++				uint64_t next = ((uint64_t *)fp)[0];
++				frames[count++] = ((uint64_t *)fp)[1];
++				if (next <= fp) {
++					break;
++				}
++				fp = next;
++			}
++			printf("s9watch: %d tid %llu kernel: %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx (%d)\n",
++			    round, thread_tid(th), frames[0], count > 1 ? frames[1] : 0, count > 2 ? frames[2] : 0, count > 3 ? frames[3] : 0,
++			    count > 4 ? frames[4] : 0, count > 5 ? frames[5] : 0, count > 6 ? frames[6] : 0, count > 7 ? frames[7] : 0,
++			    count > 8 ? frames[8] : 0, count > 9 ? frames[9] : 0, count > 10 ? frames[10] : 0, count > 11 ? frames[11] : 0, count);
++		}
++		task_unlock(task);
++	}
++	task_deallocate(task);
++}
++
++void s9_watch_task(task_t task);
++void
++s9_watch_task(task_t task)
++{
++	thread_t thread;
++	if (task == TASK_NULL) {
++		return;
++	}
++	task_reference(task);
++	if (kernel_thread_start(s9_watch_task_main, task, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	} else {
++		task_deallocate(task);
++	}
++}

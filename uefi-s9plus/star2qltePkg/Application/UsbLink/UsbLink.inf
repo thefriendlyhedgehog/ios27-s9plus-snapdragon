@@ -1,0 +1,38 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = UsbLink
+  FILE_GUID      = 5B2E8C17-4D93-4A6E-B0F1-7C3A9E2D6F58
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = UsbLinkMain
+
+[Sources]
+  UsbLink.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  IoLib
+  MemoryAllocationLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gEfiStatusCodeDataTypeDebugGuid
+
+[Protocols]
+  gEfiRscHandlerProtocolGuid
+  gHardwareInterruptProtocolGuid
+  gEfiMemoryAttributeProtocolGuid
+  gEfiLoadedImageProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiUsbFunctionIoProtocolGuid

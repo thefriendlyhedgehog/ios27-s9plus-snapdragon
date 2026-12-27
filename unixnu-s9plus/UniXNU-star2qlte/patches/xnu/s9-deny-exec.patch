@@ -1,0 +1,231 @@
+S9+ deny-exec=PATH[,PATH...] (default none) and exec-stand-in=PATH (default /private/var/ngpu/bin/unixnu-absentd): UniXNU's
+macOS deny-exec and stand-in (profiles/os/macos-*/patches/xnu-12377/macos-droidvm-k27-parity.patch) ported to xnu-10063, read
+with PE_parse_boot_arg_str. A listed daemon's exec runs the stand-in (package/absentd-ios.c) as its launchd job, so its clients
+fail at once; without the stand-in the exec fails with EPERM. m5-usb3e: fairplayd.A2 exits at once on this board, and lockdownd
+waited for its reply forever. The platform sandbox refuses any exec from the Data volume (m5-usb3l), so
+mac_vnode_check_exec waives Sandbox's refusal, and mac_proc_check_launch_constraints AMFI's launch constraints (m5-usb3m/n), for the
+stand-in image only (image_params.ip_s9_stand_in); with deny-exec= set it
+also names any policy that refuses an exec.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2231,7 +2231,75 @@
+  *	vn_rdwr:???			[anything vn_rdwr can return]
+  *	<ex_imgact>:???			[anything an imgact can return]
+  *	EDEADLK				Process is being terminated
++ */
++/*
++ * S9+ deny-exec=PATH[,PATH...] (default none) and exec-stand-in=PATH (default /private/var/ngpu/bin/unixnu-absentd): UniXNU's macOS
++ * deny-exec (macos-droidvm-k27-parity.patch) ported to xnu-10063. A listed daemon cannot run on this board; when the stand-in exists,
++ * exec_activate_image runs it instead, as the daemon's launchd job. It checks in the job's Mach services and destroys every message
++ * (package/absentd-ios.c), so a client fails at once. A daemon that exits without answering leaves launchd holding its requests for
++ * the next start: m5-usb3e, fairplayd.A2 exits at once and lockdownd waited in FairPlayInitContext forever, so it never enabled USB.
++ * Without the stand-in the exec fails with EPERM.
+  */
++static char native_deny_exec[256];
++static char native_exec_stand_in[128] = "/private/var/ngpu/bin/unixnu-absentd";
++static int native_deny_exec_state;      /* 0 unread, 1 read */
++
++static void
++native_deny_exec_read(void)
++{
++	if (native_deny_exec_state == 0) {
++		if (!PE_parse_boot_arg_str("deny-exec", native_deny_exec, sizeof(native_deny_exec))) {
++			native_deny_exec[0] = '\0';
++		}
++		char stand_in[sizeof(native_exec_stand_in)];
++		if (PE_parse_boot_arg_str("exec-stand-in", stand_in, sizeof(stand_in))) {
++			strlcpy(native_exec_stand_in, stand_in, sizeof(native_exec_stand_in));
++		}
++		native_deny_exec_state = 1;
++	}
++}
++
++static bool
++native_exec_denied(struct vnode *vp)
++{
++	native_deny_exec_read();
++	if (native_deny_exec[0] == '\0') {
++		return false;
++	}
++	char *path = zalloc(ZV_NAMEI);
++	int len = MAXPATHLEN;
++	bool denied = false;
++	if (vn_getpath(vp, path, &len) == 0) {
++		for (const char *n = native_deny_exec; *n;) {
++			size_t l = 0;
++			while (n[l] && n[l] != ',') {
++				l++;
++			}
++			if (l && strlen(path) == l && strncmp(path, n, l) == 0) {
++				denied = true;
++				break;
++			}
++			n += l + (n[l] == ',');
++		}
++	}
++	zfree(ZV_NAMEI, path);
++	return denied;
++}
++
++static bool
++native_exec_stand_in_present(vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++
++	native_deny_exec_read();
++	if (native_exec_stand_in[0] != '/' || vnode_lookup(native_exec_stand_in, 0, &vp, ctx) != 0) {
++		return false;
++	}
++	const bool regular = vnode_isreg(vp);
++	vnode_put(vp);
++	return regular;
++}
++
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
+@@ -2240,6 +2308,7 @@
+ 	int error;
+ 	int resid;
+ 	int once = 1;   /* save SGUID-ness for interpreted files */
++	int stood_in = 0;       /* the image was replaced by the deny-exec stand-in */
+ 	int i;
+ 	int itercount = 0;
+ 	proc_t p = vfs_context_proc(imgp->ip_vfs_context);
+@@ -2281,6 +2350,20 @@
+ 	imgp->ip_ndp = ndp;     /* successful namei(); call nameidone() later */
+ 	imgp->ip_vp = ndp->ni_vp;       /* if set, need to vnode_put() at some point */
+ 
++	/* S9+: a daemon on the deny-exec list runs as its stand-in when the board has one (native_exec_stand_in above). */
++	if (!stood_in && native_exec_denied(imgp->ip_vp) && native_exec_stand_in_present(imgp->ip_vfs_context)) {
++		stood_in = 1;
++		imgp->ip_s9_stand_in = 1;
++		printf("deny-exec: %s runs as %s\n", p->p_comm, native_exec_stand_in);
++		nameidone(ndp);
++		vnode_put(imgp->ip_vp);
++		imgp->ip_vp = NULL;     /* already put */
++		imgp->ip_ndp = NULL;    /* already nameidone */
++		NDINIT(ndp, LOOKUP, OP_LOOKUP, FOLLOW | LOCKLEAF,
++		    UIO_SYSSPACE, CAST_USER_ADDR_T(native_exec_stand_in), imgp->ip_vfs_context);
++		goto again;
++	}
++
+ 	/*
+ 	 * Before we start the transition from binary A to binary B, make
+ 	 * sure another thread hasn't started exiting the process.  We grab
+@@ -2422,6 +2505,9 @@
+ 	proc_transend(p, 0);
+ 
+ bad_notrans:
++	if (stood_in && error) {
++		printf("deny-exec: the stand-in %s failed to exec: %d\n", native_exec_stand_in, error);
++	}
+ 	if (imgp->ip_strings) {
+ 		execargs_free(imgp);
+ 	}
+@@ -6530,6 +6616,9 @@
+ 	if (!vnode_isreg(vp)) {
+ 		return EACCES;
+ 	}
++	if (native_exec_denied(vp)) {
++		return EPERM;
++	}
+ 
+ 	/* Get the file attributes that we will be using here and elsewhere */
+ 	VATTR_INIT(vap);
+@@ -6584,6 +6673,10 @@
+ #if CONFIG_MACF
+ 	error = mac_vnode_check_exec(imgp->ip_vfs_context, vp, imgp);
+ 	if (error) {
++		if (native_deny_exec[0] != '\0') {
++			/* S9+ deny-exec: say which check refused an exec (m5-usb3i: the stand-in's exec failed with EPERM) */
++			printf("deny-exec: %s: mac_vnode_check_exec %d\n", vp->v_name ? vp->v_name : "?", error);
++		}
+ 		return error;
+ 	}
+ #endif
+@@ -6595,6 +6688,9 @@
+ 		action |= KAUTH_VNODE_READ_DATA;
+ 	}
+ 	if ((error = vnode_authorize(vp, NULL, action, imgp->ip_vfs_context)) != 0) {
++		if (native_deny_exec[0] != '\0') {
++			printf("deny-exec: %s: vnode_authorize %d\n", vp->v_name ? vp->v_name : "?", error);
++		}
+ 		return error;
+ 	}
+ 
+--- a/bsd/sys/imgact.h
++++ b/bsd/sys/imgact.h
+@@ -133,6 +133,7 @@
+ 	uint64_t ip_dyld_fsobjid;
+ 	uint64_t ip_inherited_jop_pid;
+ 	unsigned int    ip_simulator_binary;    /* simulator binary flags */
++	int             ip_s9_stand_in;         /* S9+ deny-exec: this image is the stand-in (s9-deny-exec.patch) */
+ };
+ 
+ /*
+--- a/security/mac_process.c
++++ b/security/mac_process.c
+@@ -903,6 +903,14 @@
+ {
+ 	uint32_t skip = 0;
+ 	if (PE_parse_boot_argn("no-lc", &skip, sizeof(skip)) && skip != 0) {
++		return 0;
++	}
++	/*
++	 * S9+ deny-exec (s9-deny-exec.patch): the stand-in kern_exec.c put in a denied daemon's place lives on the Data volume, which no
++	 * system-service constraint category allows (m5-usb3m/n: "Launch Constraint Violation ... launch type 1"). Only that image skips them.
++	 */
++	if (imgp->ip_s9_stand_in) {
++		printf("deny-exec: launch constraints waived for the stand-in\n");
+ 		return 0;
+ 	}
+ 	char *fatal_failure_desc = NULL;
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -88,6 +88,7 @@
+ #include <miscfs/devfs/fdesc.h>
+ 
+ #include <security/mac_internal.h>
++#include <pexpert/pexpert.h>
+ 
+ /* convert {R,W,X}_OK values to V{READ,WRITE,EXEC} */
+ #define ACCESS_MODE_TO_VNODE_MASK(m)    (m << 6)
+@@ -1267,11 +1268,32 @@
+ 			size_t spawnattrlen = 0;
+ 			void *spawnattr = exec_spawnattr_getmacpolicyinfo(&imgp->ip_px_smpx, mpc->mpc_name, &spawnattrlen);
+ 
+-			error = mac_error_select(
+-				hook(cred,
+-				vp, imgp->ip_scriptvp, mac_vnode_label(vp), imgp->ip_scriptlabelp,
+-				imgp->ip_execlabelp, &imgp->ip_ndp->ni_cnd, &imgp->ip_csflags,
+-				spawnattr, spawnattrlen), error);
++			int step = hook(cred,
++			    vp, imgp->ip_scriptvp, mac_vnode_label(vp), imgp->ip_scriptlabelp,
++			    imgp->ip_execlabelp, &imgp->ip_ndp->ni_cnd, &imgp->ip_csflags,
++			    spawnattr, spawnattrlen);
++			/*
++			 * S9+ deny-exec (s9-deny-exec.patch): the platform sandbox refuses an exec from the Data volume (m5-usb3l: "policy
++			 * Sandbox refuses exec of unixnu-absentd"). The stand-in that kern_exec.c put in a denied daemon's place is let through
++			 * that one check; every other image and every other policy is checked as before.
++			 */
++			if (step != 0 && imgp->ip_s9_stand_in && mpc->mpc_name && strcmp(mpc->mpc_name, "Sandbox") == 0) {
++				printf("deny-exec: Sandbox's refusal (%d) of the stand-in is waived\n", step);
++				step = 0;
++			}
++			/* With deny-exec= set, name the policy that refuses an exec (m5-usb3j/k) */
++			if (step != 0) {
++				static int s9_named = -1;
++				if (s9_named < 0) {
++					char s9_deny[8];
++					s9_named = PE_parse_boot_arg_str("deny-exec", s9_deny, sizeof(s9_deny)) ? 1 : 0;
++				}
++				if (s9_named) {
++					printf("deny-exec: policy %s refuses exec of %s: %d\n", mpc->mpc_name ? mpc->mpc_name : "?",
++					    vp->v_name ? vp->v_name : "?", step);
++				}
++			}
++			error = mac_error_select(step, error);
+ 		}
+ 		if (mac_policy_list_conditional_busy() != 0) {
+ 			for (; i <= mac_policy_list.maxindex; i++) {

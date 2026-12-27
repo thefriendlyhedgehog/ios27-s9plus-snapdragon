@@ -1,0 +1,74 @@
+From a8a31be23e384cec20023acddf879801c42f7113 Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog
+ <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Tue, 27 Oct 2026 15:13:28 -0400
+Subject: [PATCH 2/2] arm64: dts: qcom: sdm845-samsung-star2qlte: reserve
+ Samsung's memory regions
+
+Reserve the regions the SM-G965U1's own device tree reserves and
+starqltechn's does not: QSEECOM, the IPA firmware load area, Samsung's
+platform log and debug areas and the QSEECOM trusted-application region.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/sdm845-samsung-star2qlte.dts     | 38 +++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+index 1b9b3f585..10ed24018 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+@@ -14,12 +14,50 @@ / {
+ 	model = "Samsung Galaxy S9+ SM-G965U1";
+ 	compatible = "samsung,star2qlte", "qcom,sdm845";
+ 
++	/*
++	 * Regions Samsung's own device tree for the SM-G965U1 reserves and the
++	 * starqltechn one does not
++	 */
+ 	reserved-memory {
++		/* QSEECOM */
++		memory@99c00000 {
++			reg = <0x0 0x99c00000 0x0 0x2000000>;
++			no-map;
++		};
++
+ 		/* Samsung's hypervisor (RKP and TIMA) */
+ 		memory@9f800000 {
+ 			reg = <0x0 0x9f800000 0x0 0x1100000>;
+ 			no-map;
+ 		};
++
++		/* IPA firmware load area */
++		memory@a0b00000 {
++			reg = <0x0 0xa0b00000 0x0 0x100000>;
++			no-map;
++		};
++
++		/* Samsung's platform log and debug areas */
++		memory@a1100000 {
++			reg = <0x0 0xa1100000 0x0 0x200000>;
++			no-map;
++		};
++
++		memory@a1400000 {
++			reg = <0x0 0xa1400000 0x0 0x400000>;
++			no-map;
++		};
++
++		memory@a1c00000 {
++			reg = <0x0 0xa1c00000 0x0 0x1000>;
++			no-map;
++		};
++
++		/* QSEECOM trusted applications */
++		memory@ff000000 {
++			reg = <0x0 0xff000000 0x0 0x1000000>;
++			no-map;
++		};
+ 	};
+ };
+ 
+-- 
+2.56.0
+

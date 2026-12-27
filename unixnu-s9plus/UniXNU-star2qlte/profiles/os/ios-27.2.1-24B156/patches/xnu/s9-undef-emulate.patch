@@ -1,0 +1,406 @@
+S9+: emulate FJCVTZS (FEAT_JSCVT) and FCMLA/FCADD (FEAT_FCMA) for EL0 on the v8.2 Cortex-A75/A55.
+unixnu-s9plus/docs/ios26-27.md section 4; checked on Apple silicon by scripts/test-s9-undef-emulate.sh.
+
+diff --git a/osfmk/arm64/s9_undef_emulate.c b/osfmk/arm64/s9_undef_emulate.c
+new file mode 100644
+index 0000000..c263979
+--- /dev/null
++++ b/osfmk/arm64/s9_undef_emulate.c
+@@ -0,0 +1,361 @@
++/*
++ * s9_undef_emulate.c: EL0 emulation of FJCVTZS (FEAT_JSCVT) and FCMLA/FCADD (FEAT_FCMA) on the Galaxy S9+.
++ *
++ * The SDM845's Cortex-A75/A55 are ARMv8.2: these ARMv8.3 instructions are unallocated there and trap as
++ * ESR_EC_UNCATEGORIZED. arm64e userland (iOS 27, unixnu-s9plus/docs/ios26-27.md section 4) uses FJCVTZS in
++ * JavaScriptCore/WebCore (1,130 sites, plus JIT code unless FEAT_JSCVT reads 0) and FCMLA/FCADD in libBLAS (25 K sites).
++ * Neither fits one replacement word, so the kernel executes them: sleh_synchronous calls s9_undef_emulate() for an
++ * EL0 undefined instruction before raising EXC_BAD_INSTRUCTION.
++ *
++ * The arithmetic runs on the CPU's own FP unit (fmadd/fadd per element, under the user's FPCR, accumulating into the
++ * user's FPSR), so rounding, flush-to-zero, default-NaN and NaN propagation are the hardware's. FCMLA is defined as a
++ * fused multiply-add per element, which scalar FMADD is. FJCVTZS is integer code (the JS ToInt32 rules).
++ *
++ * The same file builds on an Apple-silicon Mac (S9_UNDEF_EMULATE_HOST), where the harness
++ * unixnu-s9plus/UniXNU-star2qlte/scripts/test-s9-undef-emulate.sh checks it against the real instructions.
++ */
++#include <stdint.h>
++#include <stdbool.h>
++
++enum { S9_EMU_NONE = 0, S9_EMU_FJCVTZS, S9_EMU_FCMLA, S9_EMU_FCADD, S9_EMU_KINDS };
++
++struct s9_emu_regs {
++	unsigned __int128 *v;   /* V0-V31 (the user NEON state) */
++	uint32_t *fpsr;         /* user FPSR: cumulative flags are ORed in */
++	uint32_t fpcr;          /* user FPCR */
++	/* out */
++	int gpr;                /* GPR written (0-30), or -1 */
++	uint64_t gpr_value;
++	bool set_nzcv;
++	uint32_t nzcv;          /* bits 31:28 */
++};
++
++#define FPSR_IOC (1u << 0)
++#define FPSR_IXC (1u << 4)
++#define FPSR_IDC (1u << 7)
++#define FPCR_FZ  (1u << 24)
++
++/*
++ * One scalar FP operation under fpcr; flags are ORed into *fpsr. x0 = a (addend / first operand), x1 = n, x2 = m,
++ * w3 = op, x4 = fpsr pointer, w5 = fpcr. Result bits in x0 (zero-extended).
++ * op: 0 fmadd s, 1 fmadd d, 2 fmadd h  (a + n*m, fused)
++ *     3 fadd s,  4 fadd d,  5 fadd h   (n + m)
++ * Leaf, uses v0-v2 only (caller-saved); the kernel caller runs it with interrupts off.
++ */
++uint64_t s9_fpop(uint64_t a, uint64_t n, uint64_t m, uint32_t op, uint32_t *fpsr, uint32_t fpcr);
++__asm__(
++	"	.text\n"
++	"	.p2align 2\n"
++	"	.globl _s9_fpop\n"
++	"	.private_extern _s9_fpop\n"
++	"_s9_fpop:\n"
++	"	.arch_extension fp16\n"
++	"	mrs	x9, fpcr\n"
++	"	mrs	x10, fpsr\n"
++	"	msr	fpcr, x5\n"
++	"	msr	fpsr, xzr\n"
++	"	fmov	d0, x0\n"
++	"	fmov	d1, x1\n"
++	"	fmov	d2, x2\n"
++	"	cmp	w3, #0\n"
++	"	b.eq	1f\n"
++	"	cmp	w3, #1\n"
++	"	b.eq	2f\n"
++	"	cmp	w3, #2\n"
++	"	b.eq	3f\n"
++	"	cmp	w3, #3\n"
++	"	b.eq	4f\n"
++	"	cmp	w3, #4\n"
++	"	b.eq	5f\n"
++	"	fadd	h0, h1, h2\n"
++	"	b	9f\n"
++	"1:	fmadd	s0, s1, s2, s0\n"
++	"	b	9f\n"
++	"2:	fmadd	d0, d1, d2, d0\n"
++	"	b	9f\n"
++	"3:	fmadd	h0, h1, h2, h0\n"
++	"	b	9f\n"
++	"4:	fadd	s0, s1, s2\n"
++	"	b	9f\n"
++	"5:	fadd	d0, d1, d2\n"
++	"9:	fmov	x0, d0\n"   /* scalar writes zero the rest of v0, so this is the zero-extended result */
++	"	mrs	x11, fpsr\n"
++	"	ldr	w12, [x4]\n"
++	"	orr	w12, w12, w11\n"
++	"	str	w12, [x4]\n"
++	"	msr	fpcr, x9\n"
++	"	msr	fpsr, x10\n"
++	"	ret\n"
++	);
++
++static uint64_t
++lane(const unsigned __int128 *v, unsigned esize, unsigned i)
++{
++	unsigned __int128 x = *v >> (esize * i);
++	return (uint64_t)x & (esize == 64 ? ~0ULL : ((1ULL << esize) - 1));
++}
++
++static void
++set_lane(unsigned __int128 *v, unsigned esize, unsigned i, uint64_t value)
++{
++	unsigned __int128 mask = (esize == 64 ? (unsigned __int128)~0ULL : (unsigned __int128)((1ULL << esize) - 1)) << (esize * i);
++	*v = (*v & ~mask) | (((unsigned __int128)value << (esize * i)) & mask);
++}
++
++static uint64_t
++fneg(uint64_t x, unsigned esize)
++{
++	return x ^ (1ULL << (esize - 1));
++}
++
++/* FJCVTZS Wd, Dn: ARM ARM FPToFixedJS(op, fpcr, Is64 = FALSE). */
++static void
++emulate_fjcvtzs(uint32_t insn, struct s9_emu_regs *r)
++{
++	unsigned rd = insn & 31, rn = (insn >> 5) & 31;
++	uint64_t bits = (uint64_t)r->v[rn];
++	unsigned sign = (unsigned)(bits >> 63), exp = (unsigned)(bits >> 52) & 0x7ff;
++	uint64_t mant = bits & ((1ULL << 52) - 1);
++	uint32_t result = 0, flags = 0;
++	bool z;
++
++	if (exp == 0x7ff) {                       /* NaN or infinity: 0, invalid */
++		flags = FPSR_IOC;
++		z = false;
++	} else if (exp == 0) {                    /* zero or subnormal: 0 */
++		if (mant == 0) {
++			z = !sign;                        /* -0.0 is not exact */
++		} else if (r->fpcr & FPCR_FZ) {           /* flushed to zero: input denormal */
++			flags = FPSR_IDC;
++			z = false;
++		} else {
++			flags = FPSR_IXC;
++			z = false;
++		}
++	} else {
++		uint64_t m = mant | (1ULL << 52);
++		int e = (int)exp - 1075;              /* value = m * 2^e */
++		uint64_t ip, frac;
++		bool overflow;
++		if (e >= 0) {                         /* >= 2^52: always out of int32 range */
++			ip = e < 32 ? m << e : 0;         /* only the low 32 bits matter */
++			frac = 0;
++			overflow = true;
++		} else {
++			unsigned s = (unsigned)-e;
++			ip = s < 64 ? m >> s : 0;
++			frac = s < 64 ? m & ((1ULL << s) - 1) : m;
++			overflow = sign ? ip > 0x80000000ULL : ip > 0x7fffffffULL;
++		}
++		result = (uint32_t)ip;
++		if (sign) {
++			result = (uint32_t)-result;
++		}
++		if (overflow) {
++			flags = FPSR_IOC;
++			z = false;
++		} else if (frac) {
++			flags = FPSR_IXC;
++			z = false;
++		} else {
++			z = true;
++		}
++	}
++	*r->fpsr |= flags;
++	r->set_nzcv = true;
++	r->nzcv = z ? (1u << 30) : 0;
++	if (rd != 31) {
++		r->gpr = (int)rd;
++		r->gpr_value = result;
++	}
++}
++
++/*
++ * FCMLA (vector):     0 Q 1 01110 size 0 Rm 110 rot 1 Rn Rd     (size 01 h, 10 s, 11 d with Q = 1)
++ * FCMLA (by element): 0 Q 1 01111 size L M Rm 0 rot 1 H 0 Rn Rd (size 01 h: index H:L; 10 s: index H, L = 0, Q = 1)
++ * FCADD:              0 Q 1 01110 size 0 Rm 111 r 0 1 Rn Rd     (r: 0 = #90, 1 = #270)
++ */
++static bool
++emulate_fcma(uint32_t insn, struct s9_emu_regs *r, int kind)
++{
++	unsigned q = (insn >> 30) & 1, size = (insn >> 22) & 3;
++	unsigned rd = insn & 31, rn = (insn >> 5) & 31, rm = (insn >> 16) & 31;
++	unsigned esize, elements, rot, index = 0;
++	bool by_element = (insn & 0x01000000) != 0;
++	uint32_t fma_op, add_op;
++
++	switch (size) {
++	case 1: esize = 16; fma_op = 2; add_op = 5; break;
++	case 2: esize = 32; fma_op = 0; add_op = 3; break;
++	case 3: esize = 64; fma_op = 1; add_op = 4; break;
++	default: return false;
++	}
++	if (by_element) {
++		unsigned h = (insn >> 11) & 1, l = (insn >> 21) & 1;
++		if (size == 1) {
++			index = h << 1 | l;
++			if (!q && h) {
++				return false;               /* 64-bit half form: one pair per 64 bits... index < 2 */
++			}
++		} else if (size == 2) {
++			if (l || !q) {
++				return false;
++			}
++			index = h;
++		} else {
++			return false;
++		}
++		rot = (insn >> 13) & 3;
++		rm = (insn >> 16) & 31;             /* M:Rm */
++	} else if (kind == S9_EMU_FCADD) {
++		rot = (insn >> 12) & 1;
++	} else {
++		rot = (insn >> 11) & 3;
++	}
++	if (esize == 64 && !q) {
++		return false;
++	}
++	elements = (q ? 128 : 64) / esize;
++
++	unsigned __int128 n = r->v[rn], m = r->v[rm], d = r->v[rd], out = 0;
++	for (unsigned e = 0; e < elements / 2; e++) {
++		uint64_t res0, res1;
++		if (kind == S9_EMU_FCADD) {
++			uint64_t el1, el3;
++			if (rot == 0) {                 /* #90 */
++				el1 = fneg(lane(&m, esize, e * 2 + 1), esize);
++				el3 = lane(&m, esize, e * 2);
++			} else {                        /* #270 */
++				el1 = lane(&m, esize, e * 2 + 1);
++				el3 = fneg(lane(&m, esize, e * 2), esize);
++			}
++			res0 = s9_fpop(0, lane(&n, esize, e * 2), el1, add_op, r->fpsr, r->fpcr);
++			res1 = s9_fpop(0, lane(&n, esize, e * 2 + 1), el3, add_op, r->fpsr, r->fpcr);
++		} else {
++			/* operand1 = Vn, operand2 = Vm (or its indexed pair), operand3 = Vd */
++			unsigned p = by_element ? index : e;
++			uint64_t m0 = lane(&m, esize, p * 2), m1 = lane(&m, esize, p * 2 + 1);
++			uint64_t n0 = lane(&n, esize, e * 2), n1 = lane(&n, esize, e * 2 + 1);
++			uint64_t el1, el2, el3, el4;
++			switch (rot) {
++			case 0:  el1 = m0;                el2 = n0; el3 = m1;                el4 = n0; break;
++			case 1:  el1 = fneg(m1, esize);   el2 = n1; el3 = m0;                el4 = n1; break;
++			case 2:  el1 = fneg(m0, esize);   el2 = n0; el3 = fneg(m1, esize);   el4 = n0; break;
++			default: el1 = m1;                el2 = n1; el3 = fneg(m0, esize);   el4 = n1; break;
++			}
++			/* FPMulAdd(addend, op1, op2) = addend + op1 * op2: fmadd(n = op1, m = op2, a = addend) */
++			res0 = s9_fpop(lane(&d, esize, e * 2), el2, el1, fma_op, r->fpsr, r->fpcr);
++			res1 = s9_fpop(lane(&d, esize, e * 2 + 1), el4, el3, fma_op, r->fpsr, r->fpcr);
++		}
++		set_lane(&out, esize, e * 2, res0);
++		set_lane(&out, esize, e * 2 + 1, res1);
++	}
++	r->v[rd] = out;                             /* a 64-bit form zeroes the upper half */
++	return true;
++}
++
++/* Which instruction this is (S9_EMU_*), from the encoding alone. */
++int
++s9_undef_classify(uint32_t insn)
++{
++	if ((insn & 0xFFFFFC00) == 0x1E7E0000) {
++		return S9_EMU_FJCVTZS;
++	}
++	if ((insn & 0xBF20E400) == 0x2E00C400) {
++		return S9_EMU_FCMLA;                    /* vector */
++	}
++	if ((insn & 0xBF009400) == 0x2F001000) {
++		return S9_EMU_FCMLA;                    /* by element */
++	}
++	if ((insn & 0xBF20EC00) == 0x2E00E400) {
++		return S9_EMU_FCADD;
++	}
++	return S9_EMU_NONE;
++}
++
++/* Execute insn on r; the kind (S9_EMU_*) on success, S9_EMU_NONE if it isn't one of ours (or is a reserved form). */
++int
++s9_undef_execute(uint32_t insn, struct s9_emu_regs *r)
++{
++	int kind = s9_undef_classify(insn);
++	r->gpr = -1;
++	r->set_nzcv = false;
++	switch (kind) {
++	case S9_EMU_FJCVTZS:
++		emulate_fjcvtzs(insn, r);
++		return kind;
++	case S9_EMU_FCMLA:
++	case S9_EMU_FCADD:
++		return emulate_fcma(insn, r, kind) ? kind : S9_EMU_NONE;
++	default:
++		return S9_EMU_NONE;
++	}
++}
++
++#ifndef S9_UNDEF_EMULATE_HOST
++#include <mach/machine/thread_status.h>
++#include <arm64/proc_reg.h>
++#include <kern/misc_protos.h>
++#include <kern/thread.h>
++#include <machine/atomic.h>
++#include <machine/machine_routines.h>
++
++extern int proc_selfpid(void);
++
++static uint64_t s9_undef_counts[S9_EMU_KINDS];
++static const char *const s9_undef_names[S9_EMU_KINDS] = { "none", "fjcvtzs", "fcmla", "fcadd" };
++
++bool s9_undef_emulate(arm_context_t *context);
++
++/*
++ * The EL0 hook (sleh_synchronous, ESR_EC_UNCATEGORIZED). True: the instruction was executed and the PC advanced.
++ * False: not ours; the caller raises EXC_BAD_INSTRUCTION as before.
++ */
++bool
++s9_undef_emulate(arm_context_t *context)
++{
++	arm_saved_state_t *state = &context->ss;
++	uint32_t insn = 0;
++	boolean_t istate;
++	int kind;
++
++	if (!is_saved_state64(state) || !PSR64_IS_USER64(get_saved_state_cpsr(state)) ||
++	    !is_neon_saved_state64(&context->ns)) {
++		return false;
++	}
++	if (copyin((user_addr_t)get_saved_state_pc(state), (char *)&insn, sizeof(insn)) != 0) {
++		return false;
++	}
++	if (s9_undef_classify(insn) == S9_EMU_NONE) {
++		return false;
++	}
++
++	arm_neon_saved_state64_t *ns = neon_state64(&context->ns);
++	struct s9_emu_regs r = {
++		.v = (unsigned __int128 *)&ns->v.q[0],
++		.fpsr = &ns->fpsr,
++		.fpcr = ns->fpcr,
++	};
++	istate = ml_set_interrupts_enabled(FALSE);
++	kind = s9_undef_execute(insn, &r);
++	(void)ml_set_interrupts_enabled(istate);
++	if (kind == S9_EMU_NONE) {
++		return false;
++	}
++	if (r.gpr >= 0) {
++		set_user_saved_state_reg(state, (unsigned)r.gpr, (register_t)r.gpr_value);
++	}
++	if (r.set_nzcv) {
++		mask_user_saved_state_cpsr(state, r.nzcv, ~r.nzcv & 0xF0000000u);
++	}
++	set_user_saved_state_pc(state, get_saved_state_pc(state) + 4);
++
++	/* Logged at counts 1, 2, 4, 8, ...: enough to see who uses it without flooding pmsg. */
++	uint64_t count = os_atomic_inc(&s9_undef_counts[kind], relaxed);
++	if ((count & (count - 1)) == 0) {
++		printf("s9 emulate: %s #%llu pid %d pc 0x%llx insn 0x%08x\n", s9_undef_names[kind], count,
++		    proc_selfpid(), (unsigned long long)get_saved_state_pc(state) - 4, insn);
++	}
++	return true;
++}
++#endif /* !S9_UNDEF_EMULATE_HOST */
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 0554aa8..e5c03b8 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -144,6 +144,8 @@ void panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss) __ab
+ 
+ void sleh_synchronous_sp1(arm_context_t *, uint64_t, vm_offset_t) __abortlike;
+ void sleh_synchronous(arm_context_t *, uint64_t, vm_offset_t, bool);
++/* S9+: EL0 FJCVTZS/FCMLA/FCADD on a v8.2 core (s9_undef_emulate.c). */
++extern bool s9_undef_emulate(arm_context_t *context);
+ 
+ 
+ 
+@@ -1001,6 +1003,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+ 	case ESR_EC_UNCATEGORIZED:
+ 		assert(!ESR_ISS(esr));
+ 
++		if (is_user && s9_undef_emulate(context)) {
++			break;
++		}
++
+ #if CONFIG_XNUPOST
+ 		if (!is_user && (expected_fault_handler != NULL) && expected_fault_handler(state)) {
+ 			/*
+diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
+index 0db4600..9b14ae5 100644
+--- a/osfmk/conf/files.arm64
++++ b/osfmk/conf/files.arm64
+@@ -62,6 +62,7 @@ osfmk/arm64/iofilter.c	optional nos_arm_asm
+ osfmk/arm64/gxf_exceptions.s	optional nos_arm_asm
+ osfmk/arm64/lowmem_vectors.c	standard
+ osfmk/arm64/sleh.c			standard
++osfmk/arm64/s9_undef_emulate.c		standard
+ osfmk/arm64/start.s	optional nos_arm_asm config_pmap_ppl
+ osfmk/arm64/pinst.s	optional nos_arm_asm
+ osfmk/arm64/cswitch.s	optional nos_arm_asm

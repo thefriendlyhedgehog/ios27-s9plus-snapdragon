@@ -1,0 +1,71 @@
+--- a/drivers/power/regulator/qcom-rpmh-regulator.c
++++ b/drivers/power/regulator/qcom-rpmh-regulator.c
+@@ -613,8 +613,46 @@
+ 	.hpm_min_load_uA = 30000,
+ 	.pmic_mode_map = pmic_mode_map_pmic4_ldo,
+ 	.n_modes = ARRAY_SIZE(pmic_mode_map_pmic4_ldo),
++};
++
++static struct dm_regulator_mode pmic_mode_map_pmic4_smps[] = {
++	{
++		.id = REGULATOR_MODE_RETENTION,
++		.register_value = PMIC4_SMPS_MODE_RETENTION,
++		.name = "PMIC4_SMPS_MODE_RETENTION"
++	}, {
++		.id = REGULATOR_MODE_LPM,
++		.register_value = PMIC4_SMPS_MODE_PFM,
++		.name = "PMIC4_SMPS_MODE_PFM"
++	}, {
++		.id = REGULATOR_MODE_AUTO,
++		.register_value = PMIC4_SMPS_MODE_AUTO,
++		.name = "PMIC4_SMPS_MODE_AUTO"
++	}, {
++		.id = REGULATOR_MODE_HPM,
++		.register_value = PMIC4_SMPS_MODE_PWM,
++		.name = "PMIC4_SMPS_MODE_PWM"
++	},
+ };
+ 
++static const struct rpmh_vreg_hw_data pmic4_ftsmps426 = {
++	.regulator_type = VRM,
++	.ops = &rpmh_regulator_vrm_drms_ops,
++	.voltage_range = REGULATOR_LINEAR_RANGE(320000, 0, 258, 4000),
++	.n_voltages = 259,
++	.pmic_mode_map = pmic_mode_map_pmic4_smps,
++	.n_modes = ARRAY_SIZE(pmic_mode_map_pmic4_smps),
++};
++
++static const struct rpmh_vreg_hw_data pmic4_hfsmps3 = {
++	.regulator_type = VRM,
++	.ops = &rpmh_regulator_vrm_drms_ops,
++	.voltage_range = REGULATOR_LINEAR_RANGE(320000, 0, 215, 8000),
++	.n_voltages = 216,
++	.pmic_mode_map = pmic_mode_map_pmic4_smps,
++	.n_modes = ARRAY_SIZE(pmic_mode_map_pmic4_smps),
++};
++
+ static struct dm_regulator_mode pmic_mode_map_pmic5_ldo[] = {
+ 	{
+ 		.id = REGULATOR_MODE_RETENTION,
+@@ -745,7 +783,20 @@
+ };
+ 
+ static const struct rpmh_vreg_init_data pm8998_vreg_data[] = {
+-	/* smps1 - smps13 and lvs1 - lvs2 are not added to u-boot yet */
++	RPMH_VREG("smps1",  "smp%s1",  &pmic4_ftsmps426, "vdd-s1"),
++	RPMH_VREG("smps2",  "smp%s2",  &pmic4_ftsmps426, "vdd-s2"),
++	RPMH_VREG("smps3",  "smp%s3",  &pmic4_hfsmps3,   "vdd-s3"),
++	RPMH_VREG("smps4",  "smp%s4",  &pmic4_hfsmps3,   "vdd-s4"),
++	RPMH_VREG("smps5",  "smp%s5",  &pmic4_hfsmps3,   "vdd-s5"),
++	RPMH_VREG("smps6",  "smp%s6",  &pmic4_ftsmps426, "vdd-s6"),
++	RPMH_VREG("smps7",  "smp%s7",  &pmic4_ftsmps426, "vdd-s7"),
++	RPMH_VREG("smps8",  "smp%s8",  &pmic4_ftsmps426, "vdd-s8"),
++	RPMH_VREG("smps9",  "smp%s9",  &pmic4_ftsmps426, "vdd-s9"),
++	RPMH_VREG("smps10", "smp%s10", &pmic4_ftsmps426, "vdd-s10"),
++	RPMH_VREG("smps11", "smp%s11", &pmic4_ftsmps426, "vdd-s11"),
++	RPMH_VREG("smps12", "smp%s12", &pmic4_ftsmps426, "vdd-s12"),
++	RPMH_VREG("smps13", "smp%s13", &pmic4_ftsmps426, "vdd-s13"),
++	/* lvs1 - lvs2 are not added to u-boot yet */
+ 	RPMH_VREG("ldo1",   "ldo%s1",  &pmic4_nldo,      "vdd-l1-l27"),
+ 	RPMH_VREG("ldo2",   "ldo%s2",  &pmic4_nldo,      "vdd-l2-l8-l17"),
+ 	RPMH_VREG("ldo3",   "ldo%s3",  &pmic4_nldo,      "vdd-l3-l11"),

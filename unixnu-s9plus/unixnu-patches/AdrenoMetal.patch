@@ -1,0 +1,1808 @@
+diff --git a/ControlCenterKeep.mm b/ControlCenterKeep.mm
+new file mode 100644
+index 0000000000000000000000000000000000000000..68c6593df3224357929645074bbd4565dac00a97
+--- /dev/null
++++ b/ControlCenterKeep.mm
+@@ -0,0 +1,202 @@
++// Control Centre opens sooner (iOS 27.2.1, 24B156). Not Metal: the plugin is the one piece of ours that iOS loads into SpringBoard.
++// The method is danstronics' for the Exynos S9+ (github.com/danstronics/ios27-s9plus-exynos, tools/ios27/s9plus/s9sb.m, MIT), written anew.
++//
++// 1. The two status bars are kept (upright only); iOS makes both anew at every opening, before the first frame.
++// 2. The window is shown at once and becomes the key window, which sets up the keyboard, 1.2 s later.
++// 3. Each module is shown and hidden once, one at a time, some time after SpringBoard's start, so the first pull doesn't have to build them.
++//
++// Their fourth part keeps the buttons' glass too, by leaving out the background work of trait changes that change nothing one can see. Here iOS
++// takes the glass down on every closing (76 _updateBackground calls outside any trait change), and the work left out at the next opening is
++// what brings it back: Control Centre came up without its tiles, whichever way it had been closed (cc1, cc2). It would save another 130 ms.
++//
++// Off while the file /private/var/s9dev/run/cc.off exists (looked at for every opening; for comparisons), and for a start of SpringBoard that
++// follows three starts of less than a minute. Logged as org.blu-sharky.controlcentre. The plugin loads into every process that draws, most of
++// them without UIKit, so its classes and strings are looked up here, never linked.
++#import <UIKit/UIKit.h>
++#import <objc/message.h>
++#import <objc/runtime.h>
++#include <fcntl.h>
++#include <os/log.h>
++#include <time.h>
++#include <unistd.h>
++
++namespace {
++
++os_log_t gLog;
++Class gWindowClass;
++bool gOff;                       // the switch, as of the last opening
++int gOpening, gMakingBar;
++long gOrientation = 1;           // 1: upright
++UIView *gBar, *gInnerBar;
++__weak id gBarScene;
++
++double now() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }   // ms
++void readSwitch() { gOff = access("/private/var/s9dev/run/cc.off", F_OK) == 0; }
++
++// Replaces NAME on CLS itself, never on the superclass that may have it. The method that was there, or null.
++template <typename F> bool hook(Class cls, const char *name, F replacement, F *original) {
++    SEL sel = sel_registerName(name);
++    Method method = cls ? class_getInstanceMethod(cls, sel) : nullptr;
++    if (!method) {
++        os_log_error(gLog, "no %{public}s", name);
++        return false;
++    }
++    *original = (F)method_getImplementation(method);
++    if (!class_addMethod(cls, sel, (IMP)replacement, method_getTypeEncoding(method))) method_setImplementation(method, (IMP)replacement);
++    return true;
++}
++
++// 1. The status bars. The initialisers take and give back the object as init does: self consumed, the result retained.
++typedef id (*BarInit)(__attribute__((ns_consumed)) id, SEL, CGRect, id) __attribute__((ns_returns_retained));
++typedef id (*InnerInit)(__attribute__((ns_consumed)) id, SEL, CGRect, BOOL, BOOL, id) __attribute__((ns_returns_retained));
++BarInit barInit;
++InnerInit innerInit;
++void (*setMode)(id, SEL, unsigned long, long);
++id (*beginPresentation)(id, SEL, BOOL, BOOL);
++
++bool reusable(UIView *bar, CGRect frame) {
++    if (gOff || !bar || bar.superview || gOrientation != 1) return false;
++    bar.transform = CGAffineTransform{1, 0, 0, 1, 0, 0};
++    bar.frame = frame;
++    bar.alpha = 1;
++    bar.hidden = NO;
++    return true;
++}
++
++__attribute__((ns_returns_retained)) id keepBarInit(__attribute__((ns_consumed)) id self, SEL cmd, CGRect frame, id scene) {
++    if (scene && gBarScene == scene && reusable(gBar, frame)) return gBar;
++    gMakingBar++;
++    id made = barInit(self, cmd, frame, scene);
++    gMakingBar--;
++    if (gOrientation == 1) {
++        gBar = made;
++        gBarScene = scene;
++    }
++    return made;
++}
++
++__attribute__((ns_returns_retained)) id keepInnerInit(__attribute__((ns_consumed)) id self, SEL cmd, CGRect frame, BOOL foreground, BOOL server,
++                                                      id provider) {
++    const bool ours = gOpening && !gMakingBar && NSThread.isMainThread;
++    if (ours && reusable(gInnerBar, frame)) return gInnerBar;
++    id made = innerInit(self, cmd, frame, foreground, server, provider);
++    if (ours && gOrientation == 1) gInnerBar = made;
++    return made;
++}
++
++void keepSetMode(id self, SEL cmd, unsigned long mode, long orientation) {
++    if (mode) gOrientation = orientation;
++    setMode(self, cmd, mode, orientation);
++}
++
++id keepBeginPresentation(id self, SEL cmd, BOOL animated, BOOL interactive) {
++    readSwitch();
++    const double start = now();
++    gOpening++;
++    id result = beginPresentation(self, cmd, animated, interactive);
++    gOpening--;
++    os_log(gLog, "opening%{public}s: %.0f ms", gOff ? " (off)" : "", now() - start);
++    return result;
++}
++
++// 2. The key window
++void (*makeKeyAndVisible)(UIWindow *, SEL);
++void keepMakeKeyAndVisible(UIWindow *self, SEL cmd) {
++    if (gOff) return makeKeyAndVisible(self, cmd);
++    self.hidden = NO;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++        if (!self.hidden && !self.isKeyWindow) makeKeyAndVisible(self, cmd);
++    });
++}
++
++// 3. The modules
++void findModules(UIViewController *controller, NSMutableArray<UIViewController *> *found) {
++    Class container = objc_getClass("CCUIContentModuleContainerViewController");
++    for (UIViewController *child in controller.childViewControllers) {
++        if ([child isKindOfClass:container]) [found addObjectsFromArray:child.childViewControllers];
++        else findModules(child, found);
++    }
++}
++
++void showNext(NSMutableArray<UIViewController *> *left, UIWindow *window, double spent) {
++    if (!left.count || !window.hidden) {
++        os_log(gLog, "modules made ready in %.0f ms, %lu left", spent, (unsigned long)left.count);
++        return;
++    }
++    UIViewController *module = left.firstObject;
++    [left removeObjectAtIndex:0];
++    const double start = now();
++    SEL state = sel_registerName("_appearState");
++    @try {
++        if (module.isViewLoaded && [module respondsToSelector:state] && ((int (*)(id, SEL))objc_msgSend)(module, state) == 0) {
++            [module beginAppearanceTransition:YES animated:NO];
++            [module.view setNeedsLayout];
++            [module.view layoutIfNeeded];
++            [module endAppearanceTransition];
++            [module beginAppearanceTransition:NO animated:NO];
++            [module endAppearanceTransition];
++        }
++    } @catch (NSException *e) {
++        os_log_error(gLog, "module %{public}s: %{public}@", object_getClassName(module), e.name);
++    }
++    spent += now() - start;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ showNext(left, window, spent); });
++}
++
++void makeReady() {
++    readSwitch();
++    if (gOff) return;
++    for (UIScene *scene in ((UIApplication *)[objc_getClass("UIApplication") sharedApplication]).connectedScenes) {
++        if (![scene isKindOfClass:objc_getClass("UIWindowScene")]) continue;
++        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
++            if (![window isKindOfClass:gWindowClass] || !window.hidden) continue;
++            NSMutableArray *modules = [NSMutableArray new];
++            findModules(window.rootViewController, modules);
++            showNext(modules, window, 0);
++            return;
++        }
++    }
++    os_log(gLog, "no hidden Control Centre window");
++}
++
++// How many starts in a row ended within a minute; this one counts until it has lasted that long.
++bool startsFailing() {
++    const char *path = "/private/var/mobile/Library/s9cc.starts";
++    char count = 0;
++    int fd = open(path, O_RDWR | O_CREAT, 0644);
++    if (fd < 0) return false;
++    if (read(fd, &count, 1) != 1) count = 0;
++    const char next = count < 3 ? count + 1 : 3;
++    pwrite(fd, &next, 1, 0);
++    close(fd);
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ unlink(path); });
++    return count >= 3;
++}
++
++void install() {
++    gLog = os_log_create("org.blu-sharky.controlcentre", "default");
++    if (startsFailing()) {
++        os_log_error(gLog, "SpringBoard keeps ending early: left alone this time");
++        return;
++    }
++    gWindowClass = objc_getClass("SBControlCenterWindow");
++    if (!gWindowClass) {
++        os_log_error(gLog, "no window class");
++        return;
++    }
++    hook(objc_getClass("CCUIMainViewController"), "_beginPresentationAnimated:interactive:", keepBeginPresentation, &beginPresentation);
++    hook(gWindowClass, "makeKeyAndVisible", keepMakeKeyAndVisible, &makeKeyAndVisible);
++    if (hook(objc_getClass("CCUIHeaderPocketView"), "setMode:orientationHint:", keepSetMode, &setMode)) {
++        hook(objc_getClass("CCUIStatusBar"), "initWithFrame:windowScene:", (BarInit)keepBarInit, &barInit);
++        hook(objc_getClass("STUIStatusBar_Wrapper"), "_initWithFrame:showForegroundView:wantsServer:inProcessStateProvider:", (InnerInit)keepInnerInit,
++             &innerInit);
++    }
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ makeReady(); });
++    os_log(gLog, "installed");
++}
++
++__attribute__((constructor)) void controlCentreKeep() {
++    if (!strcmp(getprogname(), "SpringBoard")) dispatch_async(dispatch_get_main_queue(), ^{ install(); });
++}
++
++}  // namespace
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index 660198ed4c5ca7ddae36ad5443f4c3dd6424d3be..07b58db156164d5b54c95b5bf24b8d18527df8de 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -18,6 +18,7 @@
+ #include <pthread.h>
+ #include <thread>
+ #include <dlfcn.h>
++#include <mach-o/loader.h>
+ #if __has_feature(ptrauth_calls)
+ #include <ptrauth.h>
+ #endif
+@@ -72,7 +73,12 @@ static bool requestedPath(const char *name, char *path, size_t size) {
+     snprintf(bundle + 1, size - size_t(bundle + 1 - path), "%s", name);
+     return access(path, R_OK) == 0;
+ }
++static bool bootArgSet(const char *key);
++// NativeAdrenoMetal.publish next to the bundle, or the boot argument metal-publish=1; metal-publish=0 keeps the tests even with the file.
++// The addon's files stay in a kept Data volume once written, so the argument is the way to switch one boot without changing it.
+ static bool requested() {
++    if (bootArgSet("metal-publish=0")) return false;
++    if (bootArgSet("metal-publish=1")) return true;
+     char path[1024];
+     return requestedPath("NativeAdrenoMetal.publish", path, sizeof path);
+ }
+@@ -124,6 +130,17 @@ static bool bootArgSet(const char *key) {
+     const size_t length = strlen(key);
+     return at && (at[length] == 0 || at[length] == ' ');
+ }
++// metal-only=NAME: only the process NAME runs the GPU test. Without it every process that opens the accelerator runs one at the
++// same time (S9+ 24B156, m4-ios27-g4d: backboardd, cameracaptured, iconservicesagent and SpringBoard together hung the GPU 33
++// times in 50 s, and none reached Turnip).
++static bool testAllowedHere() {
++    char args[1100] = {};
++    size_t size = sizeof args - 1;
++    if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) != 0 || !bootArgToken(args, "metal-only=")) return true;
++    char key[64];
++    snprintf(key, sizeof key, "metal-only=%s", getprogname());
++    return bootArgSet(key);
++}
+ // `site` is the slid address of that branch in the running QuartzCore; any other word there is left alone (0x6E41).
+ [[maybe_unused]] static unsigned patchFramebufferBranch(uintptr_t site) {
+     uint32_t word = 0;
+@@ -310,6 +327,27 @@ static void quartzCoreBundleReport() {
+     }
+ }
+ #endif
++#if !TARGET_OS_OSX
++// Is CARenderServerStart at `unslid` in this QuartzCore (iPadOS 27 24A446: 0x1846dce88; iOS 27.2.1 24B156: 0x1845ce544)? The image's slide
++// is its header's address less its __TEXT segment's vmaddr.
++static bool isQuartzCoreBuild(void *start, uintptr_t unslid) {
++    Dl_info info;
++    const uintptr_t at = (uintptr_t)ptrauth_strip(start, ptrauth_key_function_pointer);
++    if (!dladdr((void *)at, &info) || !info.dli_fbase) return false;
++    const auto *header = static_cast<const mach_header_64 *>(info.dli_fbase);
++    if (header->magic != MH_MAGIC_64) return false;
++    const auto *command = reinterpret_cast<const load_command *>(header + 1);
++    for (uint32_t i = 0; i < header->ncmds; i++) {
++        if (command->cmd == LC_SEGMENT_64) {
++            const auto *segment = reinterpret_cast<const segment_command_64 *>(command);
++            if (!strcmp(segment->segname, "__TEXT")) return at - ((uintptr_t)header - segment->vmaddr) == unslid;
++        }
++        command = reinterpret_cast<const load_command *>(reinterpret_cast<const char *>(command) + command->cmdsize);
++    }
++    return false;
++}
++static bool isQuartzCore24A446(void *start) {return isQuartzCoreBuild(start, 0x1846dce88);}
++#endif
+ static id deviceForPort(unsigned port) {
+     static id device;
+     static bool tried;
+@@ -343,10 +381,30 @@ static id deviceForPort(unsigned port) {
+         // the image's own swap on the memory side (patches/mesa/turnip-gmem-memory-side-swap.patch: 0.0 % of lock screen tiles exchanged).
+         // A pass Turnip cannot tile still renders in system memory; the RM row of the memory log counts both. tu-debug= overrides this.
+         setenv("TU_DEBUG", "gmem,nocb", 0);
++        // metal-cs-max=<n>: the most threads a compute pipeline reports per threadgroup (NBComputePipeline), for the A630 compute hang
++        // (a CoreAnimation kernel dispatched at 32x32 never finished, at fence 507 of the G4 boot).
++        {
++            char args[1100] = {};
++            size_t size = sizeof args - 1;
++            if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0)
++                if (const char *at = bootArgToken(args, "metal-cs-max=")) {
++                    char value[16] = {};
++                    strlcpy(value, at + strlen("metal-cs-max="), sizeof value);
++                    value[strcspn(value, " ")] = 0;
++                    setenv("NATIVE_METAL_CS_MAX", value, 1);
++                }
++        }
+         // diag=1 turns on every diagnostic of the GPU stack in this process: the frontend's frame trace, Turnip's pass stamps and
+         // submission ring, the runtime's stage ring, and in the render server the status and telemetry lines. Without it none of them runs.
+         if (bootArgSet("diag=1") || bootArgSet("gpu-trace=1")) setenv("SHENG_DIAG", "1", 1);
+         else unsetenv("SHENG_DIAG");
++        // The render server's long fragment shaders, for ir3_disasm on the Mac (turnip-shader-dump.patch), beside its frames.trace.
++        if (bootArgSet("m2v-shaderdump=1") && nativeIsRenderServer()) {
++            const char *dump = "/private/var/mobile/Library/Caches/com.apple.backboardd/m2v/shaders";
++            mkdir("/private/var/mobile/Library/Caches/com.apple.backboardd/m2v", 0755);
++            mkdir(dump, 0755);
++            setenv("TU_SHADER_DUMP", dump, 1);
++        } else unsetenv("TU_SHADER_DUMP");
+         if (bootArgSet("gpu-trace=1")) setenv("SHENG_GPU_TRACE", "1", 1);
+         else unsetenv("SHENG_GPU_TRACE");
+         // metal-flow=1 enables the lowering thread, commit submission and the warm pass; =0 states the default. Either logs the FL counts
+@@ -363,9 +421,58 @@ static id deviceForPort(unsigned port) {
+         else if (bootArgSet("metal-flow=1")) setenv("NATIVE_METAL_FLOW", "1", 1);
+         else unsetenv("NATIVE_METAL_FLOW");
+         if (bootArgSet("wallpaper-freeze=1")) setenv("NATIVE_METAL_FREEZE_WALLPAPER", "1", 1);
++        // m2v-rasterorder=lean and m2v-dontcare=discard: bridge patch 0041's switches (2026-12-16), each read once, at the runtime's first use.
++        if (bootArgSet("m2v-rasterorder=lean")) setenv("M2V_RASTER_ORDER", "lean", 1);
++        else unsetenv("M2V_RASTER_ORDER");
++        if (bootArgSet("m2v-dontcare=discard")) setenv("M2V_DONT_CARE", "discard", 1);
++        else unsetenv("M2V_DONT_CARE");
++        // m2v-gmemdrop=N (2026-12-17, turnip-gmem-drop-unwritten.patch): which passes that read input attachments may leave
++        // unwritten attachments out of GMEM: 0 none (default), 1 all, 3 all without repatching the GMEM input descriptors,
++        // 4 full-screen ones only. Read by Turnip at its first render pass end.
++        if (bootArgSet("m2v-gmemdrop=1")) setenv("TU_GMEM_DROP_INPUTS", "1", 1);
++        else if (bootArgSet("m2v-gmemdrop=3")) setenv("TU_GMEM_DROP_INPUTS", "3", 1);
++        else if (bootArgSet("m2v-gmemdrop=4")) setenv("TU_GMEM_DROP_INPUTS", "4", 1);
++        else if (bootArgSet("m2v-gmemdrop=5")) setenv("TU_GMEM_DROP_INPUTS", "5", 1);  // full-screen passes only
++        else if (bootArgSet("m2v-gmemdrop=6")) setenv("TU_GMEM_DROP_INPUTS", "6", 1);  // 5 + loaded, unwritten targets
++        else if (bootArgSet("m2v-gmemdrop=7")) setenv("TU_GMEM_DROP_INPUTS", "7", 1);  // 5 + drops predicted at pass begin
++        else if (bootArgSet("m2v-gmemdrop=8")) setenv("TU_GMEM_DROP_INPUTS", "7", 1);  // 7 + many-draw passes untiled, below
++        else unsetenv("TU_GMEM_DROP_INPUTS");
++        // turnip-sysmem-many-draws.patch (2026-12-21): passes of 64 draws or more over many bins render in system memory.
++        if (bootArgSet("m2v-gmemdrop=8")) setenv("TU_SYSMEM_DRAWS", "64", 1);
++        else unsetenv("TU_SYSMEM_DRAWS");
++        // m2v-half=relaxed: translator patch 0042's switch (2026-12-16), half arithmetic in 16-bit registers; read as the device opens.
++        if (bootArgSet("m2v-half=relaxed")) setenv("M2V_HALF", "relaxed", 1);
++        else unsetenv("M2V_HALF");
++        // metal-archive=empty: an Apple binary archive the runtime can't read loads as an empty one (the frontend's
++        // newBinaryArchiveWithDescriptor:, 2026-12-17), so RenderBox's archive precondition holds.
++        if (bootArgSet("metal-archive=empty")) setenv("NB_ARCHIVE_EMPTY", "1", 1);
++        else unsetenv("NB_ARCHIVE_EMPTY");
+         // log-gpu=1: the GPU stack's log lines (NSLog, the pipeline journal); off without it.
+         if (bootArgSet("log-gpu=1")) setenv("SHENG_LOG_GPU", "1", 1);
+         else unsetenv("SHENG_LOG_GPU");
++        // metal-dump=icon (2026-12-18, the blank Settings icons): in iconservicesagent only, the frontend's command-buffer dump
++        // (NATIVE_METAL_DUMP_CB: each of its first 400 command buffers' passes and draws, then every target's channel ranges and a
++        // brightness grid) with its standard error carried into the unified log line by line, as a daemon's goes nowhere: whether
++        // the icons it generates through RenderBox come out of the GPU empty.
++        if (bootArgSet("metal-dump=icon") && !strcmp(getprogname(), "iconservicesagent")) {
++            setenv("NATIVE_METAL_DUMP_CB", "1:400", 1);
++            setenv("NMB_LOG_STDERR", "1", 1);  // the bridge's refusals too
++            static int pipeEnds[2];
++            if (pipe(pipeEnds) == 0 && dup2(pipeEnds[1], STDERR_FILENO) >= 0) {
++                setvbuf(stderr, nullptr, _IOLBF, 0);
++                pthread_t reader;
++                if (pthread_create(&reader, nullptr, [](void *) -> void * {
++                        FILE *in = fdopen(pipeEnds[0], "r");
++                        char line[1024];
++                        while (in && fgets(line, sizeof line, in)) {
++                            line[strcspn(line, "\n")] = 0;
++                            os_log(OS_LOG_DEFAULT, "s9dump %{public}s", line);
++                        }
++                        return nullptr;
++                    }, nullptr) == 0)
++                    pthread_detach(reader);
++            }
++        }
+ #if TARGET_OS_OSX
+         // macOS: Turnip opens the accelerator by class (AGXAccelerator here); the display takes plain rows (no Apple framebuffer or IOSurface
+         // compression). The runtime keeps its default block size: the virtual-machine board shrank it for a 512 MiB GPU pool, which this
+@@ -447,7 +554,23 @@ static id deviceForPort(unsigned port) {
+         setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
+ #if !TARGET_OS_OSX
+         // The stored option values and the framebuffer branch are addresses of iPadOS 27's QuartzCore (24A446).
+-        if (void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
++        // Only on that build: the addresses are checked against CARenderServerStart's unslid address, read from QuartzCore's own
++        // header. On another one the derived slide is wrong, the three writes land on unrelated data and the reader below reads an
++        // unmapped page (S9+ iOS 27.2.1 24B156, m4-ios27-g4f: backboardd died of SIGBUS in that reader every 30 s with Metal published).
++        void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart");
++        // iOS 27.2.1 24B156 (S9+): CA::WindowServer::IOMFBDisplay::framebuffer_pixel_format (0x18434cff4) returns RGhA whenever
++        // CADeviceIsVirtualized is set: `tbnz w8, #0` at 0x18434d0e4 (the same word as 24A446's) skips the BGRA and compression choice.
++        // Every frame was then 8 bytes a pixel, which the display pipes cannot fetch, so each one cost a GPU conversion (~28 ms) and
++        // never went to direct scanout: the scroll lag. fb-bgra=1 makes only that branch a NOP in the render server, as on 24A446.
++        if (start && isQuartzCoreBuild(start, 0x1845ce544) && !strcmp(getprogname(), "backboardd") && bootArgSet("fb-bgra=1")) {
++            const uintptr_t slide = (uintptr_t)ptrauth_strip(start, ptrauth_key_function_pointer) - 0x1845ce544;
++            gpu->mark(patchFramebufferBranch(0x18434d0e4 + slide));
++        }
++        if (start && !isQuartzCore24A446(start)) {
++            gpu->mark(0x6EFF);
++            start = nullptr;
++        }
++        if (start) {
+             const uintptr_t slide = (uintptr_t)ptrauth_strip(start, ptrauth_key_function_pointer) - 0x1846dce88;
+             const float one = 1.0f, never = 1e30f;
+             gpu->mark(writeTask(0x1e7021014 + slide, &one, sizeof one) ? 0x6E01 : 0x6EF1);
+@@ -649,6 +772,7 @@ - (id)initWithAcceleratorPort:(unsigned)port {
+     static bool attempted;
+     if (attempted) return nil;
+     attempted = true;
++    if (!publish::testAllowedHere()) return nil;
+     // The test runs on its own thread: a kernel call that never returns (int-042: BoFree) then stalls that thread only, not SpringBoard's
+     // main thread (the UI froze with the test running inline).
+     // The discovery code releases the accelerator port as soon as this returns nil, which is before the test thread has started: the first
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 33118d52381d3c95c62468df33ee421111de4545..9b170221daceda9a4e576318b95b6d7debe8b71b 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -352,9 +352,16 @@ static void traceStartWriter() {
+   int fd=-1;
+   static const char *const paths[]={"/private/var/mobile/Library/Caches/com.apple.backboardd/m2v/frames.trace","/private/var/root/Library/Caches/com.apple.backboardd/m2v/frames.trace"};
+   uint32_t written=0;
+-  struct PassRec {uint64_t ns;uint32_t seq;uint16_t width,height;uint8_t mode,colors,flags,swap;uint16_t draws,format;uint32_t kpx;uint64_t gpuBegin,gpuEnd;uint16_t fsInstrs,fsTex,fsSy,fsSs;int8_t fsWaves,fsRegs;uint8_t samples,ds;uint32_t bandwidth,verts,fsHash;};
++  struct PassRec {uint64_t ns;uint32_t seq;uint16_t width,height;uint8_t mode,colors,flags,swap;uint16_t draws,format;uint32_t kpx;uint64_t gpuBegin,gpuEnd;uint16_t fsInstrs,fsTex,fsSy,fsSs;int8_t fsWaves,fsRegs;uint8_t samples,ds;uint32_t bandwidth,verts,fsHash,samplesPassed;uint16_t bins;uint8_t fsOutputs,pad;};
+   struct SubRec {uint64_t ns;uint32_t seq,fence,syncWaitUs,callUs,spaceWaitUs;uint16_t busy;uint8_t chunks,buffers;};
+-  static_assert(sizeof(PassRec)==72 && sizeof(SubRec)==32,"turnip ring records");
++  static_assert(sizeof(PassRec)==80 && sizeof(SubRec)==32,"turnip ring records");
++  // Turnip's per-draw timing of big passes (tu_draw_ring_read, turnip-draw-times.patch)
++  struct DrawRec {int16_t vx,vy,vw,vh,sx,sy;uint16_t sw,sh;uint32_t verts,fsHash;uint16_t fsInstrs;uint8_t fsTex,blend;uint32_t misc,gpuNs;
++   uint8_t outMask,attCount,writeEnables,rpColors;uint32_t calMap,mrtNote;};   // the last three words: turnip-draw-outputs.patch
++  struct DrawPass {uint64_t ns;uint32_t slot,passSeq;uint16_t timed,draws;uint32_t pad;DrawRec d[31];};
++  static_assert(sizeof(DrawRec)==48 && sizeof(DrawPass)==24+48*31,"turnip draw ring records");
++  uint32_t (*drawRead)(uint32_t,DrawPass *,uint32_t,uint32_t *)=nullptr;
++  uint32_t drawFrom=0;
+   uint32_t passFrom=0,subFrom=0;
+   void *turnip=nullptr;
+   uint32_t (*passRead)(uint32_t,PassRec *,uint32_t,uint32_t *)=nullptr;
+@@ -372,6 +379,7 @@ static void traceStartWriter() {
+      passRead=(uint32_t (*)(uint32_t,PassRec *,uint32_t,uint32_t *))dlsym(turnip,"tu_pass_ring_read");
+      subRead=(uint32_t (*)(uint32_t,SubRec *,uint32_t,uint32_t *))dlsym(turnip,"tu_darwin_submit_ring_read");
+      copyStats=(void (*)(uint64_t *))dlsym(turnip,"tu_copy_row_stats");
++     drawRead=(uint32_t (*)(uint32_t,DrawPass *,uint32_t,uint32_t *))dlsym(turnip,"tu_draw_ring_read");
+     }
+    }
+    if(render && !header) {
+@@ -401,6 +409,8 @@ static void traceStartWriter() {
+        detail.c=(uint8_t)p.fsWaves|(uint32_t)(uint8_t)p.fsRegs<<8|(uint32_t)p.samples<<16|(uint32_t)p.ds<<24;
+        detail.d=p.bandwidth;detail.tid=p.verts;
+        detail.cpu0=p.fsHash;   // the heaviest fragment shader's tu_hash32, joined to the pipeline log's names
++       // t2 the fragments the pass drew (the RB's sample counter across it), cpu1 its GMEM bins | most colour outputs << 16
++       detail.t2=p.samplesPassed;detail.cpu1=p.bins|(uint32_t)p.fsOutputs<<16|(uint32_t)p.pad<<24;
+        tracePush(detail);
+       }
+       passFrom=p.seq+1;
+@@ -409,6 +419,40 @@ static void traceStartWriter() {
+     }
+    }
+    if(!render)continue;   // the submissions, stages and file are the render server's
++   // type 23, one timed draw of a pass of a million pixels or more: t0 the pass's first draw (us), t1 the pass's seq (type 7), t2 the
++   // draw's GPU time in ns over all bins (it ran alone: Turnip idles the GPU around it), t3 the timing slot, idx misc (fs outputs |
++   // highest GPR << 8 | waves << 16), a draw index | draws timed << 8 | the pass's draws << 16, b viewport x | y << 16, c viewport
++   // width | height << 16, d scissor x | y << 16, tid scissor width | height << 16, cpu0 fs hash, cpu1 vertices, tid2 fs instructions |
++   // texture fetches << 16 | blend << 24 (bit 0 on, bits 4-7 write mask). Read 300 ms after the pass's first draw. (tracePush overwrites
++   // idx, so misc goes in type 24.) Type 24 follows each type 23, where the draw's colour goes: t0, t1, t3 as type 23's, a draw index,
++   // b misc, c the FS's written FRAG_RESULT_DATAn locations | blend attachment count << 8 | colour write enables << 16 | the pass's colour
++   // attachments | blend from the pipeline << 7, << 24, d the colour attachment location map (4 bits each, 0xf unused), tid the bound
++   // blend draw state's MRT note (MRT_CNTL count | uncapped << 4 | FS cap << 8 (0xf unknown) | alpha to coverage << 12; ~0 not noted).
++   if(drawRead) {
++    static DrawPass passes[4];uint32_t newest=0;
++    for(;;) {
++     const uint32_t n=drawRead(drawFrom,passes,4,&newest);
++     const uint64_t ripe=nowUs()-300000;
++     uint32_t taken=0;
++     for(uint32_t i=0;i<n && passes[i].ns/1000<=ripe;i++,taken++) {
++      const DrawPass &p=passes[i];
++      for(uint32_t k=0;k<p.timed && k<31;k++) {
++       const DrawRec &d=p.d[k];
++       TraceRec rec={};rec.type=23;rec.idx=d.misc;rec.t0=p.ns/1000;rec.t1=p.passSeq;rec.t2=d.gpuNs;rec.t3=p.slot;
++       rec.a=k|(uint32_t)p.timed<<8|(uint32_t)p.draws<<16;
++       rec.b=(uint16_t)d.vx|(uint32_t)(uint16_t)d.vy<<16;rec.c=(uint16_t)d.vw|(uint32_t)(uint16_t)d.vh<<16;
++       rec.d=(uint16_t)d.sx|(uint32_t)(uint16_t)d.sy<<16;rec.tid=d.sw|(uint32_t)d.sh<<16;
++       rec.cpu0=d.fsHash;rec.cpu1=d.verts;rec.tid2=d.fsInstrs|(uint32_t)d.fsTex<<16|(uint32_t)d.blend<<24;
++       tracePush(rec);
++       TraceRec out={};out.type=24;out.t0=rec.t0;out.t1=rec.t1;out.t3=rec.t3;out.a=k;out.b=d.misc;
++       out.c=d.outMask|(uint32_t)d.attCount<<8|(uint32_t)d.writeEnables<<16|(uint32_t)d.rpColors<<24;out.d=d.calMap;out.tid=d.mrtNote;
++       tracePush(out);
++      }
++      drawFrom=p.slot+1;
++     }
++     if(n<4 || taken<n)break;
++    }
++   }
+    if(subRead) {
+     SubRec recs[64];uint32_t newest=0;
+     for(;;) {
+@@ -623,11 +667,28 @@ static void logTexture(const char *kind,MTLTextureDescriptor *d,IOSurfaceRef sur
+ __attribute__((weak)) volatile uint32_t native_prime_libraries_skipped;  // other GPUs' driver bundles (whole system) or not loaded here
+ __attribute__((weak)) volatile uint32_t native_prime_scope;              // 0 no pass yet, 1 loaded bundles only, 2 the whole system
+ }
++// NATIVE_METAL_DUMP_CB: every texture asked of an IOSurface, made (step 0) or refused at a step, with where its pixels lie: a client whose
++// texture comes back nil may go on without it and say nothing (2026-12-19, CoreImage in iconservicesagent: icons without their symbol).
++static void dumpSurface(uint32_t step,IOSurfaceRef surface,MTLTextureDescriptor *d) {
++ static const bool on=getenv("NATIVE_METAL_DUMP_CB") && !getenv("NATIVE_METAL_DUMP_ONLY");
++ if(!on)return;
++ fprintf(stderr,"native-metal dump surface: %s step %u: %lux%lu f%lu usage %lx | surface %u %zux%zu planes %zu base %p row %zu bytes %zu page %d\n",
++         step?"REFUSED":"made",step,d?(unsigned long)d.width:0,d?(unsigned long)d.height:0,d?(unsigned long)d.pixelFormat:0,
++         d?(unsigned long)d.usage:0,surface?IOSurfaceGetID(surface):0,surface?IOSurfaceGetWidth(surface):0,surface?IOSurfaceGetHeight(surface):0,
++         surface?IOSurfaceGetPlaneCount(surface):0,surface?IOSurfaceGetBaseAddress(surface):nullptr,surface?IOSurfaceGetBytesPerRow(surface):0,
++         surface?IOSurfaceGetAllocSize(surface):0,getpagesize());
++}
+ static void refuseSurface(uint32_t step,IOSurfaceRef surface,MTLTextureDescriptor *d,NSUInteger plane,uint64_t offset,uint64_t row) {
+  gSurfaceRefusals++;
+  SurfaceRefusal r={step,surface?IOSurfaceGetPixelFormat(surface):0,surface?(uint32_t)IOSurfaceGetPlaneCount(surface):0,(uint32_t)plane,
+                    d?(uint32_t)d.pixelFormat:0,offset,row,surface?IOSurfaceGetAllocSize(surface):0,d?d.width:0,d?d.height:0,
+                    surface?IOSurfaceGetWidth(surface):0,surface?IOSurfaceGetHeight(surface):0,textureRotation(d),textureFlag(d,"framebufferOnly")};
++ dumpSurface(step,surface,d);
++ // A process's first refusals go to the system log: a client whose texture comes back nil rarely says why (2026-12-23, landscape).
++ static std::atomic<unsigned> told{0};
++ if(told.fetch_add(1)<4)os_log(OS_LOG_DEFAULT,"NativeAdrenoMetal surface refused at step %u: %llux%llu f%u rotation %llu over %llux%llu row %llu: %{public}s",
++  step,(unsigned long long)r.width,(unsigned long long)r.height,r.pixelFormat,(unsigned long long)r.rotation,(unsigned long long)r.surfaceWidth,
++  (unsigned long long)r.surfaceHeight,(unsigned long long)r.row,step==5?nmb_last_error():"");
+  std::lock_guard<std::mutex> lock(gProblemLock);gSurfaceLastRefusal=r;
+ }
+ static void noteFormat(uint32_t format,bool made) {
+@@ -1041,10 +1102,10 @@ - (void)replacePvrtcRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSU
+ @property(nonatomic,strong) id<MTLTexture> parent;
+ @property(nonatomic,strong) id<MTLHeap> parentHeap;
+ @property(nonatomic) NSUInteger heapOffset;
+-@property(nonatomic) BOOL counted;   // its surface counted in use (countUse)
+-- (void)countUse;
+ @end
+-// The render server counts the surfaces it textures in use while the textures live (countUse).
++// The render server counts a surface in use while a command buffer that names a texture on it runs (purgeHold:), as Apple's drivers do.
++// Not while the texture lives: QuartzCore caches the textures of an image queue's surfaces, and the queue's owner reuses a surface only
++// once nobody counts it (IOSurfaceIsInUse), so Camera's preview stopped after its pool of nine.
+ static const bool gCountsSurfaceUse=nativeIsRenderServer();
+ // A no-copy import keeps its pages until the runtime frees it, which can be after the buffer object goes (a command buffer still using
+ // it). The owner's release (Metal's deallocator, an IOSurface's mapping) waits for that, as Metal's does: run earlier, the owner could
+@@ -1329,10 +1390,28 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
+  }
+  return true;
+ }
++// NATIVE_METAL_DUMP_CB, the CPU side (2026-12-19, the Settings icons that lose their symbol): what the CPU hands a small texture, or
++// reads back from one, as it happens: the share of its bytes that are not zero, so an upload lost on the way to the GPU can be told
++// from pixels that were empty when they came.
++static void dumpCpu(const char *what,NBTexture *texture,const void *bytes,NSUInteger row,NSUInteger rows) {
++ static const bool on=getenv("NATIVE_METAL_DUMP_CB") && !getenv("NATIVE_METAL_DUMP_ONLY");
++ if(!on)return;
++ const NmbTextureDescriptor d=texture.descriptor;
++ if(d.width>256 || d.height>256)return;
++ size_t lit=0;const size_t length=bytes?(size_t)row*rows:0;
++ for(size_t i=0;i<length;i++)lit+=((const uint8_t *)bytes)[i]!=0;
++ fprintf(stderr,"native-metal dump cpu: %s texture %p %s %llux%llu f%llu usage %llx options %llx, row %lu rows %lu: %zu of %zu bytes not zero\n",what,
++         (__bridge const void *)texture,texture.label.length?texture.label.UTF8String:"-",(unsigned long long)d.width,(unsigned long long)d.height,
++         (unsigned long long)d.format,(unsigned long long)d.usage,(unsigned long long)d.options,(unsigned long)row,(unsigned long)rows,lit,length);
++}
+ @implementation NBTexture {
+  uint8_t _purgeCounted;   // as NBBuffer's
+ }
+-- (BOOL)purgeHold:(BOOL)hold {if(hold)return nmb_texture_hold(_handle);nmb_texture_unhold(_handle);return NO;}
++- (BOOL)purgeHold:(BOOL)hold {
++ if(_surface && gCountsSurfaceUse){if(hold)IOSurfaceIncrementUseCount(_surface);else IOSurfaceDecrementUseCount(_surface);}
++ if(hold)return nmb_texture_hold(_handle);
++ nmb_texture_unhold(_handle);return NO;
++}
+ - (NSUInteger)allocatedSize {return nmb_texture_allocated_size(_handle);}
+ - (BOOL)isAliasable {return nmb_texture_is_aliasable(_handle);}
+ - (void)makeAliasable {if(!nmb_texture_make_aliasable(_handle))NBLOG(@"native-metal: texture makeAliasable: %@",lastError());}
+@@ -1343,11 +1422,10 @@ - (MTLTextureSwizzleChannels)swizzle {
+ - (void)dealloc {
+  DetailSpan timing(5,(uintptr_t)_handle);
+  if(_purgeCounted)countPurgeable(_purgeCounted,0,nmb_texture_allocated_size(_handle));
+- nmb_texture_release(_handle);if(_surface){if(_counted)IOSurfaceDecrementUseCount(_surface);CFRelease(_surface);}
++ nmb_texture_release(_handle);if(_surface)CFRelease(_surface);
+  // What it was made of (a viewed texture, a buffer, a heap) may be discarded now: the age timer runs again if that waits for it.
+  if(_parent || _parentHeap || _buffer)armPurgeAge();
+ }
+-- (void)countUse {if(_surface && !_counted && gCountsSurfaceUse){IOSurfaceIncrementUseCount(_surface);_counted=YES;}}
+ - (MTLTextureType)textureType {return (MTLTextureType)_descriptor.type;}
+ - (MTLPixelFormat)pixelFormat {return (MTLPixelFormat)(_pvrtc?_pvrtc:_descriptor.format);}
+ - (NSUInteger)width {return _descriptor.width;}
+@@ -1377,7 +1455,7 @@ - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state {
+  if(!handle){NBLOG(@"native-metal: texture view refused: %@",lastError());return nil;}
+  NBTexture *view=[NBTexture new];view.handle=handle;NmbTextureDescriptor descriptor;nmb_texture_describe(handle,&descriptor);view.descriptor=descriptor;
+  view.parent=(id<MTLTexture>)self;view.buffer=_buffer;view.offset=_offset;view.rowBytes=_rowBytes;
+- if(_surface){view.surface=(IOSurfaceRef)CFRetain(_surface);[view countUse];}
++ if(_surface){view.surface=(IOSurfaceRef)CFRetain(_surface);}
+  return (id<MTLTexture>)view;
+ }
+ - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format {
+@@ -1408,7 +1486,9 @@ - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteg
+    _pvrtc==160 || _pvrtc==161 || _pvrtc==164 || _pvrtc==165)];
+   return;
+  }
+- if(!nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length))NBLOG(@"native-metal: replaceRegion refused: %@",lastError());
++ const bool replaced=nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length);
++ dumpCpu(replaced?"replaceRegion":"replaceRegion REFUSED",self,bytes,row,r.size.height);
++ if(!replaced)NBLOG(@"native-metal: replaceRegion refused: %@",lastError());
+ }
+ - (void)replacePvrtcRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)bytes length:(size_t)length {
+  const bool twoBit=_pvrtc==160 || _pvrtc==161 || _pvrtc==164 || _pvrtc==165,alpha=_pvrtc>=164;
+@@ -1426,7 +1506,9 @@ - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level withBytes:(cons
+ - (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice {
+  const uint64_t region[6]={r.origin.x,r.origin.y,r.origin.z,r.size.width,r.size.height,r.size.depth};
+  const uint64_t length=(r.size.depth>1?image*(r.size.depth-1):0)+row*r.size.height;
+- if(!nmb_texture_get_bytes(_handle,bytes,row,image,length,region,level,slice))NBLOG(@"native-metal: getBytes refused: %@",lastError());
++ const bool got=nmb_texture_get_bytes(_handle,bytes,row,image,length,region,level,slice);
++ dumpCpu(got?"getBytes":"getBytes REFUSED",self,bytes,row,r.size.height);
++ if(!got)NBLOG(@"native-metal: getBytes refused: %@",lastError());
+ }
+ - (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)row fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level {
+  [self getBytes:bytes bytesPerRow:row bytesPerImage:row*r.size.height fromRegion:r mipmapLevel:level slice:0];
+@@ -1833,7 +1915,12 @@ @interface NBComputePipeline : NBObject
+ @end
+ @implementation NBComputePipeline
+ - (void)dealloc {DetailSpan timing(10,(uintptr_t)_handle);nmb_compute_pipeline_release(_handle);}
+-- (NSUInteger)maxTotalThreadsPerThreadgroup {return nmb_compute_pipeline_max_threads(_handle);}
++- (NSUInteger)maxTotalThreadsPerThreadgroup {
++ // NATIVE_METAL_CS_MAX (the plugin's metal-cs-max= boot argument): a cap on what the pipeline reports
++ static const NSUInteger cap=[]{const char *v=getenv("NATIVE_METAL_CS_MAX");return v?(NSUInteger)strtoul(v,nullptr,0):(NSUInteger)0;}();
++ const NSUInteger n=nmb_compute_pipeline_max_threads(_handle);
++ return cap&&n>cap?cap:n;
++}
+ - (NSUInteger)threadExecutionWidth {return nmb_compute_pipeline_execution_width(_handle);}
+ @end
+ @interface NBRenderPipeline : NBObject
+@@ -2197,6 +2284,10 @@ void run() {
+  std::deque<EncodeBatch *> batches;
+  std::vector<EncodeBatch *> spare;
+  uint64_t queued=0,done=0;
++ // The lowest batch serial a drain waits for (UINT64_MAX: none waits). The thread wakes the drains only as `done` reaches it, not after
++ // every batch: woken per batch, CoreAnimation's render thread came back to sleep once per batch still queued ahead of its target, and
++ // each wake cost the encoding thread a broadcast (pthread_cond_broadcast, ~10 % of its samples in UniXNU-s9plus m4-ios27-prof60b).
++ uint64_t wakeAt=UINT64_MAX;
+ };
+ static thread_local bool tOnEncodeThread;
+ static thread_local EncodeBatch *tBatch;
+@@ -2234,7 +2325,8 @@ static void encodeAdoptReference() {
+     batchStage(batch->serial,2,batch->enqueuedUs,tasks,depth);
+     @autoreleasepool {batch->run();}
+     batchStage(batch->serial,3,batch->enqueuedUs,tasks,depth);tEncodeBatchId=0;
+-    lock.lock();t.spare.push_back(batch);t.done++;t.idle.notify_all();
++    lock.lock();t.spare.push_back(batch);t.done++;
++    if(t.done>=t.wakeAt){t.wakeAt=UINT64_MAX;t.idle.notify_all();}
+    }
+    return nullptr;
+   },t);
+@@ -2273,7 +2365,11 @@ static void encodeDrain() {
+  EncodeThread &t=encodeThread();
+  std::unique_lock<std::mutex> lock(t.lock);
+  const uint64_t target=t.queued;
+- t.idle.wait(lock,[&]{return t.done>=target;});
++ while(t.done<target) {
++  // Woken with its target not reached (another drain's was lower), it names its own again.
++  t.wakeAt=std::min(t.wakeAt,target);
++  t.idle.wait(lock);
++ }
+ }
+ template<class F> struct TracedEncodeCall {
+  std::optional<F> work;const char *label;uint32_t line;uint64_t id,command,parent,queued;
+@@ -2471,6 +2567,23 @@ - (void)texture:(id<MTLTexture>)texture index:(NSUInteger)index stage:(uint32_t)
+   dumpNote(_commandBuffer,_commandBuffer.dumpTargets,texture,0,0,
+            [NSString stringWithFormat:@"kernel %u texture %lu",_commandBuffer.dumpKernels,(unsigned long)index]);
+   if(_commandBuffer.dumpTargets.count>before)[_dumpEntries addObject:_commandBuffer.dumpTargets.lastObject];
++ } else if(texture && stage!=1 && texture.width<=256 && texture.height<=256 && dumpMaybe(_commandBuffer)) {
++  // A small texture a kernel reads, or a CGImage's a fragment samples: the CPU's bytes as it is bound, and the GPU's after the buffer.
++  const bool kernel=stage==0;
++  if(kernel || [texture.label containsString:@"cgimage"]) {
++   NBTexture *source=(NBTexture *)texture;
++   const uint8_t *bytes=source.surface?(const uint8_t *)IOSurfaceGetBaseAddress(source.surface):
++                        source.buffer?(const uint8_t *)[(id<MTLBuffer>)source.buffer contents]+source.offset:nullptr;
++   const NSUInteger row=source.surface?IOSurfaceGetBytesPerRow(source.surface):source.rowBytes;
++   const size_t held=source.surface?IOSurfaceGetAllocSize(source.surface):
++                     source.buffer && [(id<MTLBuffer>)source.buffer length]>source.offset?[(id<MTLBuffer>)source.buffer length]-source.offset:0;
++   const NSUInteger rows=bytes && row?std::min<NSUInteger>(texture.height,held/row):0;
++   dumpCpu(source.surface?"bound, over a surface:":source.buffer?"bound, over a buffer:":"bound, its own memory:",source,bytes,row,rows);
++   if(!_commandBuffer.dumpTargets)_commandBuffer.dumpTargets=[NSMutableArray array];
++   dumpNote(_commandBuffer,_commandBuffer.dumpTargets,texture,0,0,
++            [NSString stringWithFormat:@"%@ source %lu @%p",kernel?[NSString stringWithFormat:@"kernel %u",_commandBuffer.dumpKernels]:
++             [NSString stringWithFormat:@"pass %u",_commandBuffer.dumpPasses],(unsigned long)index,(__bridge const void *)texture]);
++  }
+  }
+  if(texture){[_commandBuffer own:texture];}
+  [self dumpBind:texture index:index stage:stage+4];
+@@ -2852,6 +2965,10 @@ - (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)o sourceBytesPe
+   [(NBTexture *)d replacePvrtcRegion:MTLRegionMake2D(dO.x,dO.y,z.width,z.height) mipmapLevel:level slice:slice withBytes:contents+o length:std::min(want,have)];
+   return;
+  }
++ if(dumpMaybe(self.commandBuffer)) {
++  const uint8_t *contents=(const uint8_t *)[s contents];const size_t held=[s length]>o?[s length]-o:0;
++  dumpCpu("copyFromBuffer",(NBTexture *)d,contents?contents+o:nullptr,row,contents && row?std::min<NSUInteger>(z.height,held/row):0);
++ }
+  const std::array<uint64_t,3> size={z.width,z.height,z.depth},b={dO.x,dO.y,dO.z};
+  ENCODE([self check:nmb_blit_buffer_to_texture(self.handle,[(NBBuffer *)s handle],o,row,image,size.data(),[(NBTexture *)d handle],slice,level,b.data())
+                 what:"copyFromBuffer:toTexture:"]);
+@@ -4236,11 +4353,13 @@ - (NSUInteger)gpuCoreCount {return 8;}
+ - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)format {
+  return ((NSUInteger (*)(id,SEL,NSUInteger))objc_msgSend)(self,sel_registerName("minimumLinearTextureAlignmentForPixelFormat:"),format);
+ }
+-// SPI: the row alignment a read-only texture over an IOSurface needs. Answered unasked it was 0 (a divisor for its callers); the linear
+-// texture alignment of the widest common format is the same rule this GPU applies to any linear image.
+-- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes {
+- return ((NSUInteger (*)(id,SEL,NSUInteger))objc_msgSend)(self,sel_registerName("minimumLinearTextureAlignmentForPixelFormat:"),MTLPixelFormatRGBA16Float);
+-}
++// SPI: the row alignment a texture over an IOSurface needs, read only or written. The runtime takes a surface's rows at any multiple of 16
++// (metal2vulkan's PrivateCount::IosurfaceTextureAlignmentBytes): in place where the GPU's own pitch allows, else through an image of its
++// own, copied in before the commands that use it and back after those that write it. Answered with the GPU's pitch (64) the read-only one
++// made CoreImage skip, without an error, every surface whose rows are a multiple of 32 only (a 40-texel BGRA8 surface: 160 bytes), and
++// Settings' icons of those sizes lost their symbol (2026-12-19).
++- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes {return 16;}
++- (NSUInteger)iosurfaceTextureAlignmentBytes {return 16;}
+ - (uint64_t)registryID {return gRegistryID;}
+ - (NSUInteger)maxBufferLength {return nmb_device_max_buffer_length(gDevice);}
+ - (BOOL)hasUnifiedMemory {return YES;}
+@@ -4423,7 +4542,8 @@ - (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)d isHeapOrBufferBac
+  NBTexture *texture=planes>=2?textureOnSurface(buffer,d,surface,plane,start-(uintptr_t)base,row):textureOnBuffer(buffer,d,start-(uintptr_t)base,row,true);
+  if(!texture){refuseSurface(5,surface,d,plane,start-(uintptr_t)base,row);return nil;}
+  if(gLogTextures)logTexture("iosurface",d,surface,plane,base,start-(uintptr_t)base,row,texture!=nil);
+- gSurfaceTextures++;texture.surface=(IOSurfaceRef)CFRetain(surface);[texture countUse];return (id<MTLTexture>)texture;
++ dumpSurface(0,surface,d);
++ gSurfaceTextures++;texture.surface=(IOSurfaceRef)CFRetain(surface);return (id<MTLTexture>)texture;
+ }
+ - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
+  const void *bytes=nullptr;size_t size=0;dispatch_data_t mapped=dispatch_data_create_map(data,&bytes,&size);
+@@ -4684,6 +4804,13 @@ - (id)newPipelineLibraryWithFilePath:(NSString *)path error:(NSError **)error {
+ - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
+  if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
+  NmbBinaryArchive *handle=nmb_binary_archive_new(gDevice,d.url?d.url.fileSystemRepresentation:nullptr);
++ // metal-archive=empty (2026-12-17, icon8): Apple's own archives (RenderBox's archive.metallib, IconRendering's binary.metallib) are
++ // not the runtime's format, so loading them failed and RenderBox logged a precondition failure. Metal loads an archive made for
++ // another GPU and only misses at lookup; an existing file the runtime can't read becomes an empty archive, whose lookups miss too.
++ if(!handle && d.url && getenv("NB_ARCHIVE_EMPTY") && [[NSFileManager defaultManager] fileExistsAtPath:d.url.path]){
++  NBLOG(@"native-metal: binary archive %@ unreadable (%@): an empty archive in its place",d.url.path,lastError());
++  handle=nmb_binary_archive_new(gDevice,nullptr);
++ }
+  if(!handle)return failWith<id<MTLBinaryArchive>>(error,@"binary archive",nil);
+  NBBinaryArchive *archive=[NBBinaryArchive new];archive.handle=handle;if(error)*error=nil;return (id<MTLBinaryArchive>)archive;
+ }
+@@ -4738,10 +4865,24 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
+ static NSUInteger countArgAnswer(id,SEL cmd,NSUInteger arg) {return (NSUInteger)askAnswer(cmd,arg);}
+ static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!=0;}
+ static BOOL (*gFamilyAnswer)(id,SEL,NSInteger);
++// Whether a return address lies in RenderBox, by call site: dladdr also looks for the nearest symbol, a linear walk of the image's
++// symbol table, and backboardd asked this on every frame (prof3, s9prof=backboardd: dyld's findClosestDefinedSymbol was about 30 %
++// of the render thread's samples through Settings scrolls). Each slot holds an address with bit 0 set when it is RenderBox's; an
++// address that loses its slot to another is simply looked up again.
++static std::atomic<uintptr_t> gFamilyCallers[64];
++static bool callerInRenderBox(const void *address) {
++ const uintptr_t a=(uintptr_t)address&~(uintptr_t)1;
++ std::atomic<uintptr_t> &slot=gFamilyCallers[(a>>2)%64];
++ const uintptr_t seen=slot.load(std::memory_order_relaxed);
++ if(seen && (seen&~(uintptr_t)1)==a)return seen&1;
++ Dl_info caller;
++ const bool renderBox=dladdr(address,&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/");
++ slot.store(a|(renderBox?1:0),std::memory_order_relaxed);
++ return renderBox;
++}
+ static BOOL familyForCaller(id self,SEL _cmd,NSInteger family) {
+  if(family>=1003 && family<2000) {   // MTLGPUFamilyApple3 and up
+-  Dl_info caller;
+-  if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/"))return NO;
++  if(callerInRenderBox(__builtin_return_address(0)))return NO;
+  }
+  return gFamilyAnswer(self,_cmd,family);
+ }
+diff --git a/NativeMetalBridgePhase.h b/NativeMetalBridgePhase.h
+index 94b860af842748a60c608e49bff3359ab0fd67cf..23426d7bb46f7959f236a1f0c03516804964ee1f 100644
+--- a/NativeMetalBridgePhase.h
++++ b/NativeMetalBridgePhase.h
+@@ -149,6 +149,12 @@ static void run(Gpu &gpu, const char *turnipPath) {
+     if (!confstr(_CS_DARWIN_USER_CACHE_DIR, job->cache, sizeof job->cache - 16)) strlcpy(job->cache, "/tmp/", sizeof job->cache);
+     strlcat(job->cache, "m2v", sizeof job->cache);
+     mkdir(job->cache, 0700);
++    // S9+ iOS 27 (m4-ios27-g4b): no m2v appeared and the device failed with a ShaderCacheError, so a directory the host can't
++    // write runs the self-test without a kept cache (bridge patch 0007), as clientDevice already does.
++    if (access(job->cache, W_OK) != 0) {
++        setenv("METAL2VULKAN_SHADER_CACHE_OPTIONAL", "1", 1);
++        gpu.mark(0x65fc);
++    }
+     gGpu = &gpu;
+     gJob = job;
+     pthread_attr_t attr;
+@@ -183,6 +189,12 @@ static void run(Gpu &gpu, const char *turnipPath) {
+     else if (job->frontend.failed) snprintf(rest, room, " F%u %s", job->frontend.failed, job->frontend.first);
+     else snprintf(rest, room, " F0%s%s", job->missing[0] ? " " : "", job->missing[0] ? job->missing + 3 : "");
+     streamText7(gpu, text);
++    // The page keeps 64 characters; a failure's message usually runs longer, so its next part follows on a second line.
++    if (job->code && strlen(r.message) > 30) {
++        sleep(2);
++        snprintf(text, sizeof text, "M+ %s", r.message + 30);
++        streamText7(gpu, text);
++    }
+     const bool ok = !job->code && !r.compute_bad && !r.render_bad && !r.import_bad;
+     gpu.mark(ok ? 0x65f0 : 0x65f1);
+     if (!job->code) gpu.mark(job->frontendRan && !job->frontend.failed ? 0x66f0 : 0x66f1);
+diff --git a/PrimeShaders.h b/PrimeShaders.h
+index 6db8352485de69b1edb1b01b33d8681fd5882ade..1a98473bfd89dfccd6351c048007ec36fe8c70d7 100644
+--- a/PrimeShaders.h
++++ b/PrimeShaders.h
+@@ -232,8 +232,11 @@ static std::string imageUuid(const char *suffix) {
+ // cache (int-246: after a runtime change the Vulkan cache had 0 hits and 214 misses, while prime-done still listed every library), and
+ // Turnip's build, which keys its pipeline cache (int-249: 4099 misses after a Turnip rebuild). A change of either primes every library
+ // again; a plugin rebuild alone keeps what was finished.
++// M2V_HALF (m2v-half=relaxed, 2026-12-16) changes every translated shader too, so it ends the id when set: a toggle primes again.
+ static std::string buildId() {
+-    return std::string(nmb_runtime_build()) + "-" + imageUuid("/libvulkan_freedreno.dylib");
++    const char *half = getenv("M2V_HALF");
++    return std::string(nmb_runtime_build()) + "-" + imageUuid("/libvulkan_freedreno.dylib") +
++           (half && *half ? std::string("-half-") + half : std::string());
+ }
+ 
+ // A kernel that calls visible functions it does not define (`NeedsInput(LinkedFunction { symbol: "..." })`): link the library's function of
+diff --git a/README.md b/README.md
+index bcf1ae4827fef9ab57b56bf7beb9988db9883880..513b66ef7fae4cd17096b04b435f2c6f013db320 100644
+--- a/README.md
++++ b/README.md
+@@ -68,3 +68,5 @@ Slow encoding operations retain source lines and enqueue times. Completion handl
+ `python3 scripts/check-wallpaper-freeze-host.py` in the resolved tree checks real pixels, callbacks, concurrent parked submissions and process selection.
+ 
+ The macOS plugin entry (the IOGPUMetalDevice subclass), the layout of block-compressed textures and WindowServer's frame pacing options follow [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), the DroidVM port booted with UniXNU.
++
++`metal-only=NAME` limits the unpublished self-test (the user test, Turnip and the bridge check) to the process named NAME, for example `metal-only=backboardd`. Without it, every process that opens the accelerator runs the test at the same time.
+diff --git a/bridge/Cargo.lock b/bridge/Cargo.lock
+new file mode 100644
+index 0000000000000000000000000000000000000000..2dd0d83637e18e149585ea380bba5994cee9e9d8
+--- /dev/null
++++ b/bridge/Cargo.lock
+@@ -0,0 +1,332 @@
++# This file is automatically @generated by Cargo.
++# It is not intended for manual editing.
++version = 4
++
++[[package]]
++name = "adreno-metal-bridge"
++version = "0.1.0"
++dependencies = [
++ "libc",
++ "metal2vulkan",
++ "metal2vulkan-runtime",
++ "sha2 0.10.9",
++]
++
++[[package]]
++name = "ash"
++version = "0.38.0+1.3.281"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
++dependencies = [
++ "libloading",
++]
++
++[[package]]
++name = "block-buffer"
++version = "0.10.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
++dependencies = [
++ "generic-array",
++]
++
++[[package]]
++name = "block-buffer"
++version = "0.12.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
++dependencies = [
++ "hybrid-array",
++]
++
++[[package]]
++name = "cc"
++version = "1.11.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45"
++dependencies = [
++ "find-msvc-tools",
++ "shlex",
++]
++
++[[package]]
++name = "cfg-if"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
++
++[[package]]
++name = "cpufeatures"
++version = "0.2.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "cpufeatures"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "crypto-common"
++version = "0.1.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
++dependencies = [
++ "generic-array",
++ "typenum",
++]
++
++[[package]]
++name = "crypto-common"
++version = "0.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
++dependencies = [
++ "hybrid-array",
++]
++
++[[package]]
++name = "digest"
++version = "0.10.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
++dependencies = [
++ "block-buffer 0.10.4",
++ "crypto-common 0.1.7",
++]
++
++[[package]]
++name = "digest"
++version = "0.11.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
++dependencies = [
++ "block-buffer 0.12.1",
++ "crypto-common 0.2.2",
++]
++
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
++
++[[package]]
++name = "generic-array"
++version = "0.14.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
++dependencies = [
++ "typenum",
++ "version_check",
++]
++
++[[package]]
++name = "hybrid-array"
++version = "0.4.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
++dependencies = [
++ "typenum",
++]
++
++[[package]]
++name = "itoa"
++version = "1.0.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
++
++[[package]]
++name = "libc"
++version = "0.2.191"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
++
++[[package]]
++name = "libloading"
++version = "0.8.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
++dependencies = [
++ "cfg-if",
++ "windows-link",
++]
++
++[[package]]
++name = "memchr"
++version = "2.8.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
++
++[[package]]
++name = "metal2vulkan"
++version = "0.2.0"
++dependencies = [
++ "ash",
++ "metal2vulkan-air",
++ "serde_json",
++ "sha2 0.11.1",
++]
++
++[[package]]
++name = "metal2vulkan-air"
++version = "0.2.0"
++dependencies = [
++ "sha2 0.11.1",
++]
++
++[[package]]
++name = "metal2vulkan-runtime"
++version = "0.2.0"
++dependencies = [
++ "ash",
++ "libc",
++ "metal2vulkan",
++ "sha2 0.11.1",
++]
++
++[[package]]
++name = "proc-macro2"
++version = "1.0.107"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
++dependencies = [
++ "unicode-ident",
++]
++
++[[package]]
++name = "quote"
++version = "1.0.47"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
++dependencies = [
++ "proc-macro2",
++]
++
++[[package]]
++name = "serde"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
++dependencies = [
++ "serde_core",
++]
++
++[[package]]
++name = "serde_core"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
++dependencies = [
++ "serde_derive",
++]
++
++[[package]]
++name = "serde_derive"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn",
++]
++
++[[package]]
++name = "serde_json"
++version = "1.0.154"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
++dependencies = [
++ "itoa",
++ "memchr",
++ "serde",
++ "serde_core",
++ "zmij",
++]
++
++[[package]]
++name = "sha2"
++version = "0.10.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
++dependencies = [
++ "cfg-if",
++ "cpufeatures 0.2.17",
++ "digest 0.10.7",
++ "sha2-asm",
++]
++
++[[package]]
++name = "sha2"
++version = "0.11.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
++dependencies = [
++ "cfg-if",
++ "cpufeatures 0.3.1",
++ "digest 0.11.3",
++]
++
++[[package]]
++name = "sha2-asm"
++version = "0.6.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
++dependencies = [
++ "cc",
++]
++
++[[package]]
++name = "shlex"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
++
++[[package]]
++name = "syn"
++version = "3.0.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
++[[package]]
++name = "typenum"
++version = "1.20.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
++
++[[package]]
++name = "unicode-ident"
++version = "1.0.27"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
++
++[[package]]
++name = "version_check"
++version = "0.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
++
++[[package]]
++name = "windows-link"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
++
++[[package]]
++name = "zmij"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+index c3f85df1f6b33096065ba75838cafa303748f53b..e2c16fdda153eea624675c643af39c85b4500ff4 100644
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -267,6 +267,11 @@ pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_
+         // default (PipelineWaitPolicy::Bounded) drops the draws and dispatches of a pipeline not made 4.5 s after the commit, which the
+         // render server showed as missing pieces of the screen while it compiled (int 590aaee2).
+         options.policy.pipeline_waits = metal2vulkan::device::PipelineWaitPolicy::Exact;
++        // m2v-half=relaxed (M2V_HALF=relaxed, translator patch 0042, 2026-12-16): half arithmetic decorated RelaxedPrecision, which
++        // Turnip computes in 16-bit registers. The profile carries the policy, so its fingerprint keys every shader cache entry.
++        if std::env::var_os("M2V_HALF").is_some_and(|v| v == "relaxed") {
++            options.policy.half_chains = metal2vulkan::device::HalfChainPolicy::Relaxed;
++        }
+         // Render encoder calls are checked at the call and lowered on the device's lowering thread, so the program's thread does not
+         // pay for them. A refusal only the lowering finds fails the command buffer, naming the call.
+         if flow_on() {
+@@ -346,8 +351,49 @@ fn log_message(message: &DebugMessage) {
+     eprintln!("native-metal message {} {:?}: [{}] {}", seen.len(), message.severity, message.id_name, message.text);
+ }
+ 
++/// One line to the unified log through syslog(3), as Turnip's own lines go there (a daemon's standard error goes nowhere).
++fn syslog_line(text: &str) {
++    unsafe extern "C" {
++        fn syslog(priority: i32, format: *const c_char, ...);
++    }
++    if let Ok(text) = std::ffi::CString::new(text.replace('\0', " ")) {
++        // SAFETY: a "%s" format with one NUL-terminated string.
++        unsafe { syslog(3 /* LOG_ERR */, c"%s".as_ptr(), text.as_ptr()) };
++    }
++}
++
+ fn observe_message(message: &DebugMessage) {
+     use std::sync::atomic::Ordering::Relaxed;
++    // After a recovery the runtime refuses every pipeline, sampler and texture made on the lost VkDevice
++    // (NotImplemented(MadeBeforeRecovery)) and leaves making them again to the program. CoreAnimation keeps its objects, as Metal's
++    // survive a GPU restart, so the render server failed every frame from then on and the screen froze for good (HANDOFF "GPU recovery
++    // breaks the display", m4-ios27-g5b). The process ends instead: launchd starts it again on a fresh device, as a respring.
++    if message.degradation.as_ref().is_some_and(|notice| notice.degradation == metal2vulkan_runtime::Degradation::DeviceRecovered) {
++        // Where the device was lost (the runtime's first mark_lost: which check or failed Vulkan call) goes to the unified log first,
++        // through syslog as Turnip's lines do (a daemon's stderr goes nowhere): the cause of the loss is still open.
++        let (file, line) = Device::lost_at().unwrap_or(("?", 0));
++        let text = format!("native-metal: device recovered, lost at {file}:{line}: {}; ending the process to start on a new device",
++                           message.text.chars().take(300).collect::<String>());
++        syslog_line(&text);
++        eprintln!("{text}");
++        std::process::abort();
++    }
++    // Errors (Turnip's reason for a lost device among them: Mesa hands it to this messenger, not to its own log) go to the unified
++    // log too, the first 64 kinds per process.
++    if message.severity >= MessageSeverity::Error {
++        static ERRORS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
++        let key: String = message.text.chars().take(64).collect();
++        let first = ERRORS.lock().map(|mut seen| {
++            let new = seen.len() < 64 && !seen.contains(&key);
++            if new {
++                seen.push(key);
++            }
++            new
++        });
++        if first.unwrap_or(false) {
++            syslog_line(&format!("native-metal error: [{}] {}", message.id_name, message.text.chars().take(400).collect::<String>()));
++        }
++    }
+     if message.id_name == "shadowed-texture" {
+         note_shadow(&message.text);
+     }
+diff --git a/bridge/patches/0041-raster-order-and-dont-care-switches.patch b/bridge/patches/0041-raster-order-and-dont-care-switches.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..827ed5c61a9f77f0f4d6b15fb3a2b41b102b6c13
+--- /dev/null
++++ b/bridge/patches/0041-raster-order-and-dont-care-switches.patch
+@@ -0,0 +1,80 @@
++--- a/crates/metal2vulkan-runtime/src/pipeline/graphics.rs	2026-12-16 16:49:35
+++++ b/crates/metal2vulkan-runtime/src/pipeline/graphics.rs	2026-12-16 17:01:01
++@@ -621,12 +621,16 @@
++                 .text(&key.fixed.depth_stencil)
++                 .text(&multisample())
++                 .finish(),
+++            // UniXNU patch 0041: the blend state's raster-order flag, which M2V_RASTER_ORDER=lean decides
+++            // per pipeline, so a fetching and a non-fetching pipeline never share an output library.
++             Part::FragmentOutput => named
++                 .text(&(
++                     &graphics.color_attachments,
++                     key.fixed.masks_color,
++                     key.pass.fetch_inputs,
++                     graphics.logic_op,
+++                    key.pass.fetch_inputs
+++                        && (graphics.rasterization_order_attachment_access || !raster_order_lean()),
++                 ))
++                 .text(&multisample())
++                 .finish(),
++@@ -1056,13 +1060,20 @@
++                 .collect();
++         // In a pass whose draws fetch through input attachments every pipeline orders its color
++         // attachment accesses by rasterization (`framebuffer_fetch.rs`), so a fetch reads what an
++-        // earlier fragment of any pipeline wrote.
+++        // earlier fragment of any pipeline wrote; under UniXNU's M2V_RASTER_ORDER=lean (below) only
+++        // the pipelines that fetch do.
++         if graphics.rasterization_order_attachment_access && !key.pass.fetch_inputs {
++             return Err(internal(
++                 "a pipeline fetching in rasterization order outside a pass that does",
++             ));
++         }
++-        let blend_flags = match key.pass.fetch_inputs {
+++        // UniXNU (env M2V_RASTER_ORDER=lean, the plugin's boot-arg m2v-rasterorder=lean): only a
+++        // pipeline that itself fetches orders its color accesses by rasterization. Vulkan asks the
+++        // flag of the reading pipeline alone; on Turnip every pipeline carrying it draws with
+++        // FLUSH_PER_OVERLAP, which every CoreAnimation layer draw paid in a fetching pass.
+++        let ordered = key.pass.fetch_inputs
+++            && (graphics.rasterization_order_attachment_access || !raster_order_lean());
+++        let blend_flags = match ordered {
++             true => {
++                 vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT
++             }
++@@ -1542,4 +1553,11 @@
++             );
++         }
++     }
+++}
+++
+++/// UniXNU: env `M2V_RASTER_ORDER=lean`, read once (the plugin sets it from the boot-arg
+++/// `m2v-rasterorder=lean` before the device opens).
+++pub(crate) fn raster_order_lean() -> bool {
+++    static LEAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+++    *LEAN.get_or_init(|| std::env::var("M2V_RASTER_ORDER").is_ok_and(|v| v == "lean"))
++ }
++--- a/crates/metal2vulkan-runtime/src/render_target.rs	2026-12-16 16:49:35
+++++ b/crates/metal2vulkan-runtime/src/render_target.rs	2026-12-16 17:01:01
++@@ -445,6 +445,12 @@
++ impl DontCare {
++     /// How `device` stores such an attachment.
++     pub(super) fn of(device: &Device) -> Self {
+++        // UniXNU (env M2V_DONT_CARE=discard, the plugin's boot-arg m2v-dontcare=discard): Turnip
+++        // has no measured row, so its DontCare stores were STORE, a tile store of the whole
+++        // attachment per pass.
+++        if dont_care_discard() {
+++            return Self::Discarded;
+++        }
++         let facts = &device.properties().driver_facts;
++         match facts.contains(&DriverFact::DontCareStoreIsOneOfMetals)
++             || facts.contains(&DriverFact::DontCareStoreIsMetals)
++@@ -2475,3 +2481,10 @@
++ /// The stages of every attachment use of a pass.
++ pub(super) const ATTACHMENT_STAGES: vk::PipelineStageFlags2 =
++     vk::PipelineStageFlags2::from_raw(COLOR_STAGES.as_raw() | DEPTH_STAGES.as_raw());
+++
+++/// UniXNU: env `M2V_DONT_CARE=discard`, read once (the plugin sets it from the boot-arg
+++/// `m2v-dontcare=discard` before the device opens).
+++fn dont_care_discard() -> bool {
+++    static DISCARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+++    *DISCARD.get_or_init(|| std::env::var("M2V_DONT_CARE").is_ok_and(|v| v == "discard"))
+++}
+diff --git a/bridge/patches/0042-relaxed-half-switch.patch b/bridge/patches/0042-relaxed-half-switch.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..27f7c11765db8be508893592a68a1ad080e100cb
+--- /dev/null
++++ b/bridge/patches/0042-relaxed-half-switch.patch
+@@ -0,0 +1,325 @@
++diff --git a/crates/metal2vulkan/src/device/policy.rs b/crates/metal2vulkan/src/device/policy.rs
++--- a/crates/metal2vulkan/src/device/policy.rs
+++++ b/crates/metal2vulkan/src/device/policy.rs
++@@ -356,6 +356,12 @@
++     AtExits,
++     /// Every operation's result rounded to `half`, as the AIR computes it.
++     EachOperation,
+++    /// On a device with `shaderFloat16` whose `half` rounding is the device's conversion
+++    /// (`QuantizeForm::Converted`): the result of each `half` arithmetic operation and closed
+++    /// function is also decorated `RelaxedPrecision`, which the device may compute in 16 bits
+++    /// (its half denormals flushed where it flushes them, its narrowing rounded its own way).
+++    /// Held chains are off, as under `EachOperation`. A local switch (UniXNU bridge patch 0042).
+++    Relaxed,
++ }
++ 
++ /// How a function samples a two-plane YCbCr texture (`YCBCR8_420_2P`, `YCBCR10_420_2P`) whose
++diff --git a/crates/metal2vulkan/src/lower/arith/math.rs b/crates/metal2vulkan/src/lower/arith/math.rs
++--- a/crates/metal2vulkan/src/lower/arith/math.rs
+++++ b/crates/metal2vulkan/src/lower/arith/math.rs
++@@ -1301,6 +1301,30 @@
++ ) -> BResult<Value> {
++     use FloatFn as F;
++     let r = float_fn_core(fb, op, f, contract, args, lib)?;
+++    // Under `HalfChainPolicy::Relaxed`, a `half` function that ends in one float operation.
+++    if matches!(
+++        half_form(op, f),
+++        F::Abs
+++            | F::Floor
+++            | F::Ceil
+++            | F::Trunc
+++            | F::Rint
+++            | F::Sign
+++            | F::FastFract
+++            | F::Saturate
+++            | F::Min
+++            | F::MinNum
+++            | F::Max
+++            | F::MaxNum
+++            | F::Clamp
+++            | F::Min3
+++            | F::Max3
+++            | F::Sqrt
+++            | F::Rsqrt
+++            | F::Mix
+++    ) {
+++        narrow::relax(fb, f, r);
+++    }
++     let r = match op {
++         _ if op.closed_on_narrow() => r,
++         // A `half` `mix`, the device's `FMix` in `float`, rounds once.
++@@ -1416,8 +1440,10 @@
++         F::MulAdd => {
++             // A narrow form takes the unfused choice, each step rounded once by the device.
++             let p = bin(fb, BinOp::FMul, a, arg(args, 1)?)?;
+++            narrow::relax(fb, f, p);
++             let p = narrow::round(fb, f, p)?;
++             let r = bin(fb, BinOp::FAdd, p, arg(args, 2)?)?;
+++            narrow::relax(fb, f, r);
++             narrow::round(fb, f, r)
++         }
++         F::Sqrt => g1(fb, GlslOp::Sqrt),
++diff --git a/crates/metal2vulkan/src/lower/arith/mod.rs b/crates/metal2vulkan/src/lower/arith/mod.rs
++--- a/crates/metal2vulkan/src/lower/arith/mod.rs
+++++ b/crates/metal2vulkan/src/lower/arith/mod.rs
++@@ -707,6 +707,10 @@
++     /// texel takes the rounding's NaN (`narrow::round_texel`). Decided by [`finish`], on every
++     /// profile that rounds so.
++     pub native_half_nans: bool,
+++    /// Whether `half` arithmetic is decorated `RelaxedPrecision`: the profile's
+++    /// `HalfChainPolicy::Relaxed` on a device that rounds through its own conversion
+++    /// ([`QuantizeForm::Converted`]). Decided by [`finish`].
+++    pub relaxed_half: bool,
++     /// Whether Metal's `fmin`, `fmax`, `min3`, `max3`, `clamp` or `saturate` on `float` or `half`
++     /// takes the device's `NMin`, `NMax` or `NClamp` measured to be Metal's
++     /// (`DriverDeviation::MetalMinMax`), recorded at selection: the module then requires
++@@ -787,6 +791,9 @@
++     cx.families.arith.native_half = narrow::native_rounding(cx.families.arith.quantize).is_some();
++     // Under the float controls a `half`'s NaN is the device's conversion's.
++     cx.families.arith.native_half_nans = cx.families.arith.quantize == QuantizeForm::Controlled;
+++    // UniXNU patch 0042: `half` arithmetic the device may compute in 16 bits.
+++    cx.families.arith.relaxed_half = cx.families.arith.quantize == QuantizeForm::Converted
+++        && cx.profile.fields().half_chains == crate::device::HalfChainPolicy::Relaxed;
++     // An extended-range, padded or bfloat texel's conversion is the device's arithmetic.
++     if cx.families.arith.extended_range {
++         cx.precision.insert(PrecisionNote::DevicePackConversion);
++diff --git a/crates/metal2vulkan/src/lower/arith/narrow.rs b/crates/metal2vulkan/src/lower/arith/narrow.rs
++--- a/crates/metal2vulkan/src/lower/arith/narrow.rs
+++++ b/crates/metal2vulkan/src/lower/arith/narrow.rs
++@@ -146,6 +146,18 @@
++         QuantizeForm::Converted
++     } else {
++         QuantizeForm::Device
+++    }
+++}
+++
+++/// Decorate `v`, the result of a float operation on `half` operands held widened in `f`,
+++/// `RelaxedPrecision` where the module relaxes `half` arithmetic (`HalfChainPolicy::Relaxed`), so
+++/// the device may compute it in 16 bits. Only a result the builder just emitted as a binary or
+++/// `GLSL.std.450` operation is marked, never an operand or constant a fold answered, and never a
+++/// conversion or bit operation, whose integer sources the driver would narrow. The operation's
+++/// rounding ([`round`]) stays: a driver that computes it in 16 bits folds the pair away.
+++pub fn relax(fb: &mut FunctionBuilder<'_>, f: Form, v: Value) {
+++    if f.held == Held::Float(FloatFmt::Half) && fb.module().relaxed_half() && fb.is_last_arith(v) {
+++        fb.module().note_relaxed(v);
++     }
++ }
++ 
++diff --git a/crates/metal2vulkan/src/lower/arith/ops.rs b/crates/metal2vulkan/src/lower/arith/ops.rs
++--- a/crates/metal2vulkan/src/lower/arith/ops.rs
+++++ b/crates/metal2vulkan/src/lower/arith/ops.rs
++@@ -252,6 +252,11 @@
++         _ => BinOp::FRem,
++     };
++     let r = fb.binary_with(o, a, b, contract)?;
+++    // Not a division or remainder: on a device that computes them in 16 bits as `a * rcp(b)`, a
+++    // divisor past 2^14 flushes its reciprocal to zero (UniXNU patch 0042 review).
+++    if matches!(o, BinOp::FAdd | BinOp::FSub | BinOp::FMul) {
+++        narrow::relax(fb, f, r);
+++    }
++     narrow::round(fb, f, r)
++ }
++ 
++diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
++--- a/crates/metal2vulkan/src/lower/emit.rs
+++++ b/crates/metal2vulkan/src/lower/emit.rs
++@@ -106,6 +106,7 @@
++     mb.set_quantize_form(plan.families.arith.quantize);
++     mb.set_native_half(plan.families.arith.native_half);
++     mb.set_native_half_nans(plan.families.arith.native_half_nans);
+++    mb.set_relaxed_half(plan.families.arith.relaxed_half);
++     let mut d = Declared::default();
++     let modes = &mut d.modes;
++     d.families.access = access::declare(mb, plan, modes)?;
++diff --git a/crates/metal2vulkan/src/spirv/builder/function.rs b/crates/metal2vulkan/src/spirv/builder/function.rs
++--- a/crates/metal2vulkan/src/spirv/builder/function.rs
+++++ b/crates/metal2vulkan/src/spirv/builder/function.rs
++@@ -486,6 +486,21 @@
++         Ok(())
++     }
++ 
+++    /// Whether `v` is the result of the open block's last instruction, a binary or `GLSL.std.450`
+++    /// operation: one the builder just emitted rather than an operand or constant a fold answered
+++    /// (`lower::arith::narrow::relax`).
+++    pub fn is_last_arith(&self, v: Value) -> bool {
+++        let Some(b) = self.cursor else { return false };
+++        self.m
+++            .blocks
+++            .get(b.index())
+++            .filter(|bd| bd.func == self.func)
+++            .and_then(|bd| bd.insts.last())
+++            .is_some_and(|n| {
+++                n.result == Some(v) && matches!(n.inst, Inst::Binary { .. } | Inst::Glsl { .. })
+++            })
+++    }
+++
++     pub(super) fn block_mut(&mut self, b: BlockId) -> BResult<&mut super::module::BlockDraft> {
++         let func = self.func;
++         match self.m.blocks.get_mut(b.index()) {
++diff --git a/crates/metal2vulkan/src/spirv/builder/module.rs b/crates/metal2vulkan/src/spirv/builder/module.rs
++--- a/crates/metal2vulkan/src/spirv/builder/module.rs
+++++ b/crates/metal2vulkan/src/spirv/builder/module.rs
++@@ -106,6 +106,9 @@
++     /// (`ModuleBuilder::note_measured_rounding`). Nothing emitted depends on it: the compile
++     /// reads it to decide `PrecisionNote::NativeHalfConversion`.
++     pub(super) measured_roundings: BTreeSet<Value>,
+++    /// The `half` arithmetic results decorated `RelaxedPrecision` (`HalfChainPolicy::Relaxed`,
+++    /// `ModuleBuilder::note_relaxed`).
+++    pub(super) relaxed: BTreeSet<Value>,
++     /// The texels the texture family's writes store (`ModuleBuilder::note_stored_texel`), whose
++     /// stored NaN the write's own notes account for (`lower::texture::half_write_nans` and
++     /// `half_storage_facts`). Nothing emitted depends on it: the compile reads it to decide
++@@ -178,6 +181,8 @@
++     /// Whether a `half`'s NaN bits are the device's conversion's under the float controls
++     /// ([`ModuleBuilder::native_half_nans`]).
++     native_half_nans: bool,
+++    /// Whether `half` arithmetic is decorated `RelaxedPrecision` ([`ModuleBuilder::relaxed_half`]).
+++    relaxed_half: bool,
++ }
++ 
++ /// How a float multiply the device must round on its own and never fuse is emitted
++@@ -316,8 +321,25 @@
++     /// form; a builder that never sets it takes its form as Metal's.
++     pub fn set_native_half(&mut self, native: bool) {
++         self.native_half = native;
+++    }
+++
+++    /// Decorate `half` arithmetic `RelaxedPrecision` (`HalfChainPolicy::Relaxed`). Emission sets it
+++    /// with the quantize form; a builder that never sets it decorates nothing.
+++    pub fn set_relaxed_half(&mut self, on: bool) {
+++        self.relaxed_half = on;
+++    }
+++
+++    /// Whether `half` arithmetic is decorated `RelaxedPrecision` ([`ModuleBuilder::set_relaxed_half`]).
+++    pub fn relaxed_half(&self) -> bool {
+++        self.relaxed_half
++     }
++ 
+++    /// Record `v`, the result of a float operation on `half` operands, to be decorated
+++    /// `RelaxedPrecision` (`narrow::relax`).
+++    pub fn note_relaxed(&mut self, v: Value) {
+++        self.relaxed.insert(v);
+++    }
+++
++     /// Record `narrowed`, the narrowing to 16 bits of a conversion pair that rounds a `half` in a
++     /// form measured to answer Metal's where the driver takes
++     /// `DriverDeviation::MetalHalfConversion` (`narrow::round_measured`).
++@@ -393,6 +415,7 @@
++             )
++             + tree_bytes(self.non_uniform.len(), std::mem::size_of::<Value>())
++             + tree_bytes(self.measured_roundings.len(), std::mem::size_of::<Value>())
+++            + tree_bytes(self.relaxed.len(), std::mem::size_of::<Value>())
++             + tree_bytes(self.stored_texels.len(), std::mem::size_of::<Value>())
++             + map_bytes(&self.bits)
++             + map_bytes(&self.lanes)
++@@ -1401,6 +1424,7 @@
++             enabling: self.enabling,
++             non_uniform: self.non_uniform,
++             measured_roundings: self.measured_roundings,
+++            relaxed: self.relaxed,
++             stored_texels: self.stored_texels,
++             #[cfg(test)]
++             uniform_vars: self.uniform_vars,
++diff --git a/crates/metal2vulkan/src/spirv/ir/edit.rs b/crates/metal2vulkan/src/spirv/ir/edit.rs
++--- a/crates/metal2vulkan/src/spirv/ir/edit.rs
+++++ b/crates/metal2vulkan/src/spirv/ir/edit.rs
++@@ -406,6 +406,7 @@
++         let values = &self.values;
++         self.non_uniform.retain(|v| !removed(v, values));
++         self.measured_roundings.retain(|v| !removed(v, values));
+++        self.relaxed.retain(|v| !removed(v, values));
++         self.stored_texels.retain(|v| !removed(v, values));
++         self.loops.retain(|l| at(&bmap, l.header.index()).is_some());
++         for l in &mut self.loops {
++diff --git a/crates/metal2vulkan/src/spirv/ir/module.rs b/crates/metal2vulkan/src/spirv/ir/module.rs
++--- a/crates/metal2vulkan/src/spirv/ir/module.rs
+++++ b/crates/metal2vulkan/src/spirv/ir/module.rs
++@@ -1438,6 +1438,9 @@
++     /// to answer Metal's where the driver takes `DriverDeviation::MetalHalfConversion`
++     /// (`ModuleBuilder::measured_roundings`), recorded as the builder emits them.
++     pub(in crate::spirv) measured_roundings: std::collections::BTreeSet<Value>,
+++    /// The values decorated `RelaxedPrecision` (`ModuleBuilder::note_relaxed`), recorded as the
+++    /// builder emits them.
+++    pub(in crate::spirv) relaxed: std::collections::BTreeSet<Value>,
++     /// The texels the texture family's writes store, whose stored NaN the write's own notes
++     /// account for (`ModuleBuilder::stored_texels`), recorded as the builder emits them.
++     pub(in crate::spirv) stored_texels: std::collections::BTreeSet<Value>,
++diff --git a/crates/metal2vulkan/src/spirv/roll/mod.rs b/crates/metal2vulkan/src/spirv/roll/mod.rs
++--- a/crates/metal2vulkan/src/spirv/roll/mod.rs
+++++ b/crates/metal2vulkan/src/spirv/roll/mod.rs
++@@ -1855,6 +1855,7 @@
++                 if m.value(x)?.ty != m.value(y)?.ty
++                     || m.non_uniform.contains(&x) != m.non_uniform.contains(&y)
++                     || m.measured_roundings.contains(&x) != m.measured_roundings.contains(&y)
+++                    || m.relaxed.contains(&x) != m.relaxed.contains(&y)
++                     || m.stored_texels.contains(&x) != m.stored_texels.contains(&y)
++                 {
++                     return Ok(None);
++diff --git a/crates/metal2vulkan/src/spirv/serialize/mod.rs b/crates/metal2vulkan/src/spirv/serialize/mod.rs
++--- a/crates/metal2vulkan/src/spirv/serialize/mod.rs
+++++ b/crates/metal2vulkan/src/spirv/serialize/mod.rs
++@@ -1684,6 +1684,7 @@
++         // A copy shares its operand's id, so one id may carry several values: each decoration is
++         // written once per id.
++         let mut non_uniform = std::collections::BTreeSet::new();
+++        let mut relaxed = std::collections::BTreeSet::new();
++         for f in &m.functions {
++             for p in &f.params {
++                 if self.is_psb_pointer(self.value_ty(*p)?)? {
++@@ -1726,6 +1727,10 @@
++                     if m.non_uniform.contains(&r) && non_uniform.insert(self.val(r)?) {
++                         self.decorate(w, self.val(r)?, Decoration::NonUniform, &[])?;
++                     }
+++                    // A `half` operation the device may compute in 16 bits (`HalfChainPolicy::Relaxed`).
+++                    if m.relaxed.contains(&r) && relaxed.insert(self.val(r)?) {
+++                        self.decorate(w, self.val(r)?, Decoration::RelaxedPrecision, &[])?;
+++                    }
++                 }
++             }
++         }
++diff --git a/crates/metal2vulkan/src/spv.rs b/crates/metal2vulkan/src/spv.rs
++--- a/crates/metal2vulkan/src/spv.rs
+++++ b/crates/metal2vulkan/src/spv.rs
++@@ -5841,6 +5841,7 @@
++ #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
++ #[repr(u32)]
++ pub enum Decoration {
+++    RelaxedPrecision = 0,
++     SpecId = 1,
++     Block = 2,
++     ColMajor = 5,
++diff --git a/crates/metal2vulkan/src/tests/fast_paths.rs b/crates/metal2vulkan/src/tests/fast_paths.rs
++--- a/crates/metal2vulkan/src/tests/fast_paths.rs
+++++ b/crates/metal2vulkan/src/tests/fast_paths.rs
++@@ -88,7 +88,7 @@
++         choice!(p.batch_order: BatchOrderPolicy { Ends, Exact }),
++         choice!(p.render_lowering: RenderLoweringPolicy { AtCall, Worker }),
++         choice!(p.host_page_textures: HostPageTexturePolicy { InPlace, Shadow, InPlaceWrites }),
++-        choice!(p.half_chains: HalfChainPolicy { AtExits, EachOperation }),
+++        choice!(p.half_chains: HalfChainPolicy { AtExits, EachOperation, Relaxed }),
++         choice!(p.ycbcr_in_place_reads: YCbCrInPlacePolicy { Model, Exact }),
++         choice!(p.pipeline_waits: PipelineWaitPolicy { Bounded, Exact }),
++         choice!(p.wide_lines: WideLinePolicy { Device, Exact }),
++diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
++--- a/crates/metal2vulkan/tests/api_signatures.tsv
+++++ b/crates/metal2vulkan/tests/api_signatures.tsv
++@@ -13159,6 +13159,7 @@
++ variant	metal2vulkan::device::GuestIsolation::On	On
++ variant	metal2vulkan::device::HalfChainPolicy::AtExits	AtExits
++ variant	metal2vulkan::device::HalfChainPolicy::EachOperation	EachOperation
+++variant	metal2vulkan::device::HalfChainPolicy::Relaxed	Relaxed
++ variant	metal2vulkan::device::HandleDomain::Table	Table
++ variant	metal2vulkan::device::HeapCompressionPolicy::Compressed	Compressed
++ variant	metal2vulkan::device::HeapCompressionPolicy::Uncompressed	Uncompressed
++diff --git a/docs/FAST-PATHS.md b/docs/FAST-PATHS.md
++--- a/docs/FAST-PATHS.md
+++++ b/docs/FAST-PATHS.md
++@@ -37,7 +37,7 @@
++ | Batches of command buffers committed on one queue that the scheduler finds ready together (a backlog) go to the driver in one `vkQueueSubmit`, at most four, only the last signalling the queue's timeline, on a device whose own check finds a submission that signals nothing merged into the next (`submit_check.rs`, once per driver, release and kernel: one `vkQueueSubmit` of four empty infos against four calls of one, merged where the one costs at most 0.6 of the four; Mesa 26.2.6's RADV on the Radeon 780M, the RX 7900 XTX and the RX 550 at 0.33-0.38, ANV on the Iris Xe of RPL-P at 0.39, MoltenVK 1.4.2 on the M3 Max at 0.98; a device whose check has not answered, or that does not merge, takes the ungrouped form under either value of the switch): one kernel submission, where ANV on i915 lists every `VkDeviceMemory` in each (the consumer's guest drag on the Iris Xe: about 300 entries per execbuffer, 260 of them its host imports, at 112 to 128 execbuffers a frame). A batch's event signals ride to the group's end, which signals each event's semaphore to the highest index the batches held signal it to (an event's indices rise in commit order). A batch that signals a binary semaphore, takes a fence, binds a sparse update, does first work, names the caller's wrapped image, or waits for anything not seen complete (an event, another queue's work) goes alone, after the batches held: a batch with a wait leads a group, never joins one. So that checked command buffers (the consumer checks each) are found ready together, the submission checks of up to three batches right behind a line's head that goes run with the head's, in commit order, none committed after another queue's batch: such a check runs before the previous batch's `vkQueueSubmit` rather than after it, in the scheduler pass that submits its own batch. A pass that finds no batch ready sends the batches held, unless two or more earlier submissions of their `VkQueue` are not seen complete: the GPU runs those first in any case, so the batches stay held, and those committed meanwhile join them, until one submission is left in flight (a completion turn wakes the scheduler at its value), the group fills, a later batch sends it, a head waits for the GPU, or a thread waits for one of their command buffers' completion, which sends them at once; nor are they kept where the scheduler's thread runs next a submission handler of another queue's command buffer: they go first, as Metal schedules a queue's command buffers whatever another queue's handler does (an M3 Max, probe `cross_queue_handler_waits`); a batch that ends a command buffer with a switch of storage forms riding on it, which settles by its submission's outcome, is never kept so. A batch a committing thread submits (`CommandBuffer::commit_and_submit`) goes alone where its `VkQueue` runs at most one earlier submission not seen complete, as the pass that held it would send the group at once; where two or more run it is left to the scheduler's thread, which holds it. A held batch that ends its command buffer is `Scheduled` as it is held, its submission handlers run first, then its scheduled handlers, and its kernel end time set, as an M3 Max schedules a command buffer committed behind running work 0.04 to 0.18 ms after its commit. The runtime's: no pipeline differs. | `completion = CompletionPolicy::Grouped` | `completion = CompletionPolicy::Exact`: one submission per batch, each signalling its own values; each line's head checked alone | Each command buffer of a submission but the last is seen complete (status, completed handlers, waits), and the event values it signals are reached (by the GPU waits on other queues, the host's waits, value reads and listeners), once the last completed: late by the GPU time of at most three later batches (about 0.1 to 0.2 ms each in the consumer's compositor frames on the Iris Xe; about 20 ms behind a 20 ms batch), never early, in commit order. Metal's contract states no bound on when completion is seen (an M3 Max reports a command buffer complete, its handlers, status, waits and event listeners alike, 0.04 to 0.10 ms after its GPU end), and no member but the first waits, so no wait holds a member back: a valid program sees only later completion, as of slower GPU work. A batch kept while earlier work runs is seen complete within the same bound, and, where the one submission left in flight ends before its group reaches the GPU, late besides by that gap: at most a completion turn's reaction and the group's `vkQueueSubmit`. Commands, barriers and GPU times are unchanged. `GroupedCompletion` (`grouped-completion`), announced once per device at its first such submission; `runtime_lane::grouped_submissions` | ANV (Iris Xe of RPL-P; `frame_costs::frame_costs_over_imports`, the checked device, 67 command buffers a frame, GPU at 467-783 MHz), with 520 host imports live, where the Exact form's submissions fall behind the commits as the guest's do: 32.0-33.2 kernel submissions a frame against 67.0, 3.4-3.5 ms of execbuffer ioctl a frame against 6.9-7.9 ms, the scheduler thread's CPU 61-63 us a command buffer against 121-136 us, a frame through completion 4.7-5.9 ms against 8.6-9.7 ms; in the guest's shape with 520 (a second queue taking every 20th command buffer, each signalling a shared event, every 10th waiting for one): 26.2-26.7 kernel submissions a frame against 67.0, 2.8 ms of ioctl a frame against 6.9-7.0 ms, the scheduler 52-53 us a command buffer against 122-123 us, a frame through completion 6.0 ms against 8.7 ms; with 260, where it keeps up, 64.9-66.3 kernel submissions a frame against 67.0, the CPU and wall times alike. The cost (`grouped_submissions::grouped_completion_delays`, 8 command buffers of 0.3-0.5 ms of GPU work ready together): the host saw each but a group's last complete later by the later ones' GPU time, the last 0.1-0.3 ms later than alone (the completion turn's per-command-buffer work for the group, done at its end). Keeping a group while earlier work runs (UHD 770 of RPL-S, ANV, the guest's shape with 520 host imports, a submission handler on every command buffer and a 16 MiB fill ahead of each, about 1.3 ms of GPU each; the kept form against the batches sent as found): committed every 1 ms, 18.1-18.2 groups kept a frame, 24.9-25.0 kernel submissions a frame against 57.9, 2.18-2.90 ms of execbuffer ioctl a frame against 4.64-5.43 ms, the scheduler thread's CPU 67-82 us a command buffer against 113-118 us, the GPU idle within a frame's span 0.61 ms against 0.68-0.69 ms, a frame through completion 89.5-89.6 ms alike, completion seen later (GPU end to completed handler: mean 1.82-1.86 ms against 0.43-0.46 ms, p50 1.57-1.60 against 0.11-0.13, p99 4.35-4.37 against 4.09-4.11, max 4.52-4.55 against 4.18-4.23); committed at once, 18.0 kernel submissions a frame against 23.4; with no fill, 18.0 against 20.6, the GPU idle 0.59 ms against 0.58-0.66 ms. In the consumer's guest drag on the Iris Xe (i9-13900H; three passes each way): 24.4-27.5 kernel submissions a frame against 42.4-43.8, the scheduler thread 0.4-1.7 ms of CPU a frame less, 15.7-17.3 frames a second against 16.4-17.6: the frame rate alike within noise, as the scheduler thread does not bound that frame. A batch a committing thread submits alone (RADV, Mesa 26.2.6, RX 7900 XTX, whose check finds submissions merged; two rounds each against the form that left every batch that may wait in a group to the scheduler's thread, `tests::completion_latency`): a checked fill's `commit_and_submit` to its submission handler p50 30.4-32.8 us, p90 32.3-35.9, p99 48.8-57.8 against 36.2-55.7, 56.4-176.3 and 112.1-198.5, the call returning after its submission (32-34 us against 4-8); committed 2 ms apart between two shapes of `commit`, its commit to submission p50 31.9-36.1 us, p90 102.6-135.7 against 39.2-50.1 and 152.1-169.7, and the `commit`s beside it alike (p50 32.1-47.3 us against 38.9-46.7, the scheduler thread's wake p50 4.0-4.5 us against 4.1), as the committing thread wakes that thread after a batch it submitted alone, as the batch's hand-off to it would have. On lavapipe, whose check finds no merge, the two forms alike, the scheduler's thread woken alike (a checked fill's p50 12.5-13.4 us against 12.4-13.4). |
++ | Batches of command buffers on one `VkQueue`, on a driver measured to start no kernel submission of a queue before the one before it completed (ANV, RADV and NVIDIA's; `batch_order.rs`), are ordered by their ends: each ends with a barrier ordering its work before every later command of its `VkQueue` (the exact form's end orders it before the host's reads and writes alone), so a batch that depends on an earlier one there begins with no barrier of its own, often no command buffer of barriers, and its first encoder's GPU start is written at the bottom of the pipe, once everything before it completed. Metal starts an independent command buffer committed behind running work while that work runs (an M3 Max under macOS 27.0.1, probe `gpustart`); those drivers ran two batches of independent work one after the other under every shape measured (no end barrier, the host's or the widened one; in one `vkQueueSubmit` or two, merged into one kernel submission or not), where two dispatches of one command buffer ran side by side. The runtime's: no pipeline differs. | `batch_order = BatchOrderPolicy::Ends` | `batch_order = BatchOrderPolicy::Exact`: a barrier for each dependency of a batch's work on an earlier batch's of its `VkQueue`, the end's barrier to the host's reads and writes alone, the GPU start written at the top of the pipe; every other driver takes it under either value | None: on those drivers each batch starts once the one before it completed under either value, so the work's order, its results and its GPU times are the same, and a batch's GPU start is the end of the work before it, when such a driver starts it. Not announced; `runtime_lane::commit_work` and `runtime_lane::gpu_times` test both values | UHD 770 (ANV, RPL-S), the consumer's frame shape over 520 host imports, 67 command buffers a frame, Grouped completion, the widened end barrier against the exact form (a probe build of each): with no fill ahead of each command buffer, 67.0 command buffers submitted a frame against 129.3-129.7, the GPU's span a frame 1.84-1.90 ms against 1.99-2.06 ms, a frame through completion 2.13-2.22 ms against 2.27-2.38 ms; with a 1 MiB fill ahead of each, 134.0 against 262.9, 8.03-8.22 ms against 8.32-8.42 ms, 9.00-9.15 ms against 9.25-9.36 ms. Radeon 780M (RADV, Mesa 26.0.8), this switch: with no fill, 67.0 against 128.9-129.0, a frame through completion 48.3-48.6 ms against 42.6-47.0 ms; with a 16 MiB fill committed at once, 134.0 against 251.0-251.1, 50.6-50.8 ms against 50.8-57.3 ms; committed every 1 ms, 134.0 against 249.7-250.2, 71.3-83.6 ms against 106.3-113.6 ms (each kernel submission there leaves about 2.5 ms of the GPU idle over 520 host imports, which sets these frames) |
++ | Command queues on a device whose GPU idles when consecutive work comes from another `VkQueue` share `VkQueue`s by choice (`queue_share.rs`): the runtime's own self-check, not a `DriverFact` row, measures that idling once per driver, release and runtime on a thread of its own and keeps its verdict (`Idles`, `DoesNotIdle`, `Unchecked`) in the shader cache's directory, as the in-place check keeps its own (`queue_switch_check.rs`: 48.7 to 51.3 us a switch on the RTX 5080 Laptop GPU, NVIDIA 615.71.09, `Idles` above 20 us). A command queue that makes a command buffer while it holds no other uncompleted one moves onto the busy `VkQueue` of its family whose oldest batch has run under 0.5 ms, the most batches in flight first, so short command buffers of several queues run with no switch between them. A queue one of whose command buffers ran on the GPU for over 2 ms, by its own timestamps (not the host's view of how long it ran as its `VkQueue`'s oldest, which also holds its wait for the GPU to start it and the waiter's lateness to see it complete), or held its `VkQueue` for over 2 ms from the submission of a batch that waited on the GPU for another `VkQueue`'s work (an `MTLEvent`'s signal, the tracker's wait, new resources' first work) to its own GPU end, is long: no queue joins its `VkQueue` while it lives, and it moves once more, at its next idle point, to an idle `VkQueue` no long or unshared queue holds. A queue whose command buffers must never wait behind another queue's (a compositor's beside an application's) is made with `Device::new_command_queue_unshared`: it never moves and no queue joins its `VkQueue`. Presenting queues and a queue that lent its `VkQueue` (`with_vk_queue`) never move. Before the verdict, and where it is not `Idles` or there are no two `VkQueue`s of one family (MoltenVK, RADV, lavapipe), every queue keeps the `VkQueue` it took at its creation; so does every queue of a device whose command buffers write no GPU timestamps it reads (`gpu_times_from_host`, or a driver whose timestamps wait for every queue's), which does not share and is counted (`WorkCounts::queue_sharing_untimed`). The runtime's: no pipeline differs. | `queue_sharing = QueueSharingPolicy::Adaptive` | `queue_sharing = QueueSharingPolicy::PerQueue`: each command queue keeps the `VkQueue` it took at its creation, round robin, and the check does not run | A command buffer waits behind the command buffers of the queues sharing its `VkQueue`, where Metal's queues wait for each other only inside one command. The residual stall: once per logical queue that goes long, for a queue that joined its `VkQueue` during its short phase, about one long command buffer's length: the command buffers committed behind that queue's first long one there wait for its whole length (and those behind its later ones while it holds work, until its next idle point). Measured on the RTX 5080 Laptop GPU beside an application that alternates draws with 30 ms command buffers: a shared compositor's commits at 4,800 a second had 64 completions over 10 ms, at most 26.4 to 30.1 ms, in each of 3 runs of each of two such shapes (one join each), against none over 10 ms under `PerQueue` in those 6 runs (at most 5.6 to 9.7 ms); with 2 ms of draws between long command buffers, none over 10 ms in 3 runs (at most 5.7 to 9.8 ms) against 7, 0 and 0 under `PerQueue` (at most 6.9 to 11.2 ms). On an unshared queue, 0 over 10 ms in every run. A command buffer's GPU start time includes the other queues' work before it. `QueueSharing` (`queue-sharing`), at the device's first join | Command buffers a second on the RTX 5080 Laptop GPU, one-draw command buffers, each thread its own queue, the default against `PerQueue`, runs after a lock hold's first: 8 threads with 3 in flight 50.7k to 54.7k against 27.4k to 28.0k (5 runs each); 8 threads with 1 in flight 47.0k to 50.1k against 13.9k to 14.3k (5); 2 threads with 3 in flight 28.0k to 53.7k against 21.4k to 28.0k (10 each, in turn, the default above `PerQueue` in each pair; no thread's queue marked long), and beside another process's 30 ms command buffers 5.1k to 6.7k against 4.0k to 4.1k (3 each; the host's view marked a thread's queue long in 1 of 3 runs, which then ran at `PerQueue`'s 4.1k); 2 threads with 1 in flight 16.9k to 20.7k against 10.1k to 11.5k (5); one thread over 16 queues in turn 21.7k to 43.3k against 10.2k to 11.1k, over 2,048 20.0k to 39.2k against 10.2k to 11.2k (4). Beside an application whose queue never shared with the compositor (isolation, 300 and 30 dispatches), both 0 over 10 ms |
++-| A chain of `half` additions, subtractions and products on a device without `shaderFloat16` (vk12-floor, SwiftShader, Pascal; capability emulation: the module computes each in `float` and rounds it by the device's `OpQuantizeToF16`): an operation whose flags hold `contract` and `reassoc` and whose result only such operations read is held at `float` precision unrounded, so the chain rounds where a value leaves it (a store, an output, a conversion, a comparison, a call, a phi, a vector move, an operation without both flags), one quantize per exit instead of one per operation (`lower::arith::half_chain`). A device with `shaderFloat16` computes `half` alike under either value. | `half_chains = HalfChainPolicy::AtExits` | `half_chains = HalfChainPolicy::EachOperation`: every operation's result rounded to `half`, as the AIR computes it | The result may differ from the rounded operations' by the roundings the chain skips, each within half a unit in the last place of a `half` at its step, compounded along the chain; a value inside the chain past `half`'s range (65504) stays finite where the rounded operations reach infinity. Within the AIR's flags, which let a compiler regroup and fuse such operations. `FastMathRewrites` (`fast-math-rewrites`) | Not timed. Size on vk12-floor (the fixtures' SPIR-V words, the default against the accurate form): `hfb_filter_bank` 121,270 against 131,766 (1,024 quantizes against 2,464), `grd_half_many_samples` 82,019 against 84,627, `nan_half_fast` 9,808 against 9,832 |
+++| A chain of `half` additions, subtractions and products on a device without `shaderFloat16` (vk12-floor, SwiftShader, Pascal; capability emulation: the module computes each in `float` and rounds it by the device's `OpQuantizeToF16`): an operation whose flags hold `contract` and `reassoc` and whose result only such operations read is held at `float` precision unrounded, so the chain rounds where a value leaves it (a store, an output, a conversion, a comparison, a call, a phi, a vector move, an operation without both flags), one quantize per exit instead of one per operation (`lower::arith::half_chain`). A device with `shaderFloat16` computes `half` alike under either value. | `half_chains = HalfChainPolicy::AtExits` | `half_chains = HalfChainPolicy::EachOperation`: every operation's result rounded to `half`, as the AIR computes it. A faster, less accurate value, `half_chains = HalfChainPolicy::Relaxed` (UniXNU patch 0042, off by default): on a device with `shaderFloat16` whose `half` rounding is its own conversion, each `half` operation also decorated `RelaxedPrecision`, which the device may compute in 16 bits | The result may differ from the rounded operations' by the roundings the chain skips, each within half a unit in the last place of a `half` at its step, compounded along the chain; a value inside the chain past `half`'s range (65504) stays finite where the rounded operations reach infinity. Within the AIR's flags, which let a compiler regroup and fuse such operations. `FastMathRewrites` (`fast-math-rewrites`) | Not timed. Size on vk12-floor (the fixtures' SPIR-V words, the default against the accurate form): `hfb_filter_bank` 121,270 against 131,766 (1,024 quantizes against 2,464), `grd_half_many_samples` 82,019 against 84,627, `nan_half_fast` 9,808 against 9,832 |
++ | A texture that samples, reads, renders into it or is written through a shader (`ShaderWrite` or `ShaderAtomic` usage, of texels of 1, 2, 4, 8 or 16 bytes) over host pages (a no-copy buffer's, or a no-copy heap's buffer's, imported by their pointer or as dma-bufs; or a buffer in fresh pages; or a copied host buffer's copy of them, `copied.rs`, its image bound in the copy's memory where the check passed for the pages, and for the copy's fresh pages or, for a `DRM_FORMAT_MOD_LINEAR` image in memory the device allocates, its pooled memory, `WorkCounts::copied_textures_in_place`) is a linear image aliasing the pages in place, where the device makes the image (its format and usage linear, at the pages' pitch) and its own check shows that the operations Vulkan lets read and write every byte bound to it leave every byte alone while the CPU writes beside it: the image's first move (`VUID-VkImageCreateInfo-pNext-01443` makes such an image start `UNDEFINED`), and for one that renders a render pass's load and store operations and its moves into `ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT` and back, and for one a shader writes a kernel's storage writes of its texels (which of a linear image a driver may widen past a texel), each access checked apart (a shader's writes of 1- or 2-byte texels apart from those of wider ones, which a driver may store through a wider access), and each apart for texels that share a line of the device's memory (`nonCoherentAtomSize`, "the size and alignment in bytes that bounds concurrent access to host-mapped device memory") with bytes beside them and for texels that share none (their start, their end and, with bytes between rows, each row's start and end on a line; `in_place::RowEnds`): a byte changed beside texels that share none fails both, one changed beside texels that share one fails those alone (the Iris Xe, ANV, Mesa 26.2.6, whose clear and store, and draws, write back whole the 64-byte line that holds a row's last texels, fails renders, and writes, for rows that end inside a line, a byte between rows changed, and passes both for rows that end on one: a 3840x2160 `BGRA8Unorm` surface's 15360-byte rows are 240 lines each). A kernel's writes of a texture over a buffer's rows (no IOSurface plane's) whose rows, each to its pitch, start and end on a line, its buffer holding the last row to its pitch, take a verdict of their own from the same rounds, which a round that changed only bytes of its rows' padding (after a row's last texel, before its pitch, the last row's included) passes (`in_place::Padding`, `Access::BufferWrites`): Metal leaves those bytes to the GPU there (an Intel UHD Graphics 630 under macOS 26.7.1 wrote older values back over the CPU's writes to them under a kernel's writes of a texture over a buffer, the last row's included, where an M3 Max under macOS 27.0.1 and a Radeon Pro 5300M kept them, and all three kept them under draws, clears and stores and over IOSurfaces; `crates/metal2vulkan-conformance/probes/row_padding_writes.m`), and the rule follows the x86 Macs' envelope (docs/API.md, section 10, **Kernels**), so the Iris Xe's written textures over a buffer take the image in place whatever their rows' ends. A deliberate, scoped exception to relying on documented Vulkan behaviour alone, the owner's rulings (2026-10-26, and 2026-10-27 and 2026-11-07 for render targets and written textures: the GPU works on the caller's pages in place as a Mac's does, whatever a linear image costs it, on a discrete GPU too; `in_place.rs`). A texture over a buffer of the runtime's pooled memory whose rows the device's own linear image lays out otherwise (a padded pitch the driver does not take: ANV lays linear rows tight; rows apart only over a buffer that declares them unobserved, `BufferDescriptor::padding_unobserved`) is, by the same rule, a `DRM_FORMAT_MOD_LINEAR` image at Metal's pitch bound in the buffer's memory where the device makes one (no external memory, which Vulkan allows: `VUID-VkImageCreateInfo-tiling-02261`, `VUID-vkBindImageMemory-image-01445`), made `UNDEFINED` (`VUID-VkImageCreateInfo-initialLayout-12478`), whose first move the check's pooled class judges (`PagesClass::Pooled`: a buffer of that memory, its images at Metal's pitch alone; `WorkCounts::pooled_pitched_images`); a texture made before that class's verdict is a shadow that moves to that image once the verdict passes, as one over host pages moves in place (below; `WorkCounts::pooled_textures_moved_in_place`, `pooled_texture_shadows_freed_after_move`). A texture over a buffer whose memory the runtime exports (`exported_memory.rs`: a block that exportable buffers of one handle type share) is, by the same rule, the device's linear image or that `DRM_FORMAT_MOD_LINEAR` image made for the memory's handle type, which an image bound there must name (`VUID-vkBindImageMemory-memory-02728`), and so made `UNDEFINED` (`VUID-VkImageCreateInfo-pNext-01443`), whose first move the check's exported classes judge, one per handle type (`PagesClass::ExportedFd`, `PagesClass::ExportedDmaBuf`: an exportable buffer of that handle type, its textures taking the product's image), a texture made before their verdicts moving to it once they pass as over the pooled memory; a shadow, its notice naming why, where the memory is a buffer's dedicated allocation (`VUID-vkBindImageMemory-memory-10926`) or the device's image format query (`VkPhysicalDeviceExternalImageFormatInfo`) takes the handle type for no such image without a dedicated allocation. A texture over a buffer in a block of the runtime's buffers allocated exportable as an opaque file descriptor and never exported (`memory.rs`'s "Buffers in exportable blocks") is the device's linear image made for that handle type, made `UNDEFINED`, and never a `DRM_FORMAT_MOD_LINEAR` one (RADV asks a dedicated allocation of one made for any handle type), whose first move and accesses the check's class of such blocks judges (`PagesClass::FdBlocks`: a buffer in such a block, its textures taking the product's images, made only where such a block holds every image a texture over a plain block's buffer that keeps its padding takes in place, `texture/fd_blocks_cover.rs`); the device's buffers lie there only where those verdicts give every texture over one what it takes over a plain block's buffer (`in_place::fd_blocks_take`), in plain blocks until they are known, and a buffer that declares its padding unobserved lies in a plain block wherever, so that a texture over it whose rows lie apart keeps its `DRM_FORMAT_MOD_LINEAR` image. A texture that renders over a buffer that declares its padding unobserved, its rows each to its pitch sharing no line with bytes past them, takes the verdict of renders that lets a byte of its rows' padding change (`Access::UnobservedRenders`, `Padding::Unobserved`), which the renders' own rounds give as the writes' give theirs: the declaration lets a pass's load and store write those bytes (the Iris Xe's clear and store write back the 64-byte line that holds a row's last texels whole), and a byte past the last row's pitch, or a texel, fails it. The check runs once per driver and driver version (its record named by the driver and the check's own version, not the runtime release), per class of pages, access and row ends, on a thread of its own, the verdicts it measured kept in the shader cache's directory with those it could not check for a cause that lasts for the driver (the device lacks an extension, a feature, an import, a format or an image of the shape), while one it could not check for a cause that may pass (pages or memory not made, an import refused, its writer thread not started, a move or the stores that failed) is checked again by the next device, its reason noted; a texture made before its verdict is a shadow, made without waiting for the check (its rounds take seconds on some devices and builds; `host_texture_shadows_check_pending`), and moves in place once its class's verdicts pass, at the commit of the device's only uncommitted command buffer, with no copy (`host_textures_moved_in_place`), its shadow's image freed once the command buffer that took the move completed (`host_texture_shadows_freed_after_move`), or, where a view made before the move presents it, a shadow made over it holds it as its truth, or the texture is untracked, once those and the texture went. A texture a shader writes of texels of a width no check stores (none of 1, 2, 4, 8 and 16 bytes), a check that failed or made no image, and a format, usage or pitch no image takes keep the shadow (`shadowed-texture`, its reason named, `WorkCounts::host_texture_shadows_*`, those that render and those a shader writes counted apart in `host_texture_shadows_render_target` and `host_texture_shadows_shader_write`). On a discrete GPU a `Shared` texture and an IOSurface's are in place too, read across the bus, never copied to the device's memory for speed; a `Managed` texture over a no-copy buffer's bytes that only samples or reads, over memory that carries a log of its writes, is a device copy instead (`WorkCounts::device_copy_textures`), the GPU's copy of the two Metal keeps of a `Managed` resource on a Mac with a discrete GPU, its copies in only the rows the log reports changed. | `host_page_textures = HostPageTexturePolicy::InPlace` | `host_page_textures = HostPageTexturePolicy::Shadow`: every texture over host pages a shadow, its texels copied in before each command buffer that uses it and merged back after each write (the host-pages bullet under **Costs of matching Metal**) | Exact where the driver keeps what its check showed: the check covers texels, the bytes between rows and those after the image, of 1, 2, 4, 8 and 16-byte texels and a 3840x2160 surface, three rounds each, for an image that reads and one that renders (its pass a clear at load and a store, then a draw over its last column in a pass that loads and stores it; a resolve into it is not among the rounds), the CPU writing beside the texels sweep after sweep until each step completed, so that a device that writes back bytes it read beside them, wherever in the step, puts back an older value the check finds, and, for one a shader writes, of 4, 8 and 16-byte texels, rows apart (of widths no multiple of 4 and odd heights among them) or tight, and 1920x1080, and apart of 1- and 2-byte texels, rows apart at a 256-byte pitch (of rows that end inside a 4-byte word and odd heights) or tight, and 1024x64, each texel stored by a kernel through an unsigned-integer view (a program's atomics, and its stores through a float view, are not among the rounds); a driver whose operations changed a byte outside every round's window would undo a CPU write made meanwhile. A kernel's writes of a texture over a buffer whose padding is free may change that padding, as an x86 Mac's GPU's do (above). Not announced where the check passed. A CPU write reaches the image's reads as it reaches the buffer's (Host Write Ordering Guarantees) | See **Costs of matching Metal** (host pages): the shadow copies a sampled 3840x2160 surface in whole each command buffer, and a render target's shadow copies it in, keeps it and merges it back at each render pass instance |
++ | A render or compute state's creation hands the driver's making of its predicted pipeline (`pipeline/predicted.rs`, `pipeline/dispatch_making.rs`) to the runtime's pool, kept by the state as a draw's or dispatch's making is, and waits for it `pipeline_creation_wait` at most; a committed command buffer's recordings wait until its commit plus `pipeline_commit_wait` at most, one deadline its commands share, for its draws' and dispatches' (a compute encoder's, a render pass's tile dispatches) pipelines still being made (the scheduler wakes at the bound, `StepWaits::until`), an execution's replayed draws (`render/pending.rs`) among them, whose pipelines the commit's settle hands to the pool (a device replay's, one recording for every command, waits until made under either value), then record each such command as nothing: a draw's barriers and visibility query, a dispatch's barrier (a tile dispatch's copies into its scratch and back), no draw or dispatch, the command buffer running on without error. The making goes on, and the command buffers after it draw and dispatch with the pipeline once made. Metal compiles inside `newRenderPipelineState`, so no draw of a made state waits or is dropped; a host that creates a state inside a command buffer's encoding (the consumer creates a guest's state at an execution's first lookup of it) held that execution through the driver's whole compile: 11.59 s inside one execution on an M2 Pro (MoltenVK 1.4.2, a cold Metal compiler service; a sample of such a stall finds the compile's thread waiting in `MVKMetalCompiler::compile` for Metal's compiler), past the guest's 10 s FIFO check, which ended the guest's task. Each bound is 4.5 s: a creation and a commit may fall in one step of the guest's FIFO (a task's jobs run one after another, and a draw's own variant waits under its command buffer's bound), and no runtime call waits for both, so one step waits 9 s at most for makings, under that 10 s check. A creation waits on no command buffer's deadline and a `commit` on no creation's; a `commit` waits until its own deadline at most (it records there what it can, an execution of render commands the CPU writes among them), every other recording on the scheduler's thread, a host step's on one of the steps' threads. Made until made under either value, in the call that makes them: a draw that records nothing, one in a pass of custom sample positions and one recorded again into another instance of its pass (each in the draw's call or an execution's replay), a device replay's draws (in its `commit`), and a failed making made again (`PipelineWaitPolicy`'s docs). The runtime's: no pipeline differs. | `pipeline_waits = PipelineWaitPolicy::Bounded`, `pipeline_creation_wait = 4.5 s`, `pipeline_commit_wait = 4.5 s` | `pipeline_waits = PipelineWaitPolicy::Exact`: the creation makes its predicted pipeline before it returns (a render state's first key on its own thread, the rest on the pool, joined; a compute state's on its own thread), an execution's settle makes its replayed draws' pipelines at the commit, and a command buffer waits for each draw's and dispatch's pipeline until it is made | A draw whose pipeline was still being made `pipeline_commit_wait` after its command buffer's commit renders nothing in that command buffer (only there: later ones draw it), where Metal's renders: content drawn once (a layer, a glyph cache) stays without it until redrawn. A creation returns after `pipeline_creation_wait` at most with its making in flight (`WorkCounts::creations_left_making`). `DrawDroppedStillMaking` (`draw-dropped-still-making`), at each such draw where `DeviceOptions::announce_each` asks, else once per device; `CommandBuffer::dropped_draw` names the first with `VK_TIMEOUT`; `WorkCounts::draws_dropped_still_making`; `deferred_calls::a_draw_whose_pipeline_is_still_being_made_at_its_bound_runs_nothing` and `under_the_exact_wait_a_held_making_holds_its_command_buffer_until_it_lands`. A dispatch whose pipeline was still being made then writes nothing in that command buffer, where Metal's runs: `DispatchDroppedStillMaking` (`dispatch-dropped-still-making`), `WorkCounts::dispatches_dropped_still_making`, the first named by `dropped_draw`; `deferred_calls::a_dispatch_whose_pipeline_is_still_being_made_at_its_bound_runs_nothing`, `a_compute_state_s_creation_waits_its_bound_for_its_predicted_making` and `a_replayed_draw_whose_pipeline_is_still_being_made_at_its_bound_runs_nothing` | No GPU cost. The exact form holds the creating thread, and the command buffer, for the whole compile: up to 11.59 s on the M2 Pro's cold boot (that boot's 2,483 render state creations, translation included: 300 over 16 ms, 151 over 100 ms, 14 over 250 ms, 3 over 1 s, the longest 11.59 s, 5.82 s and 1.17 s), where the default holds a creation for 4.5 s at most and a command buffer for 4.5 s from its commit, which drops the draws of the compiles that outlast those (2 of that boot's 2,483 were over 4.5 s) for the command buffers committed before they land; bounds of 1 s dropped 39 draws in a cold boot on the M2 Pro, and the guest's menu bar, drawn once, stayed half drawn |
++ | A line Apple's `setLineWidth:` widens (`w' = floor(16 w) / 16`, other than 1), and a triangle's edge in fill mode `Lines`, is drawn by the device's own lines at `w'` wherever it draws that width (`wideLines`, `w'` in `lineWidthRange` and above 0), where Metal draws the parallelogram Vulkan's non-strict wide lines may be (`render/line_width.rs`). No device's are taken as it, announced on every device: a strict device's rectangle with square ends (lavapipe, NVIDIA), lines Vulkan does not state as parallelograms (ANV, and every width below 1), a width rounded to the granularity, and a driver's parallelograms (`strictLines` unset, `nonStrictWideLinesUseParallelogram` set), whose ends the driver places (RADV on the Radeon RX 7900 XTX draws 21 of `runtime_lane::line_widths`'s 48 scattered lines at width 2.5 a row or a column off Metal's at an end). A mesh draw's lines and edges and a tessellated patch draw's edges take the device's lines under either value, the band not drawing them (at the nearest width they draw where they do not draw `w'`, announced `lines-at-nearest-width`: a known gap below). The runtime's: no pipeline's code differs. | `wide_lines = WideLinePolicy::Device` | `wide_lines = WideLinePolicy::Exact`: a draw of lines or edges the device's lines draw is the pipeline's band variant (`VariantKey::line_band`, `pipeline::link::band`) on a device with `tessellationShader` (the device's lines where it has none, or where the translator refuses the state's band or the draw's): two triangles over each line's parallelogram, and each triangle's three edges' parallelograms facing as the triangle, through a tessellation control and evaluation stage; every other width other than 1 is the band under either value | The lines can cover pixels the parallelogram does not, and miss others, at each end and along each edge: up to half the width past each end (square ends), a rounded width, and a row or a column at an end (a driver's parallelograms). `DeviceWideLines` (`device-wide-lines`), at each such draw where `DeviceOptions::announce_each` asks, else once per device; `WorkCounts::device_wide_line_draws`, `line_band_draws`, `nearest_width_line_draws`; `runtime_lane::line_widths` (the band matches Metal's maps of lines and of triangles' edges, their facing, culling, flat inputs, primitive IDs and depth on MoltenVK under both values, which has no `wideLines`; a band of edges under a depth bias is announced `wide-edge-depth-bias`) | Not measured. Expected from the band's form: a second pipeline variant made for each render state that draws such lines or edges (its two synthesized stages), each line tessellated as a patch of two control points into four corners and each triangle as a patch of three into 21 triangles (12 degenerate), and a strip, loop or fan drawn as the list of its primitives |
+diff --git a/bridge/patches/0043-reuse-render-lowering-boxes.patch b/bridge/patches/0043-reuse-render-lowering-boxes.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..f140860eb148e31bd50dd6477ada4277eb692eb7
+--- /dev/null
++++ b/bridge/patches/0043-reuse-render-lowering-boxes.patch
+@@ -0,0 +1,88 @@
++diff --git a/crates/metal2vulkan-runtime/src/device/mod.rs b/crates/metal2vulkan-runtime/src/device/mod.rs
++--- a/crates/metal2vulkan-runtime/src/device/mod.rs
+++++ b/crates/metal2vulkan-runtime/src/device/mod.rs
++@@ -630,6 +630,9 @@ pub(super) struct DeviceShared {
++     /// The bind states its ended render encoders left, which the next ones start from
++     /// (`live_bind.rs`).
++     pub(super) live_binds: crate::live_bind::SpareLiveBinds,
+++    /// The boxes of its ended render encoders' lowerings, which the next ones take
+++    /// (`render::SpareLowerings`).
+++    pub(super) lowerings: crate::render::SpareLowerings,
++     /// The occlusion query pools no render pass holds, which a pass that measures what its
++     /// readers cover takes (`render/coverage.rs`).
++     pub(super) coverage_pools: crate::render::coverage::SparePools,
++@@ -2839,6 +2842,7 @@ impl Device {
++             sparse,
++             spares: Spares::new(trims_spares),
++             live_binds: Default::default(),
+++            lowerings: Default::default(),
++             coverage_pools: Default::default(),
++             live_dispatches: Default::default(),
++             usage_shadows_made: Default::default(),
++diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
++--- a/crates/metal2vulkan-runtime/src/render.rs
+++++ b/crates/metal2vulkan-runtime/src/render.rs
++@@ -1919,6 +1919,35 @@ pub(crate) struct Lowering {
++     live: Box<LiveBind>,
++ }
++ 
+++/// The boxes of ended render encoders' lowerings, which the next encoders opened lay theirs in.
+++/// A lowering is tens of KiB: freed as each pass ended, its box went back to the system
+++/// allocator, which gave its pages back (`posix_madvise`) for the next pass's box to fault in again
+++/// and zero, most of the madvise time of the thread that encodes (UniXNU-s9plus m4-ios27-prof60).
+++#[derive(Default)]
+++pub(crate) struct SpareLowerings(Mutex<Vec<Box<std::mem::MaybeUninit<RenderLowering>>>>);
+++
+++/// How many [`SpareLowerings`] keeps: the render encoders a device has open at once, ending one
+++/// after another, rarely pass it.
+++const SPARE_LOWERINGS: usize = 4;
+++
+++impl SpareLowerings {
+++    /// A box for a render encoder's lowering: the latest one given back, else a new one.
+++    fn take(&self) -> Box<std::mem::MaybeUninit<RenderLowering>> {
+++        super::device::lock(&self.0)
+++            .pop()
+++            .unwrap_or_else(Box::new_uninit)
+++    }
+++
+++    /// Keep `spare`, an ended lowering's box (its value moved out), where fewer than
+++    /// [`SPARE_LOWERINGS`] are kept; else it goes.
+++    fn give(&self, spare: Box<std::mem::MaybeUninit<RenderLowering>>) {
+++        let mut kept = super::device::lock(&self.0);
+++        if kept.len() < SPARE_LOWERINGS {
+++            kept.push(spare);
+++        }
+++    }
+++}
+++
++ impl std::ops::Deref for Lowering {
++     type Target = RenderLowering;
++ 
++@@ -2225,7 +2254,7 @@ impl RenderLowering {
++             .as_ref()
++             .map_or(layout.extent, RateMappedPass::area);
++         let lowering = Box::write(
++-            Box::new_uninit(),
+++            core.device().shared().lowerings.take(),
++             RenderLowering {
++                 core,
++                 earlier: Vec::new(),
++@@ -4364,7 +4393,17 @@ impl RenderLowering {
++             pass_start,
++             pinned_through,
++             ..
++-        } = *self;
+++        } = {
+++            // Its value moved out and its box kept for the device's next render encoder
+++            // (`SpareLowerings`).
+++            let raw = Box::into_raw(self);
+++            // SAFETY: `raw` is the box's live value, read once; the box is then handed on as
+++            // uninitialized storage, so the value is neither dropped nor read again there.
+++            let lowering = unsafe { std::ptr::read(raw) };
+++            let spare = unsafe { Box::from_raw(raw.cast::<std::mem::MaybeUninit<RenderLowering>>()) };
+++            lowering.core.device().shared().lowerings.give(spare);
+++            lowering
+++        };
++         // The views and sampler descriptions its binds made or found, which the device's next
++         // render encoder takes (`binding::BindMemo`).
++         core.device().shared().bind_memos.give(bind_memo);
+diff --git a/bridge/patches/0044-framebuffer-turned-over-the-stored-rows.patch b/bridge/patches/0044-framebuffer-turned-over-the-stored-rows.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..dca811507da445cff87d945b03f65e5e2c01e2e7
+--- /dev/null
++++ b/bridge/patches/0044-framebuffer-turned-over-the-stored-rows.patch
+@@ -0,0 +1,77 @@
++diff --git a/crates/metal2vulkan-runtime/src/buffer_texture.rs b/crates/metal2vulkan-runtime/src/buffer_texture.rs
++--- a/crates/metal2vulkan-runtime/src/buffer_texture.rs
+++++ b/crates/metal2vulkan-runtime/src/buffer_texture.rs
++@@ -1029,6 +1029,13 @@
++         }
++         let rotation = match u8::try_from(descriptor.rotation) {
++             Ok(0) => None,
+++            // CoreAnimation on iOS renders a landscape frame into the portrait surface so: a
+++            // quarter-turned framebuffer-only texture whose rows, in the texture's own frame, the
+++            // plane's do not cover (2760x1440 over rows of 5760 bytes). Its passes reach the
+++            // stored frame alone, which the plane holds.
+++            Ok(rotation) if descriptor.framebuffer_only => {
+++                Some(turned_frame(call, &texture, rotation, &buffer)?)
+++            }
++             Ok(rotation) => Some(turned_plane(call, &texture, rotation, &buffer)?),
++             Err(_) => return Err(internal("a rotation past the descriptor's check")),
++         };
++@@ -1184,6 +1191,23 @@
++     rotation: u8,
++     buffer: &BufferFacts,
++ ) -> Result<(u8, Placed), Error> {
+++    let turned = turned_frame(call, texture, rotation, buffer);
+++    if turned.is_ok() {
+++        covers_its_row(texture).map_err(|problem| refusal_error(call, problem.into()))?;
+++    }
+++    turned
+++}
+++
+++/// [`turned_plane`] without the rule that the plane's rows cover the texture's own
+++/// ([`covers_its_row`]): a framebuffer-only texture's, which only render passes reach, through
+++/// the stored frame. Its CPU access and blits, whose rows would share bytes, are refused
+++/// ([`Texels::rows_overlap`]).
+++fn turned_frame(
+++    call: &'static str,
+++    texture: &BufferTexture,
+++    rotation: u8,
+++    buffer: &BufferFacts,
+++) -> Result<(u8, Placed), Error> {
++     let measured = texture.offset.is_multiple_of(LINEAR_ALIGNMENT)
++         && texture.bytes_per_row.is_multiple_of(LINEAR_ALIGNMENT)
++         && [1, 2, 4, 8, 16].contains(&texture.texel_bytes)
++@@ -1191,7 +1215,6 @@
++     if !measured {
++         return Err(Error::NotImplemented(RuntimeGap::RotatedTexture));
++     }
++-    covers_its_row(texture).map_err(|problem| refusal_error(call, problem.into()))?;
++     let [width, height, depth] = texture.layout.extent;
++     let [width, height] = rotated::stored_extent(rotation, [width, height]);
++     let stored = BufferTexture {
++@@ -1759,6 +1782,12 @@
++     /// **Tails**): every texture's but a rotated one's whose rows run past it (`rotated_rows`).
++     pub(super) fn reached(&self) -> bool {
++         self.tail.is_some() || self.span().end <= self.buffer.length()
+++    }
+++
+++    /// Whether the rows, as CPU access and blits address them, share bytes: a framebuffer-only
+++    /// rotated texture's over rows shorter than its own ([`turned_frame`]).
+++    pub(super) fn rows_overlap(&self) -> bool {
+++        self.layout.rows > 1 && self.layout.row_pitch < self.layout.row_bytes
++     }
++ 
++     /// Whether Metal's GPU reads and writes two of the texels' rows over bytes they share: an
++diff --git a/crates/metal2vulkan-runtime/src/texture/rotation.rs b/crates/metal2vulkan-runtime/src/texture/rotation.rs
++--- a/crates/metal2vulkan-runtime/src/texture/rotation.rs
+++++ b/crates/metal2vulkan-runtime/src/texture/rotation.rs
++@@ -98,7 +98,10 @@
++     /// access and blits address them, run past its buffer (the module docs).
++     pub(crate) fn check_rotated_reach(&self) -> Result<(), Error> {
++         match self.buffer_texels() {
++-            Some(texels) if !texels.reached() => {
+++            Some(texels)
+++                if !texels.reached()
+++                    || (self.record().presented.rotation != 0 && texels.rows_overlap()) =>
+++            {
++                 Err(Error::NotImplemented(RuntimeGap::RotatedTexture))
++             }
++             _ => Ok(()),

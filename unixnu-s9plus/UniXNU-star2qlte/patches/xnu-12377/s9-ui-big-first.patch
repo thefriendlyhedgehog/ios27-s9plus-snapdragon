@@ -1,0 +1,252 @@
+The screen's threads take a big core from less important work (star2qlte, iOS 27.2.1, 24B156; on top of s9-big-cores.patch).
+
+With no big core idle, a thread went to an idle small core, or preempted whichever core ran the least important thread. While iOS's
+start-up work fills all eight cores (30 to 150 s after a boot) that left an open app's main thread on small cores much of the time.
+debug.s9uibig=1 (default; 0 turns it off): threads at base priority 46 to 79 take the big core running the least important thread,
+if that is at priority 37 or below, and leave a small core for one at their next check. With s9cputop=<s>, an "s9core:" line gives
+the time each kind of thread ran on big and small cores and waited.
+
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -131,6 +131,13 @@
+ #include <stdatomic.h>
+ #include <os/atomic_private.h>
+ #include <os/log.h>
++
++/* S9+ s9-ui-big-first (below, before s9_big_avoid) */
++#define S9_UI_VICTIM_PRI BASEPRI_USER_INITIATED
++extern unsigned int s9_ui_big;
++extern cpumap_t s9_big_map(void);
++static bool s9_ui_thread(thread_t thread);
++static void s9_core_switch(processor_t processor, thread_t self, uint64_t latency);
+ 
+ 
+ struct sched_statistics PERCPU_DATA(sched_stats);
+@@ -3888,6 +3895,7 @@
+ 	}
+ 
+ 	assert(self->block_hint == kThreadWaitNone);
++	s9_core_switch(processor, self, latency);   /* S9+ s9-ui-big-first */
+ 	self->computation_epoch = processor->last_dispatch;
+ 	/*
+ 	 * This relies on the interrupt time being tallied up to the thread in the
+@@ -4637,6 +4645,12 @@
+ 		 * thread a chance to run instead of just sitting on the run queue where
+ 		 * it may just be stolen back by the idle core we just forced it off.
+ 		 */
++		preempt |= AST_PREEMPT;
++	}
++
++	/* S9+ s9-ui-big-first: a thread sent to a big core for its speed interrupts what runs there, however it came here */
++	if (s9_ui_big != 0 && s9_ui_thread(thread) && bit_test(s9_big_map(), processor->cpu_id) &&
++	    processor->current_pri <= S9_UI_VICTIM_PRI && processor->current_pri < thread->sched_pri) {
+ 		preempt |= AST_PREEMPT;
+ 	}
+ 
+@@ -4757,6 +4771,148 @@
+ 	return os_atomic_load(&s9_big_arg, relaxed);
+ }
+ 
++/*
++ * S9+ s9-ui-big-first (2026-12-23): with no big core idle, a thread of the screen's (base priority 46 to 79: an app's main thread,
++ * SpringBoard, backboardd) went to an idle small core, or to whichever core ran the least important thread, big or small. While
++ * start-up work fills all eight, that is a small one half the time. debug.s9uibig=1 (the default): it takes the big core that runs
++ * the least important thread, when that is at user-initiated priority (37) or below; the thread it displaces finds a small core.
++ * Both take the pset locked. s9_ui_big_core: that core, or PROCESSOR_NULL; the hint wins a tie.
++ */
++unsigned int s9_ui_big = 1;
++unsigned int s9_ui_takes = 0;
++
++static bool
++s9_ui_thread(thread_t thread)
++{
++	return thread->base_pri >= BASEPRI_BACKGROUND && thread->base_pri < MINPRI_KERNEL && thread->sched_pri < BASEPRI_RTQUEUES;
++}
++
++static processor_t
++s9_ui_big_core(processor_set_t pset, thread_t thread, processor_t hint)
++{
++	if (s9_ui_big == 0 || !s9_ui_thread(thread) || thread->bound_processor != PROCESSOR_NULL) {
++		return PROCESSOR_NULL;
++	}
++	cpumap_t map = (pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++	    pset->recommended_bitmask & s9_big_map() & ~pset->pending_AST_URGENT_cpu_mask &
++	    ~os_atomic_load(&pset->pending_AST_PREEMPT_cpu_mask, relaxed);
++	int limit = MIN(thread->sched_pri, S9_UI_VICTIM_PRI + 1);
++	processor_t best = PROCESSOR_NULL;
++	for (int cpu = lsb_first(map); cpu >= 0; cpu = lsb_next(map, cpu)) {
++		processor_t p = processor_array[cpu];
++		int pri = p->current_pri;
++		if (pri < limit && (best == PROCESSOR_NULL || pri < best->current_pri || (pri == best->current_pri && p == hint))) {
++			best = p;
++		}
++	}
++	return best;
++}
++
++/*
++ * The measurement (with s9cputop=<s>): each core's own totals of the time its threads ran, by kind of thread, and how long they had
++ * waited to run. s9_core_line prints the sums since the last line. "lower" is time on a small core that began while a big one was
++ * idle or ran something the thread could have displaced.
++ */
++#define S9_CORE_KINDS 6
++struct s9_core_cpu {
++	uint64_t start;
++	int      kind;
++	bool     lower;
++	struct {
++		uint64_t ran, lower, wait, runs, longest;
++	} k[S9_CORE_KINDS];
++};
++static struct s9_core_cpu *s9_core_cpus;
++static struct s9_core_cpu *s9_core_prev;
++void s9_core_start(void);
++void s9_core_line(void);
++
++static void
++s9_core_switch(processor_t processor, thread_t self, uint64_t latency)
++{
++	struct s9_core_cpu *cpus = os_atomic_load(&s9_core_cpus, acquire);
++	if (cpus == NULL || processor->cpu_id >= 8) {
++		return;
++	}
++	struct s9_core_cpu *c = &cpus[processor->cpu_id];
++	uint64_t now = processor->last_dispatch;
++	if (c->start != 0 && c->kind >= 0 && now > c->start) {
++		c->k[c->kind].ran += now - c->start;
++		if (c->lower) {
++			c->k[c->kind].lower += now - c->start;
++		}
++	}
++	c->start = now;
++	c->lower = false;
++	if (self->state & TH_IDLE) {
++		c->kind = -1;
++		return;
++	}
++	bool ui = s9_ui_thread(self);
++	int kind;
++	if (self->sched_pri >= BASEPRI_RTQUEUES) {
++		kind = 5;
++	} else if (get_threadtask(self)->requested_policy.trp_role == TASK_FOREGROUND_APPLICATION) {
++		kind = ui ? 0 : 1;
++	} else {
++		kind = ui ? 2 : self->base_pri >= BASEPRI_DEFAULT ? 3 : 4;
++	}
++	c->kind = kind;
++	c->k[kind].wait += latency;
++	c->k[kind].runs++;
++	if (latency > c->k[kind].longest) {
++		c->k[kind].longest = latency;
++	}
++	cpumap_t big = s9_big_map();
++	if (ui && !bit_test(big, processor->cpu_id)) {
++		int limit = MIN(self->sched_pri, S9_UI_VICTIM_PRI + 1);
++		big &= processor->processor_set->recommended_bitmask;
++		for (int cpu = lsb_first(big); cpu >= 0; cpu = lsb_next(big, cpu)) {
++			if (processor_array[cpu]->current_pri < limit) {
++				c->lower = true;
++				break;
++			}
++		}
++	}
++}
++
++void
++s9_core_start(void)
++{
++	struct s9_core_cpu *cpus = kalloc_data(sizeof(struct s9_core_cpu) * 8, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	s9_core_prev = kalloc_data(sizeof(struct s9_core_cpu) * 8, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	os_atomic_store(&s9_core_cpus, cpus, release);
++}
++
++void
++s9_core_line(void)
++{
++	static const char *const names[S9_CORE_KINDS] = { "app ui", "app other", "other ui", "default", "low", "rt" };
++	char line[512];
++	int used = snprintf(line, sizeof(line), "s9core: mode %u takes %u ms big/small/lower/wait/longest:", s9_ui_big, s9_ui_takes);
++	for (int k = 0; k < S9_CORE_KINDS; k++) {
++		uint64_t v[5] = {}; /* big, small, lower, wait, longest */
++		for (int cpu = 0; cpu < 8; cpu++) {
++			struct s9_core_cpu *c = &s9_core_cpus[cpu], *p = &s9_core_prev[cpu];
++			uint64_t ran = c->k[k].ran, lower = c->k[k].lower, wait = c->k[k].wait, longest = c->k[k].longest;
++			v[bit_test(s9_big_map(), cpu) ? 0 : 1] += ran - p->k[k].ran;
++			v[2] += lower - p->k[k].lower;
++			v[3] += wait - p->k[k].wait;
++			v[4] = MAX(v[4], longest);
++			c->k[k].longest = 0;
++			p->k[k].ran = ran;
++			p->k[k].lower = lower;
++			p->k[k].wait = wait;
++		}
++		for (int i = 0; i < 5; i++) {
++			absolutetime_to_nanoseconds(v[i], &v[i]);
++			v[i] /= NSEC_PER_MSEC;
++		}
++		used += snprintf(line + used, sizeof(line) - used, " %s %llu/%llu/%llu/%llu/%llu;", names[k], v[0], v[1], v[2], v[3], v[4]);
++	}
++	printf("%s\n", line);
++}
++
+ /* sched_clutch's thread_avoid_processor; the pset is locked by both callers */
+ bool
+ s9_big_avoid(processor_t processor, thread_t thread, __unused ast_t reason)
+@@ -4768,7 +4924,8 @@
+ 	    thread->sched_pri < BASEPRI_DEFAULT || thread->sched_pri >= BASEPRI_RTQUEUES) {
+ 		return false;
+ 	}
+-	if ((pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & big) == 0) {
++	if ((pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & big) == 0 &&
++	    s9_ui_big_core(pset, thread, PROCESSOR_NULL) == PROCESSOR_NULL) {
+ 		return false;
+ 	}
+ 	if ((thread->state & (TH_RUN | TH_WAIT | TH_IDLE)) == TH_RUN) {
+@@ -5214,6 +5371,14 @@
+ 	if (s9_big_map() != 0 && thread->sched_pri < BASEPRI_RTQUEUES) {
+ 		s9_first = (thread->sched_pri >= BASEPRI_DEFAULT) ? s9_big_map() : ~s9_big_map();
+ 	}
++	/* S9+ s9-ui-big-first: no big core idle, so the screen's threads take one from less important work */
++	if (s9_first != 0 && (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & s9_big_map()) == 0) {
++		processor_t s9_take = s9_ui_big_core(pset, thread, processor);
++		if (s9_take != PROCESSOR_NULL) {
++			os_atomic_inc(&s9_ui_takes, relaxed);
++			return s9_take;
++		}
++	}
+ 
+ 	/*
+ 	 * At this point, we may have a processor hint, and we may have
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -4706,6 +4706,8 @@
+ 			    tenths / 10, tenths % 10);
+ 		}
+ 		printf("%s\n", line);
++		extern void s9_core_line(void);
++		s9_core_line();
+ 		struct s9_cputop_row *swap = prev;
+ 		prev = now;
+ 		now = swap;
+@@ -4726,6 +4728,8 @@
+ 	for (int i = 0; i < 2; i++) {
+ 		s9_cputop_rows[i] = kalloc_data(sizeof(struct s9_cputop_row) * S9_CPUTOP_ROWS, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+ 	}
++	extern void s9_core_start(void);
++	s9_core_start();
+ 	if (kernel_thread_start(s9_cputop_main, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_deallocate(thread);
+ 	}
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -650,6 +650,10 @@
+ 
+ #if (DEBUG || DEVELOPMENT)
+ extern boolean_t doprnt_hide_pointers;
++/* S9+ s9-ui-big-first (sched_prim.c) */
++extern unsigned int s9_ui_big;
++SYSCTL_UINT(_debug, OID_AUTO, s9uibig, CTLFLAG_RW | CTLFLAG_LOCKED, &s9_ui_big, 0, "the screen's threads take a busy big core");
++
+ SYSCTL_INT(_debug, OID_AUTO, hide_kernel_pointers, CTLFLAG_RW | CTLFLAG_LOCKED, &doprnt_hide_pointers, 0, "hide kernel pointers from log");
+ #endif
+ 

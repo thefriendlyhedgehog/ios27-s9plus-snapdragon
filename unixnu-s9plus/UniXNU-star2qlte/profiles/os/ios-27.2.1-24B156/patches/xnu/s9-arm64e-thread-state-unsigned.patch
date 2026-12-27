@@ -1,0 +1,28 @@
+diff --git a/osfmk/arm64/status.c b/osfmk/arm64/status.c
+--- a/osfmk/arm64/status.c
++++ b/osfmk/arm64/status.c
+@@ -811,8 +811,22 @@
+ 
+ 	return KERN_SUCCESS;
+ #else
+-	// No conversion to userspace representation on this platform
+-	(void)thread; (void)flavor; (void)tstate; (void)count; (void)tssf_flags;
++	/*
++	 * s9: an arm64e process on this plain arm64 kernel (unixnu-s9plus/docs/ios26-27.md) gets its thread state
++	 * marked unsigned, so libsystem's __darwin_arm_thread_state64_get_* skip authentication rather than
++	 * depend on the rewritten aut* being no-ops. Nothing in the state is signed.
++	 */
++	(void)thread; (void)tssf_flags;
++	arm_thread_state64_t *ts64 = NULL;
++	if (flavor == ARM_THREAD_STATE && *count >= ARM_UNIFIED_THREAD_STATE_COUNT &&
++	    is_thread_state64((arm_unified_thread_state_t *)tstate)) {
++		ts64 = thread_state64((arm_unified_thread_state_t *)tstate);
++	} else if (flavor == ARM_THREAD_STATE64 && *count >= ARM_THREAD_STATE64_COUNT) {
++		ts64 = (arm_thread_state64_t *)tstate;
++	}
++	if (ts64 != NULL) {
++		ts64->flags = __DARWIN_ARM_THREAD_STATE64_FLAGS_NO_PTRAUTH;
++	}
+ 	return KERN_SUCCESS;
+ #endif /* __has_feature(ptrauth_calls) */
+ }

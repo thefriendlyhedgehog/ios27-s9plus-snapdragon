@@ -1,0 +1,225 @@
+# iOS 27.2.1 (24B156) for iPhone12,1 (iPhone 11, n104ap, T8030) on the Galaxy S9+ (SDM845, Cortex-A75: no FEAT_PAuth).
+#
+# This profile lives in the S9+ repo (unixnu-s9plus/UniXNU-star2qlte/profiles/os/) and is symlinked into
+# UniXNU/profiles/os/, because UniXNU's profile loader only looks there. Plan and census: unixnu-s9plus/docs/ios26-27.md.
+#
+# The userland is arm64e. The kernel is not: it is built plain arm64 (arch = "arm64": UNIXNU_XNU_ARCH=arm64, no
+# ptrauth_calls) and made to run arm64e processes, with every non-hint PAC instruction rewritten away (docs/ios26-27.md
+# section 4). Upstream's arm64e profiles do the opposite (native-pac-keys.patch, real keys), so their arch profile is not used;
+# this profile's patch series carries the whole xnu-12377 series itself.
+
+["os"]
+"name" = "ios-27.2.1-24B156"
+"arch" = "arm64"
+"darwin" = "25.5.0"
+# Apple's own kernel of 24B156 is xnu-13432.42.3 (Darwin 27.2.0), whose source is not published. As upstream does for
+# 24A446 and macOS 27.3, this runs on xnu-12377.121.6 with the Darwin 26 system calls and KPIs added (patches/xnu/series).
+"xnu_version" = "12377.121.6"
+"xnu_revision" = "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
+"driverkit_tag" = "xnu-12377.121.6"
+"trustcache_tag" = "xnu-8796.101.5"
+"ios_version" = "27.0"
+"abi" = []
+
+
+["ipsw"]
+"url" = "https://updates.cdn-apple.com/2026FallFCS/b815e3f4-2fd8-44f9-bfd2-2c1ebf096892/iPhone12,1_27.2.1_24B156_Restore.ipsw"
+"product" = "iPhone12,1"
+"version" = "27.2.1"
+"build" = "24B156"
+"device_class" = "n104ap"
+"chip_id" = 32816
+"board_id" = 4
+"fetch" = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+
+["kernel"]
+
+["kernel"."prelink"]
+# The board wrapper: emit_prelink.py, then the kexts' PAC instructions rewritten (scripts/s9-prelink-plain.py).
+"tool" = "scripts/s9-prelink-plain.py"
+"kernel" = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+# sha256 of the decompressed kernelcache (xnu-13432.42.3~28/RELEASE_ARM64_T8030, MH_FILESET, 243 entries).
+"kernelcache_sha256" = "31bfa6e44934c0cfce3a1633eab90f27555cb285b6f417402965bcf8eca07a9e"
+"slide" = "-0x1000000"
+# The AMFI wrapper that calls _initializeAppleMobileFileIntegrity (0xfffffff008f40418, the function whose panic names it) and
+# returns 0: bl; mov w0, #0; retab. Found from that string's ADRP/ADD reference and its one small caller.
+"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff008f40bd0"
+"extra_args" = ["--fileset-reference", "build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf", "--allow-missing"]
+# As 24A446's roots, without IOCECFamily/IOHDCPFamily/IOAVFamily/IOSlowAdaptiveClockingFamily (display-port parts) for now.
+# com.apple.security.Image4 is a root for its personality (IOPlatformDevice "defaults"): as a dependency only, the emitter drops it,
+# Image4's start never runs and never uncorks AppleImage4's userspace callers, and launchd's first AppleImage4 sysctl spins
+# for good (m4-ios27-root12). Its four TXM imports are paired with stand-ins (package/Sdm845FilesetStubs.cpp).
+# The USB device stack (m4-ios27-root71): IOUSBDeviceFamily, AppleUSBXDCI and AppleUSBDeviceMux, as board.toml's 21H461 roots
+# add them. Without them Sdm845Dwc3's OSKextLoadKextWithIdentifier("com.apple.driver.AppleUSBXDCI") answered
+# kOSKextReturnDeferred (0xdc008011: not in the kext table, queued for user space) and the controller was never published.
+# IONetworkingFamily is NOT a root (2026-12-21). It was from m4-ios27-g5a on, for the IONetworkStack service configd's InterfaceNamer
+# opens: without it InterfaceNamer waits 300 s and Settings is killed waiting. package/Sdm845WifiNet.cpp has its own small
+# IONetworkStack now, and its IONetworkInterface (the parent of the IO80211Interface wifid looks for) has the family's class name,
+# so the two can't be in one kernel.
+"roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.Image4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOHIDEventDriver", "com.apple.iokit.IOUSBDeviceFamily", "com.apple.driver.AppleUSBXDCI", "com.apple.driver.AppleUSBDeviceMux"]
+
+
+["payload"]
+# M4 (m4-ios27-root6: AMFI rejected launchd and dyld as ad hoc signed, "unsuitable CT policy 0", with no trust cache).
+# ../unixnu-s9plus/out/trust/os-root-24B156.trustcache: UniXNU's scripts/bundle-ipsw-trust.py over 24B156's StaticTrustCache
+# (Firmware/141-08279-223.dmg.aea.trustcache, the OS, 3769 entries) and Cryptex1,SystemTrustCache
+# (Firmware/141-10128-235.dmg.aea.trustcache, SystemOS, 131), byte for byte; ./unixnu build payload --trust-cache it.
+# ../unixnu-s9plus/out/absentd-24B156/owner-trust.bundle (031f12ac…): that bundle plus one module with the fairplayd.H2 stand-in's
+# CDHash (e96bff8a…, category 1; scripts/build-absentd-ios.py ../out/trust/os-root-24B156.trustcache ../out/absentd-24B156).
+# lockdownd hangs in FairPlayInitContext on 24B156 as on 21H461 (#30's lockdownd.log ends at "dirtied by changing
+# -UseRaptorCerts"; fairplayd.H2 exits 0 and respawns), so configd never sets the USB description.
+# ../unixnu-s9plus/out/devroot-24B156/owner-trust.bundle (9112967f…): that plus one module with the debug shell's 12 CDHashes
+# (out/devroot/report.json, build-devroot-ios.py's 21H461 build, checked against the files), for s9devd on #30's Data volume.
+# ../unixnu-s9plus/out/devtools-24B156/owner-trust.bundle (30621c64…, 2026-12-02, with the re-signed debugserver, s9spin, s9shot, s9hid and s9sysctl -r): that plus one module with the debug tools'
+# 4 CDHashes (s9klog, s9sysctl, s9ioreg, s9log; scripts/build-devtools-ios.py, out/devtools-24B156/report.json).
+# ../unixnu-s9plus/out/gpu-24B156/owner-trust.bundle (2832807c…, 2026-12-04, M6): that plus one module with the Metal plugin's
+# 3 CDHashes (NativeAdrenoMetal, libvulkan_freedreno.dylib, adrenoprobed; scripts/build-gpu-plugin-ios.py, out/gpu-24B156/report.json).
+# d1fe97be… and 7d0a3594… (2026-12-04, M8): the devtools bundle again with s9jit and s9nojit added (its other 8 CDHashes unchanged; s9jit rebuilt with its diagnosis), and the
+# gpu bundle rebuilt on top of it. Build the payload with --trust-cache ../unixnu-s9plus/out/gpu-24B156/owner-trust.bundle.
+# e504a7f9… (2026-12-07, g5s): the gpu bundle with Turnip's turnip-darwin-bo-check.patch (it replaces 1761b6f1…).
+# a8c21ac3… (2026-12-11, bgra): the gpu bundle with the plugin's fb-bgra=1 branch patch for 24B156's QuartzCore (it replaces e504a7f9…).
+# 2dc837ff… (2026-12-11, csfix): the gpu bundle with Turnip's turnip-darwin-cs-refused.patch, on the devtools bundle c2ac1700… (s9frames,
+# s9hid touches) (a8c21ac3… stays pinned while the phone's #30 still has the fb-bgra plugin; the old bundles are in out/gpu-24B156/before-csfix and out/devtools-24B156/before-frames).
+# 22461c5e… (2026-12-13, als): the csfix gpu bundle 2dc837ff… plus one module with s9als (the SLPI's lux as a HID ALS service;
+# out/als-24B156). Build the payload with --trust-cache ../unixnu-s9plus/out/als-24B156/owner-trust.bundle.
+# 574d1ae9… (2026-12-19, gps): the 0066 gpu bundle plus one module with the devtools, s9gps and s9loc new among them (out/gps-24B156). Build the
+# payload with --trust-cache ../unixnu-s9plus/out/gps-24B156/owner-trust.bundle.
+# c5811e4a… (2026-12-19, gps2): the gps bundle plus the devtools again (s9gps restarts the simulation after locationd does) and s9devd,
+# which starts s9gps at boot when the kernel has s9mss=8 (out/gps2-24B156).
+# 41e9584f… (2026-12-26): the clean iOS installed from a fresh clone's build; its files are in out/clean-24B156.
+"trust_cache_sha256" = ["bd24bbae0acf632745e647507784fbe212cdd2794e56daf8ef2f5abd48280b58", "e424d67cab3c26df1ceea96e52628b0ad8779e32221533c88a7d0c90696849a1", "54771b3347f156c378076da0e67ecaa6c00d2cdf12a13b004c2ede40f764f576", "4e0dc668e0111912894a4ca0181232d4a397407fe68893d27b32b886003980ce", "c5bc8d74232ff2ccb4718958f0cede98d5139314322c8e54d7933a89c4513d59",
+                        "cd68796a5d77a34d066b3eebaaf9f2b29e1266897949d77812d4de9ef5bab744",
+                        "41e9584f76a6b4e52ba57736d3904c08a90770d7fa77d939001c988f58d2bb8d",
+                        "bdf2316de418e90b970ca38bb1d62a6a310e44d727f435d5c100a6538d0a4a92",
+                        "031f12ac3fcff55ca1d9f3d6a0b7038d696fec354cd928c001038c22af4179d5",
+                        "9112967f809dfbc29c39e4bcfd0035c5c53ded61edfd33504f71a6eaf7173f3d",
+                        "30621c64f88ebf825d24b9def6660d7dc83861eb462d72acf424e743e0940930",
+                        "2832807ca2ff085c66e50d0eac4d8637b897aef204169b83b43efbebcc6778c9",
+                        "a3c44480e2b299b092f1cb758b49ee4c2078e89f1431f9635251f83d3f4dbae0",
+                        "a8c21ac30a0f91a1b0f5c868b1c14047db7971e59f7a7d6e36d8c88a12e01a17",
+                        "2dc837fffd094525938f991d68d298312e71280835acb9321f9632b5c40168e7",
+                        "22461c5efb340c60a6221009c5a45c02b6b580c71a17d006f1d5debcd3591387",
+                        "f3736985d7f9149db79c077d7ad8089d0fece82cbc625a7e55fb5ea9ec6c06ae", "7e6de342efb16459d5cb0645b892facda82dab0e8f7d728c36f1ab5e1905aee1",
+                        "45116e2cf769b018638fdbedb97e2affce51aa4d4a07c3423ea044cd385ea514",
+                        "e947bfa2c9751fc4fe0c73c31fb7a2cd7fa1a5932e806d645f51e950e6fd8fef",
+                        "1d50594298124de490552a52a7e2b7536eba2a8bc5324a60ac74927c353bd595",
+                        "4d059e165d10e0a8e3429016191fd41f40b05b41c984ca2efa9d4f5bc615d97d",
+                        "e2d883b5d6a84e46bd905ab71009d2a0828f493478f5ab66d1c56d012ed6bf96",
+                        "e10189ba53e591becd0f955bff2558c062f19116c6f7ec837a88d19f8dfc1b95",
+                        "bbfc6a5eef81885324c7368b82687c21833ded7cd6d6b12bea98115940f761c6",
+                        "5ff1e97d03e33610951986235aab1ed2a214aaedbeb6852e28536f0bc32b9cca",
+                        "ee8fa83c8242a90b66bb69a3f8f7cabd956f27ffc1085bd312e0a210bb40f6a2",
+                        "5153c7a4f9a072a1cac76fcb8f5a57df0bfdeb9e257365b65e89ed078d1dbd5a",
+                        "246725464ba853a4166ad442bab176ffd213f8b5496e948c368d13b80105bedf",
+                        "2a6cc313af304813fee831a143dffcbf6f88fe956fa9fb5c80553d16a236780c",
+                        "24e4d2e92a6c728c3ec6ff9dc2af770235c32bc6680fe8c9022dab27283119fa",
+                        "352685198cb0d9be7112a9001af7807f52163aabb720c2f83c16765a47de28f9",
+                        "d5d9685cb5ed92f72be8583ea315e394833396a75cde0d56714962f67f728d06",
+                        "3e1eecc91268a9f53066c1efb2676858318693fa90e3450e0ffc68d4c89c1ca9",
+                        "7acdd6f40da10a2c3f2596adec75b58d8fa63991fa7dbbd3230eda2812394f57",
+                        "7572513fba9aa9b4d9b0532c10c959f189c25362896d12aba1edc8a930e23552",
+                        "700de018269603c976466b98cd0ad749002c27b687dfdd0060ea6fef5a19cceb",
+                        "a4604428a3b4b3680f35fb161fc3c64e6af7208e0c0174468aefc4b7bf5dee95",
+                        "0bdc37a92c13596ffc19c86782befdf8b7807550f0c34ec1429dff4ed5bb60b0",
+                        "cd07b5580d8c6cbb07f2f11675222d8caf0954382a802304ab1dce2b69e5efef",
+                        "2ee605ec00130a4723c75867779a3e2f1176223e96913304b084ebd1e9893a63",
+                        "8346dad1fee15bfe366187949cf1bf0a243ea47352be4e0f7d1f7fc7ca8df303",
+                        "7ec4dc203baf58facf669a3eddf038e202092cce5721e36a3db76f9f5b6b6bc1",
+                        "38510533b6db44b5162ac462b5faed1cd539bf8efda45be9b975bd53bcb08c79",
+                        "aafbca4b1729da067f0d5ccc006684c90106ebdb15bc9624916270fef7ec27ef",
+                        "cf0795eed703fbdfa2f516d00f099b03a3bf51f3e1464de5ae0a914229afea70",
+                        "d2dfe947c9eb80698407edd63f41e8356532dc71cf5ff843c206dc872465a1c7",
+                        "05a403599afe1d7b809840acb7d90613de8bbc6da7e02c003d6087ad9f30499f",
+                        "7693dfcdc57a48921295f404b90abd3118d844d6f5989fdaa53c03b11d7f72cf",
+                        "2b6d908ee0960226d439d5e99ec14be6528a36f51f17122662cf75379066bae6",
+                        "4a41e1ba58c7fbf8a64baa7181b109eb620e762f1996ec3639c8b8e6164f7eab",
+                        "19653a7266a36e8a9cc9565bf53b04ad397e0db92c905e956dc089e54a0801ce",
+                        "574d1ae93d1854c88af1a735e1f8d17840ac1af8564858105ee769543c9e6b26",
+                        "c5811e4aa0c083cbc550169c87b95a9400ecf6a6d1174619e6e27cbc68f574d1"]
+
+["adt"]
+
+["adt"."root"]
+
+["adt"."root"."string"]
+"model" = "iPhone12,1"
+"target-type" = "N104"
+# The board keeps its own root compatible (UniXNU docs/guide/mobilegestalt.md); this is the product identity only.
+"compatible" = "N104AP"
+
+
+["adt"."chosen"]
+
+["adt"."chosen"."string"]
+"osenvironment" = "main"
+"crypto-hash-method" = "sha2-384"
+
+
+["adt"."chosen"."u32"]
+"board-id" = 4
+"security-domain" = 1
+"certificate-production-status" = 0
+"effective-production-status-ap" = 0
+"certificate-security-mode" = 1
+"effective-security-mode-sep" = 1
+"amfi-only-platform-code" = 1
+
+# Image4 (iOS 27's com.apple.security.Image4) records the boot manifest hash in its nonce magazine at start and panics without
+# one ("unable to update boot manifest hash: 7", then "unable to initialize magazine: 7", m4-ios27-root13). There is no IM4M
+# here: this is SHA-384 of the label "UniXNU star2qlte 24B156 boot manifest", 48 bytes as crypto-hash-method sha2-384 gives,
+# and the magazine isn't kept (no NVRAM controller).
+["adt"."chosen"."bytes"]
+"boot-manifest-hash" = "805808592814ab7735d6c8ef29aaac6842c96733dec573ba0fb249b8928589a406d9aaed0d172b2eb2f6e46ce348f17f"
+
+
+# Apple sources of the macOS 26.5 release that pairs with xnu-12377.121.6 (as upstream's 24A446 profile).
+[[source]]
+name = "IOStorageFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOStorageFamily.git"
+ref = "IOStorageFamily-337.100.1"
+commit = "7edb88fbae296fb7c8ce2f64e115e116e566d51c"
+
+[[source]]
+name = "IOHIDFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOHIDFamily.git"
+ref = "IOHIDFamily-2238.120.5"
+commit = "e31e90a24c27ad6cbe981650d12a1a4124065b03"
+
+[[source]]
+name = "libplatform"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libplatform.git"
+ref = "libplatform-375.120.2"
+commit = "b7ed7cf5cf7dd12b98672435db2225a860f199d8"
+
+[[source]]
+name = "libdispatch"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libdispatch.git"
+ref = "libdispatch-1542.100.32"
+commit = "701f4d1a24ae9c6863901bbbb22624b7d1b87321"
+
+[[source]]
+name = "AvailabilityVersions"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/AvailabilityVersions.git"
+ref = "AvailabilityVersions-157.2"
+commit = "149b1777f3e8c2133042d8e188f72e3adf6a7110"
+
+[[source]]
+name = "libpthread"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libpthread.git"
+ref = "libpthread-539.100.4"
+commit = "1f4f5265b319111142f1bf3a27d4484ef5a98314"
+
+[userdata]
+windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "Cryptex1,SystemOS", optional = true }]
+
+[root]
+# The OS image's APFS volume UUID (iOS27-IPSW/24B156/os/os.dmg, on #30): XNU_OWNER_ROOT_VOLUME_UUID, which UniXNU's owner boot
+# manifest needs, and that the owner Data mount needs (m4-ios27-root18). The board's own root_match_volume_uuid is in board.toml.
+os_volume_uuid = "A37859E3-8716-4B68-826E-B8ED032F17BE"

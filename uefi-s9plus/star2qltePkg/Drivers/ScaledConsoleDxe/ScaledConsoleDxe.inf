@@ -1,0 +1,51 @@
+## @file
+#  MdeModulePkg's GraphicsConsoleDxe, drawing on a scaled-down view of the
+#  screen (ScaledGop.c) so its text is readable on the S9+'s panel.
+#  build.sh copies GraphicsConsoleDxe's sources in next to ScaledGop.c and
+#  makes its one change; nothing else differs.
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = ScaledConsoleDxe
+  FILE_GUID      = 5A0C8E13-2F6B-4B7D-9E41-C7A3D0F6B829
+  MODULE_TYPE    = UEFI_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = InitializeGraphicsConsole
+
+[Sources]
+  ComponentName.c
+  LaffStd.c
+  GraphicsConsole.c
+  GraphicsConsole.h
+  ScaledGop.c
+  ScaledGop.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  UefiBootServicesTableLib
+  MemoryAllocationLib
+  BaseMemoryLib
+  UefiLib
+  UefiDriverEntryPoint
+  DebugLib
+  HiiLib
+  PcdLib
+
+[Protocols]
+  gEfiDevicePathProtocolGuid                    ## TO_START
+  gEfiSimpleTextOutProtocolGuid                 ## BY_START
+  gEfiGraphicsOutputProtocolGuid                ## TO_START
+  gEfiHiiFontProtocolGuid                       ## TO_START
+  ## TO_START
+  ## NOTIFY
+  gEfiHiiDatabaseProtocolGuid
+
+[Pcd]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution ## SOMETIMES_CONSUMES
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution   ## SOMETIMES_CONSUMES
+  gEfiMdeModulePkgTokenSpaceGuid.PcdConOutRow                 ## SOMETIMES_CONSUMES
+  gEfiMdeModulePkgTokenSpaceGuid.PcdConOutColumn              ## SOMETIMES_CONSUMES

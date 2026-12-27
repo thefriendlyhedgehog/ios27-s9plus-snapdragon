@@ -1,0 +1,110 @@
+Abandon a stackshot whose core sync times out, and say why (iOS 27.2.1, 24B156; m4-ios27-root63).
+
+Cross-core signals are polled on star2qlte (s9-ipi-poll.patch). In m4-ios27-root62 osanalyticshelper's stackshot at ~130 s
+panicked with "DebuggerXCallEnter>Debugger synch pending on cpu 7": core 7 took no interrupt in the whole 1 s debug-ack
+timeout (its PC in the panic log was stale ipi_pc).
+- sleh_irq() records each core's last IRQ time in s9_irq_last[].
+- DebuggerXCallEnter() records, for every core still holding SIGPdebug at the timeout, the ticks since its last IRQ, the
+  thread and pid running there and its cpu_signal (s9_sync_*), for LegacyDisplayProbe.cpp's s9sync: line.
+- With s9syncsoft=1 a stackshot's timeout no longer panics: SIGPdebug is taken back from the late cores, the stackshot
+  setup is errored (s9_stackshot_abort(), so waiting aux cores leave stackshot_aux_cpu_entry()), DebuggerXCallReturn()
+  releases the cores that answered, and the stackshot fails with KERN_OPERATION_TIMED_OUT. Panics are unchanged.
+
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -1092,6 +1092,21 @@
+  * @result returns KERN_OPERATION_TIMED_OUT if synchronization times out and
+  * proceed_on_sync_failure is false.
+  */
++/* S9+ (m4-ios27-root62/63): SGIs between cores aren't delivered, so SIGPdebug is polled (s9-ipi-poll.patch), and in
++ * root62 a stackshot panicked when core 7 took no interrupt for the whole 1 s debug-ack timeout. With s9syncsoft=1 a
++ * stackshot that times out is abandoned (KERN_OPERATION_TIMED_OUT to its caller) instead of panicking. The rest records
++ * what the late core was doing for LegacyDisplayProbe.cpp's s9sync: line. s9_irq_last[] is set by sleh_irq(). */
++uint64_t s9_irq_last[8];
++uint32_t s9_sync_timeouts = 0;          /* stackshot sync timeouts abandoned */
++uint32_t s9_sync_pending_mask = 0;      /* cores still holding SIGPdebug at the last timeout */
++uint64_t s9_sync_irq_age[8];            /* ticks since each such core's last IRQ, at that timeout */
++uint64_t s9_sync_tid[8];                /* thread running there */
++int32_t s9_sync_pid[8];                 /* and its pid */
++uint32_t s9_sync_signal[8];             /* its cpu_signal */
++uint32_t s9_sync_soft = 2;              /* 2 = boot-arg not read yet */
++extern void s9_stackshot_abort(kern_return_t error);
++extern int task_pid(task_t task);
++
+ kern_return_t
+ DebuggerXCallEnter(
+ 	boolean_t proceed_on_sync_failure, bool is_stackshot)
+@@ -1212,6 +1227,14 @@
+ 			}
+ 			kprintf("%s>Debugger synch pending on cpu %d\n", __FUNCTION__, cpu);
+ 			timeout_cpu = cpu;
++			{
++				thread_t s9_th = target_cpu_datap->cpu_active_thread;
++				os_atomic_or(&s9_sync_pending_mask, 1u << (cpu & 31), relaxed);
++				s9_sync_irq_age[cpu & 7] = current_mabs_time - s9_irq_last[cpu & 7];
++				s9_sync_tid[cpu & 7] = s9_th ? s9_th->thread_id : 0;
++				s9_sync_pid[cpu & 7] = (s9_th && get_threadtask(s9_th)) ? task_pid(get_threadtask(s9_th)) : -1;
++				s9_sync_signal[cpu & 7] = target_cpu_datap->cpu_signal;
++			}
+ #if CONFIG_SPTM
+ 			if (proceed_on_sync_failure) {
+ 				/*
+@@ -1244,6 +1267,29 @@
+ 		if (sync_pending == 0) {
+ 			return KERN_SUCCESS;
+ 		} else if (!proceed_on_sync_failure) {
++			if (s9_sync_soft == 2) {
++				uint32_t soft = 0;
++				PE_parse_boot_argn("s9syncsoft", &soft, sizeof(soft));
++				s9_sync_soft = soft ? 1 : 0;
++			}
++			if (is_stackshot && s9_sync_soft == 1) {
++				/* Take back SIGPdebug from the cores that never answered, so they neither count in
++				 * debug_cpus_spinning nor enter this debugger session late; release the ones that did. */
++				for (cpu = 0; cpu <= max_cpu; cpu++) {
++					target_cpu_datap = (cpu_data_t *)CpuDataEntries[cpu].cpu_data_vaddr;
++					if ((target_cpu_datap == NULL) || (target_cpu_datap == cpu_data_ptr)) {
++						continue;
++					}
++					if (os_atomic_andnot_orig(&target_cpu_datap->cpu_signal, SIGPdebug, acq_rel) & SIGPdebug) {
++						os_atomic_dec(&debugger_sync, relaxed);
++						os_atomic_dec(&debug_cpus_spinning, relaxed);
++					}
++				}
++				os_atomic_inc(&s9_sync_timeouts, relaxed);
++				s9_stackshot_abort(KERN_OPERATION_TIMED_OUT);
++				DebuggerXCallReturn();
++				return KERN_OPERATION_TIMED_OUT;
++			}
+ 			panic("%s>Debugger synch pending on cpu %d\n",
+ 			    __FUNCTION__, timeout_cpu);
+ 		}
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3103,6 +3103,8 @@
+ 		extern uint64_t s9_ipi_poll_ticks;
+ 		extern uint32_t s9_ipi_poll_handled;
+ 		extern void cpu_signal_handler(void);
++		extern uint64_t s9_irq_last[8];
++		s9_irq_last[cdp->cpu_number & 7] = mach_absolute_time();
+ 		if (s9_ipi_poll_ticks != 0) {
+ 			cpu_signal_t s9_sig = os_atomic_load(&cdp->cpu_signal, acquire);
+ 			if ((s9_sig & ~SIGPdisabled) != 0 &&
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -695,6 +695,15 @@
+ 	}
+ }
+ 
++/* S9+ (m4-ios27-root63): DebuggerXCallEnter() gave up on this stackshot (a core never answered SIGPdebug). Error the
++ * setup out so the cores already in stackshot_aux_cpu_entry() stop waiting for SS_SETUP to end. */
++void s9_stackshot_abort(kern_return_t error);
++void
++s9_stackshot_abort(kern_return_t error)
++{
++	stackshot_set_error(error);
++}
++
+ /* Returns an error code if the current stackshot context has errored out.
+  * Also functions as a panic guard.
+  */

@@ -1,0 +1,33 @@
+Reference only (not applied by the build): UniXNU/drivers/Adreno740's s9gpustall=0 knob, native_adreno_stall_stages_off, read weakly by Sdm845GpuProbe.
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index 93cc239..7b05012 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -83,6 +83,9 @@ extern "C" {volatile uint32_t native_adreno_fence_pending[8];}
+  * timed-out waits that fence had seen when it did. */
+ /* [4] bus drains, [5] client halt acknowledge, [6] arbiter halt acknowledge, [7] the fence of the last drain, [8] drains after which that fence completed */
+ extern "C" {volatile uint32_t native_adreno_unstick[15];}
++/* Set by a board whose GPU the stall handler's stages do not fit (an A630 has no GBIF, and its compute jobs hold the CP on one packet for
++ * longer than the 50 ms the first stage allows): the stages are skipped and only the snapshot is taken. */
++extern "C" {volatile uint32_t native_adreno_stall_stages_off;}
+ /* The IBs of the last submissions: [slot] fence, iova low/high, bytes, then the first 28 dwords of the first IB. The words are a
+  * diagnostic (diag=1, zero otherwise) and are read through NativeAdrenoVm::headWords: the board's uncached reader makes and removes
+  * a kernel mapping for every word, 28 pairs a submission under the driver's lock. */
+@@ -784,7 +787,7 @@ void NativeAdrenoSubmit::noteStall(uint32_t observed,const NativeAdrenoRingClock
+      * 5 ms against 1 ms waits, so most "stalls" are ordinary jobs still running; the write pointer is never dropped (fenced writes saw no
+      * drop) and invalidating at map time changed nothing. i553: the handler ran on 6712 of 6911 jobs. It now waits for 50 ms without
+      * progress, measured in time (a timed-out wait is one poll, 100 us or less), and so does the snapshot below. */
+-    if(kick_due && !working) {
++    if(kick_due && !working && !native_adreno_stall_stages_off) {
+         native_adreno_unstick[0]=native_adreno_unstick[0]+1;native_adreno_unstick[1]=stall_fence;stall_stage=1;
+         const uint32_t r0=stalled->readPointer(),w0=stalled->writePointer()&0xffff;
+         (void)vm_->invalidateTlb();(void)stalled->kick();
+@@ -792,7 +795,7 @@ void NativeAdrenoSubmit::noteStall(uint32_t observed,const NativeAdrenoRingClock
+         log(stall_fence,1,pending,r0&0xffff,w0);
+     }
+     /* Still stopped well after that: the way a6xx drains the bus before a reset, which lets a write that was never acknowledged end. */
+-    if(now && stage_due(stall_stage,1,pending,200000)) {
++    if(now && !native_adreno_stall_stages_off && stage_due(stall_stage,1,pending,200000)) {
+         uint32_t ack[2]={};
+         native_adreno_unstick[4]=native_adreno_unstick[4]+1;native_adreno_unstick[7]=stall_fence;stall_stage=3;
+         const uint32_t r0=stalled->readPointer(),w0=stalled->writePointer()&0xffff;

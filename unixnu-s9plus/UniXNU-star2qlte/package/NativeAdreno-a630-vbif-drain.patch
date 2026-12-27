@@ -1,0 +1,28 @@
+star2qlte: the stall handler's bus drain through the A630's VBIF (VBIF_XIN_HALT_CTRL0/1), not the GBIF it does not have.
+--- a/NativeAdrenoRing.cpp	2026-11-14 21:57:20
++++ b/NativeAdrenoRing.cpp	2026-11-14 21:57:20
+@@ -177,14 +177,18 @@
+ }
+ IOReturn NativeAdrenoRing::drainBus(uint32_t *ack)
+ {
+-    enum : uint32_t {GbifHalt = 0x3c45, GbifHaltAck = 0x3c46, ClientHalt = 1u, ArbHalt = 2u};
++    /* star2qlte: the A630 has a VBIF, not a GBIF (GBIF_HALT 0x3c45 is A640 and later). As a6xx_bus_clear_pending_transactions does
++     * for a GPU without one: VBIF_XIN_HALT_CTRL0 = 0xf, until CTRL1's low four bits are all set (spin_until: 10 ms at most; here 2000
++     * reads), then 0. m4-gpu73: the GBIF sequence's 2 x 20000 reads on a stopped A630 held a client's fence wait on its core past
++     * the 655 ms of task_restartable_ranges_synchronize, which panicked. ack[0] is CTRL1's last value, ack[1] the reads spent. */
++    enum : uint32_t {VbifHaltCtrl0 = 0x3080, VbifHaltCtrl1 = 0x3081, AllXin = 0xf};
+     if(!attached_ || poisoned_ || !ack)return kIOReturnNotReady;
+     ack[0]=ack[1]=0;
+-    if(io_.write32(io_.cookie,GbifHalt,ClientHalt))return poison();
+-    for(unsigned i=0;i<20000 && !(ack[0]&ClientHalt);++i)if(io_.read32(io_.cookie,GbifHaltAck,&ack[0]))return poison();
+-    if(io_.write32(io_.cookie,GbifHalt,ClientHalt|ArbHalt))return poison();
+-    for(unsigned i=0;i<20000 && !(ack[1]&ArbHalt);++i)if(io_.read32(io_.cookie,GbifHaltAck,&ack[1]))return poison();
+-    if(io_.write32(io_.cookie,GbifHalt,0))return poison();
++    if(io_.write32(io_.cookie,VbifHaltCtrl0,AllXin))return poison();
++    unsigned i=0;
++    for(;i<2000 && (ack[0]&AllXin)!=AllXin;++i)if(io_.read32(io_.cookie,VbifHaltCtrl1,&ack[0]))return poison();
++    ack[1]=i;
++    if(io_.write32(io_.cookie,VbifHaltCtrl0,0))return poison();
+     return kIOReturnSuccess;
+ }
+ /* Packs one TYPE7 packet into words; returns the next free index or 0 when the header cannot be built. */

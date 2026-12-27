@@ -1,0 +1,36 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = S9Diag
+  FILE_GUID      = 6F1C4D2A-93B5-4E8C-A0D7-2B5E91C3F804
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = S9DiagMain
+
+[Sources]
+  S9Diag.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DevicePathLib
+  IoLib
+  MemoryAllocationLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gEfiFileSystemInfoGuid
+  gEfiAcpi20TableGuid
+  gFdtTableGuid
+  gEfiSmbios3TableGuid
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid

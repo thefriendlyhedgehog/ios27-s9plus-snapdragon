@@ -1,0 +1,59 @@
+# iOS 27.2.1 (24B156), M1 of unixnu-s9plus/docs/ios26-27.md: xnu-12377 built plain arm64 for star2qlte.
+# Selected by board.toml [package.defconfig] for --os ios-27.2.1-24B156 only, so star2qlte_defconfig stays the
+# default (21H461). Board drivers (UFS probe, display, USB, HID) come back as they are rebased onto 12377 (M4).
+# upstream's arm64e arch fragment (profiles/arch/arm64e/configs/common.config); the board's os_overrides replace the
+# fragment list, so these come here. Not NATIVE_AES (arm64's SoftwareAES), which the arm64e build doesn't use either.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+# The A75 has PAN (ARMv8.1).
+CONFIG_XNU_NATIVE_PAN=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+# "source", over the OS fragment's "prelinked": with prelinked, prng_random.o is built without XNU_SOURCE_CORECRYPTO14 and
+# loses source_corecrypto14_original/_start_once, which 12377's native-security-init.patch calls from OSKext
+# (upstream device record vermeer-qusno1 found the same).
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+# Off, PE_create_console maps BCM2837's fixed panic log page, which isn't RAM on SDM845 (see star2qlte_defconfig).
+CONFIG_XNU_DT_PANIC_REGION=y
+# CONFIG_XNU_NATIVE_UFS is not set
+# M4: the UFS probe and block device (package/Sdm845UfsProbe.cpp; board.toml's 24B156 archives build it with --fileset).
+# s9ufsblock=1 turns the block device on; without s9datapart=1 it is read only. Make doesn't see this archive change, so
+# after changing only the probe, back-date an object the link depends on (as star2qlte_defconfig says).
+# M4: and SoftwareAES's NativeAES, bound to 24B156's IOAESAccelerator (scripts/build-software-aes-fileset.py). Not
+# CONFIG_XNU_NATIVE_AES, which is the 21H461 native prelink's and wants the prelinked crypto bootstrap.
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sdm845-ufs-probe/libSdm845UfsProbe.a -Wl,-force_load,{tree}/build/software-aes/libSoftwareAES.a"
+# CONFIG_XNU_NATIVE_ADRENO is not set
+# M4 (the display): SpringBoard asserts "[displays count] > 0" (m4-ios27-root39). UniXNU's GopFramebuffer publishes the UEFI GOP
+# framebuffer as an IOMobileFramebufferLegacy display (the CPU copies each frame), as star2qlte_defconfig does on 21H461; here bound
+# to 24B156's own class by scripts/build-gop-legacy-display-fileset.py (board.toml's 24B156 archives). The card entry's
+# offline-mobile-graphics-* and offline-legacy-* args start it.
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+# M4: the OS image as root, as star2qlte_defconfig's milestone 3. bsd_init asks the board's storage whether the mounted root is
+# the owner's (native_verified_block_root_authorized in package/Sdm845UfsProbe.cpp, with s9rootauth=1; its 24B156 volumes
+# under S9_OWNER_VOLUMES_24B156); without it m4-ios27-root3 stopped at "rootvp not authenticated after mounting".
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+# M4 (m4-ios27-root14): launchd's dyld ran libignition, whose preboot stage wants a Preboot-role volume in the root's container
+# (there is none) and an OS cryptex there for the shared cache. As star2qlte_defconfig's milestone 3: the SystemOS cryptex (UFS #31,
+# 24B156's 53C0A0D3, in package/Sdm845UfsProbe.cpp's S9_OWNER_VOLUMES_24B156) union-mounted read only over / at exec of launchd, so
+# the cache is at /System/Library/Caches/com.apple.dyld, and commpage dyld flag bit 3, which 24B156's dyld still reads as "no
+# ignition" (dyld4::CacheFinder skips ignite when ProcessConfig::Process's dyldCommPageFlags has it). The patch's mount data holds for
+# 24B156's apfs: mount_common skips its 8-byte device path pointer, and apfs_vfsop_mount (0xfffffff00a02a740) copies in 0x144
+# bytes with the mode u16 at +8 and the owner uid and gid at +0x13c and +0x140 (the patch's 0x144 and 0x148). No boot manifest
+# (the profile's ADT gives /chosen/boot-manifest-hash) and no Data mount yet.
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="53C0A0D3-5B60-4BDE-B1D7-F70E3526B9FF"
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+# M4 (m4-ios27-root17): launchd's mount-phase-2 stops at "mount: missing data volume". m4-ios27-root18 tried UniXNU's owner Data
+# mount from RAM (XNU_OWNER_BOOT_MANIFEST, XNU_OWNER_DATA_MOUNT and XNU_NATIVE_RAM_BLOCK, the payload's RAMDisk from
+# out/data/data-1g-24B156.img): it mounts on /private/var, but 24B156's mount looks for the Data role in the root's own container
+# (APFSContainerGetBootDevice, APFSVolumeRoleFind 0x40) and doesn't find it there. So the Data volume goes into #30's container
+# (docs/ios26-27.md, "Plan: a Data volume in #30's container"), launchd mounts it, and these stay off; the entry's s9rootwrite=2
+# lets the kernel write #30. patches/xnu-12377/s9-keep-adt-boot-manifest.patch only acts with XNU_OWNER_BOOT_MANIFEST.
+# CONFIG_XNU_OWNER_BOOT_MANIFEST is not set
+# CONFIG_XNU_OWNER_DATA_MOUNT is not set
+# CONFIG_XNU_NATIVE_RAM_BLOCK is not set

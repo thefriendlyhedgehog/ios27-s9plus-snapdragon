@@ -1,0 +1,88 @@
+Less to do while the screen is dark (star2qlte, iOS 27.2.1, 24B156; on top of s9-ui-big-first.patch).
+
+With the screen off nearly every timer and thread still went to the big cores, as s9-big-cores.patch wants while it is lit. While
+s9_sched_dark is set (package/Sdm845Backlight.cpp, S9Dark.h; debug.s9dark bit 1) every thread takes an idle small core first and leaves a
+big one at its next check. And five services that exit without taking their messages (aonsensed, seputil, watchdogd, fskitd,
+spaceattributiond) were started again every ten seconds, 18,000 process starts in four hours: "@" in deny-exec= now covers them, so the
+stand-in (package/absentd-ios.c) takes the messages and stays. A job whose program is missing is named, the first 60 times.
+
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -134,6 +134,8 @@
+ 
+ /* S9+ s9-ui-big-first (below, before s9_big_avoid) */
+ #define S9_UI_VICTIM_PRI BASEPRI_USER_INITIATED
++/* S9+ s9-dark: set by package/Sdm845Backlight.cpp while the screen is dark; every thread then takes a small core first */
++unsigned int s9_sched_dark = 0;
+ extern unsigned int s9_ui_big;
+ extern cpumap_t s9_big_map(void);
+ static bool s9_ui_thread(thread_t thread);
+@@ -4790,7 +4792,7 @@
+ static processor_t
+ s9_ui_big_core(processor_set_t pset, thread_t thread, processor_t hint)
+ {
+-	if (s9_ui_big == 0 || !s9_ui_thread(thread) || thread->bound_processor != PROCESSOR_NULL) {
++	if (s9_ui_big == 0 || s9_sched_dark != 0 || !s9_ui_thread(thread) || thread->bound_processor != PROCESSOR_NULL) {
+ 		return PROCESSOR_NULL;
+ 	}
+ 	cpumap_t map = (pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
+@@ -4920,6 +4922,12 @@
+ 	cpumap_t big = s9_big_map();
+ 	processor_set_t pset = processor->processor_set;
+ 
++	if (s9_sched_dark != 0) {
++		/* S9+ s9-dark: off the big cores as soon as a small one is idle */
++		return big != 0 && bit_test(big, processor->cpu_id) && thread->bound_processor == PROCESSOR_NULL &&
++		       thread->sched_pri < BASEPRI_RTQUEUES &&
++		       (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & ~big) != 0;
++	}
+ 	if (big == 0 || bit_test(big, processor->cpu_id) || thread->bound_processor != PROCESSOR_NULL ||
+ 	    thread->sched_pri < BASEPRI_DEFAULT || thread->sched_pri >= BASEPRI_RTQUEUES) {
+ 		return false;
+@@ -5369,7 +5377,7 @@
+ 	/* S9+ s9-big-cores: the idle cores this thread should look at first */
+ 	cpumap_t s9_first = 0;
+ 	if (s9_big_map() != 0 && thread->sched_pri < BASEPRI_RTQUEUES) {
+-		s9_first = (thread->sched_pri >= BASEPRI_DEFAULT) ? s9_big_map() : ~s9_big_map();
++		s9_first = (thread->sched_pri >= BASEPRI_DEFAULT && s9_sched_dark == 0) ? s9_big_map() : ~s9_big_map();
+ 	}
+ 	/* S9+ s9-ui-big-first: no big core idle, so the screen's threads take one from less important work */
+ 	if (s9_first != 0 && (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & s9_big_map()) == 0) {
+--- a/osfmk/kern/sched_rt.c
++++ b/osfmk/kern/sched_rt.c
+@@ -1088,7 +1088,8 @@
+ 	{
+ 		/* S9+ s9-big-cores (sched_prim.c): an idle big core, then any idle core, then a big one; not always CPU 0 */
+ 		extern cpumap_t s9_big_map(void);
+-		cpumap_t big = s9_big_map(), idle = cpu_map & pset->cpu_state_map[PROCESSOR_IDLE];
++		extern unsigned int s9_sched_dark;      /* s9-dark: the small ones first instead */
++		cpumap_t big = (s9_big_map() != 0 && s9_sched_dark != 0) ? ~s9_big_map() : s9_big_map(), idle = cpu_map & pset->cpu_state_map[PROCESSOR_IDLE];
+ 		if (big != 0) {
+ 			cpumap_t pick = (idle & big) ? (idle & big) : idle ? idle : (cpu_map & big);
+ 			if (pick != 0) {
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -3025,7 +3025,10 @@
+ 		 * everyday entry). A list given in full works as before.
+ 		 */
+ 		if (strcmp(native_deny_exec, "@") == 0) {
+-			strlcpy(native_deny_exec, "/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd",
++			strlcpy(native_deny_exec, "/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd,"
++			    /* s9-dark.patch: these exit at once without taking their messages, so launchd started them again every 10 s */
++			    "/usr/libexec/aonsensed,/usr/libexec/seputil,/usr/libexec/watchdogd,/usr/libexec/fskitd,"
++			    "/System/Library/PrivateFrameworks/SpaceAttribution.framework/spaceattributiond",
+ 			    sizeof(native_deny_exec));
+ 		}
+ 		if (!PE_parse_boot_arg_str("exec-waive", native_exec_waive, sizeof(native_exec_waive))) {
+@@ -3179,6 +3182,11 @@
+ 		if (error == ERESTART) {
+ 			error = EINTR;
+ 		}
++		/* S9+ s9-dark: a launchd job whose program isn't there, started again every 10 s; the first ones, by name */
++		static unsigned int s9_missing = 0;
++		if (error == ENOENT && strcmp(p->p_comm, "xpcproxy") == 0 && os_atomic_inc_orig(&s9_missing, relaxed) < 60) {
++			printf("exec: no program %s\n", excpath);
++		}
+ 		do { s9_activate_bad_line = __LINE__; goto bad_notrans; } while (0);
+ 	}
+ 	imgp->ip_ndp = ndp;     /* successful namei(); call nameidone() later */

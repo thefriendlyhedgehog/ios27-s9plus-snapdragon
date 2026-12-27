@@ -1,0 +1,405 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index a654ed8664407a0d86bc0f733ec003d85e33ec6a..1f4a828c498ed1d6bd59dc5c02d82b75d3300e37 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -24,6 +24,7 @@
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <libkern/OSKextLib.h>
+ #include <kern/thread.h>
++#include <kern/thread_call.h>
+ #endif
+ extern "C" __attribute__((noreturn)) void native_legacy_backend_guard(unsigned,void *,void *);
+ extern "C" IOService *native_legacy_display_allocate(void);
+@@ -59,6 +60,12 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+ // [9] swaps held back until the GPU had written the frame (the compositor submits the swap when the command buffer is scheduled), [10] total
+ // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
+ extern "C" {volatile uint32_t native_legacy_direct[14];}
++// Why the display went back to the boot memory (native_legacy_direct[8] is the sum): [0] a blank swap (no surface: the compositor turning the
++// display off, all layers disabled over black), [1] a half-float surface (only the copy converts it), [2] the GPU copy bypassed after a GPU
++// failure, [3] no direct slot (the surface could not be mapped), [4] the display stopping, [5] a swap while the previous flip was still latching. A board's probe may define the hook to log each one,
++// with the setPowerState ordinal last requested (or ~0 before any).
++extern "C" {volatile uint32_t native_legacy_direct_back[6];}
++extern "C" void native_legacy_direct_back_observed(unsigned reason,int slot,uint32_t iova,uint32_t power) __attribute__((weak_import));
+ extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
+ extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+ // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
+@@ -80,6 +87,16 @@ extern "C" {volatile uint32_t native_legacy_formats[10];}
+ static inline void countFormat(unsigned index) {native_legacy_formats[index]=native_legacy_formats[index]+1;}
+ extern "C" uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
+ extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
++// Letterbox (dpu-letterbox-w=, dpu-letterbox-h=, with dpu-scanout=2): the display is published at that size instead of the GOP mode's,
++// and the board's display engine scales each surface onto the panel. The board's hook: mode 0 says whether it can (mdp may be null),
++// mode 1 sets the pipes up for a surface of the letterbox size, mode 2 puts the boot loader's geometry back for the boot memory.
++// [0] width and [1] height while it is on, [2] frames let go with no direct scanout (nothing can copy them into the boot memory),
++// [3] geometry changes.
++extern "C" bool native_ufs_dpu_letterbox(volatile uint32_t *mdp,unsigned mode,uint32_t width,uint32_t height) __attribute__((weak_import));
++extern "C" {volatile uint32_t native_legacy_letterbox[4];}
++// The size a board letterboxes to when no argument gives one (a panel whose rounded corners would cut the picture off), 0 for none.
++// The panel's own size in the arguments turns it off.
++extern "C" const uint32_t native_ufs_dpu_letterbox_default[2] __attribute__((weak_import));
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+     static OSObject *seen[4];
+@@ -119,6 +136,7 @@ extern "C" bool native_legacy_set_refresh_properties(void *display);
+ extern "C" void native_legacy_vsync_observed(unsigned event,unsigned hz);
+ extern "C" uint64_t mach_continuous_time(void);
+ extern "C" void flush_dcache64(addr64_t addr,unsigned count,int phys);
++extern "C" unsigned int pmap_cache_attributes(ppnum_t pn);
+ // 32-bit BGRA, plain ('BGRA') or in Apple's lossless-compressed spelling ('&BGA', one plane): the GPU that renders the surface here writes plain rows
+ // either way (no compression is implemented), so the bytes are the same.
+ static inline bool nativeBgra(uint32_t format,uint32_t planes) {
+@@ -282,7 +300,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     // Direct scanout state, used on the work loop only. DPU 9.2 inside the MDP block (0xae01000): VIG 0 and 1 at 0x4000 and 0x6000 (source
+     // address 0 at +0x14, stride 0 at +0x24; VIG 1 takes the right half through its own source x), CTL 0 at 0x15000 (flush at +0x18, VIG 0
+     // and 1 are bits 0 and 1). i562: a flush of the two pipes latched within 5.4 ms with no start (the panel refreshes by itself).
+-    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical;};
++    // stride: the row bytes of the slot's last flip. Kept per slot, as the next flip may already wait to latch, and surfaces of
++    // two strides alternate in Safari (0x1680, 0x1700): a shot that mixed them came out slanted.
++    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical;uint32_t stride;};
+     static constexpr unsigned kDirectSlots=4;
+     DirectSlot directSlots[kDirectSlots]={};
+     IOMemoryMap *mdpMap=nullptr;
+@@ -292,7 +312,6 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     const OriginalLegacySwapRequest *latchRequest=nullptr;
+     uint64_t latchStart=0,directClock=0;
+     int shownSlot=-1,pendingSlot=-1;
+-    uint32_t shownStride=0;
+     // Keep the first successful fence snapshot for this request across pending and busy polls.
+     const OriginalLegacySwapRequest *fenceFor=nullptr;
+     uint32_t fenceTarget=0;
+@@ -300,9 +319,15 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     bool fenceCaptured=false,fenceSlow=false;
+     IOTimerEventSource *fenceTimer=nullptr;
+     bool directOn=false,directBoot=true;
+-    static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
++    static constexpr uint32_t kVig[2]={0x4000,0x6000};
++    // The CTL flush register (MDP offset), and where the boot loader's scanout is and its stride: sheng's board by default,
++    // dpu-ctl-flush=, dpu-boot-iova=, dpu-boot-stride= for another (S9+, SDM845: 0x1018, 0x9d400000, 0x1680)
++    uint32_t kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
+     void startDirect() {
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
++        PE_parse_boot_argn("dpu-ctl-flush",&kCtlFlush,sizeof(kCtlFlush));
++        PE_parse_boot_argn("dpu-boot-iova",&kBootIova,sizeof(kBootIova));
++        PE_parse_boot_argn("dpu-boot-stride",&kBootStride,sizeof(kBootStride));
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+         mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+@@ -322,17 +347,52 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     // The diagnostic screenshot reads the boot memory, which the display no longer scans: draw the surface on screen into it (rows of the
+     // visible width) so the picture shows what the panel shows.
+     friend void native_legacy_direct_snapshot(void);
+-    void snapshot() {
+-        if(!directOn || directBoot || shownSlot<0 || !bootMapping || !shownStride)return;
++    // What a shot copies: the shown surface mapped into the kernel, and the geometry of both sides.
++    struct Shot {IOMemoryMap *in;uint64_t stride,rowBytes;uint32_t width,height;};
++    // Under the display's work loop, so the slot can't be completed and released while it is looked up. The mapping holds the descriptor
++    // for the copy, which runs outside the loop: inside it, the ~4 MB of uncached stores held up flips for 1.6-1.7 s (6 slow frames in
++    // m4-ios27-bgra10). A flip during the copy can mix two frames in the shot, as s9shot already allows.
++    // Not readBytes: a Metal surface's pages are write-combined (NativeAdrenoSetPagesCacheMode), and copypv takes every such page
++    // through a per-CPU copy window (bcopy_phys_internal, preemption off, the SPTM pmap's window map), a path nothing else on this
++    // kernel uses. 5 of ~110 shots of Metal frames locked up at once (m4-ios27-bgra1, 4, 5, 7, 9; the last kernel line each time
++    // within 5 ms of s9shot's exec), none of 143 shots of CPU-drawn frames with direct scanout (dpu3-5), and none of 42 in bgra10
++    // with this mapping (each page's own attribute, kIOMapDefaultCache).
++    bool snapshotTake(Shot &shot) {
++        if(!directOn || directBoot || shownSlot<0 || !bootMapping || !directSlots[shownSlot].stride)return false;
+         IOMemoryDescriptor *source=directSlots[shownSlot].memory;
+         PE_Video video={};uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+-        if(!source || PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() || video.v_width!=width || video.v_height!=height)return;
+-        uint8_t *out=reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());
+-        for(uint32_t y=0;y<height && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
+-            if(source->readBytes(uint64_t(y)*shownStride,out+uint64_t(y)*video.v_rowBytes,uint64_t(width)*4)!=uint64_t(width)*4)return;
++        // A letterboxed surface (dpu-letterbox-w/-h) is smaller than the boot memory: the shot copies it into its top left, unscaled.
++        if(!source || PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
++           (lbWidth?width>video.v_width || height>video.v_height:video.v_width!=width || video.v_height!=height))return false;
++        shot={source->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapDefaultCache),directSlots[shownSlot].stride,uint64_t(video.v_rowBytes),width,height};
++        return shot.in!=nullptr;
+     }
++    // The boot memory is device memory: aligned loads and stores only, 64-bit when both sides allow it, else 32-bit.
++    void snapshotCopy(const Shot &shot) {
++        const uintptr_t from=shot.in->getVirtualAddress(),to=bootMapping->getVirtualAddress();
++        const bool wide=!((from|to|shot.stride|shot.rowBytes)&7) && !(shot.width&1);
++        for(uint32_t y=0;y<shot.height && (y+1)*shot.rowBytes<=bootMapping->getLength() && y*shot.stride+uint64_t(shot.width)*4<=shot.in->getLength();++y) {
++            if(wide) {
++                const volatile uint64_t *row=reinterpret_cast<const volatile uint64_t *>(from+y*shot.stride);
++                volatile uint64_t *out=reinterpret_cast<volatile uint64_t *>(to+y*shot.rowBytes);
++                for(uint32_t x=0;x<shot.width/2;++x)out[x]=row[x];
++            } else {
++                const volatile uint32_t *row=reinterpret_cast<const volatile uint32_t *>(from+y*shot.stride);
++                volatile uint32_t *out=reinterpret_cast<volatile uint32_t *>(to+y*shot.rowBytes);
++                for(uint32_t x=0;x<shot.width;++x)out[x]=row[x];
++            }
++        }
++    }
++    // The letterbox size (0 when off) and whether the pipes have its geometry now
++    uint32_t lbWidth=0,lbHeight=0;
++    bool lbScaled=false;
+     void flip(uint32_t iova,uint32_t stride) {
+-        shownStride=stride;
++        if(lbWidth) {
++            const bool scaled=iova!=kBootIova;
++            if(scaled!=lbScaled && native_ufs_dpu_letterbox(mdp,scaled?1:2,lbWidth,lbHeight)) {
++                lbScaled=scaled;native_legacy_letterbox[3]=native_legacy_letterbox[3]+1;
++            }
++        }
+         for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}
+         __asm__ volatile("dsb sy" ::: "memory");
+         mdp[kCtlFlush/4]=0x3;
+@@ -365,7 +425,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
+         if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+         surface->retain();memory->retain();
+-        slot={surface,memory,iova,directClock,directPages[0]};
++        slot={surface,memory,iova,directClock,directPages[0],0};
+         native_legacy_direct[1]=native_legacy_direct[1]+1;
+         return pick;
+     }
+@@ -429,10 +489,15 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         finishTransfer(request,true);
+     }
+     // Back to the boot loader's memory (the blank frame and the copy are drawn there).
+-    void directToBoot() {
++    enum DirectBack : unsigned {BackBlank,BackHalf,BackBypass,BackNoSlot,BackStop,BackLatching};
++    uint32_t powerOrdinal=~0u;
++    void directToBoot(DirectBack reason) {
+         if(!directOn || directBoot)return;
++        const int was=shownSlot;const uint32_t iova=was>=0?directSlots[was].iova:0;
+         flip(kBootIova,kBootStride);directBoot=true;shownSlot=-1;
+         native_legacy_direct[8]=native_legacy_direct[8]+1;
++        if(reason<6)native_legacy_direct_back[reason]=native_legacy_direct_back[reason]+1;
++        if(&native_legacy_direct_back_observed)native_legacy_direct_back_observed(reason,was,iova,powerOrdinal);
+     }
+     bool vsyncWanted() const {
+         const void *head=nullptr;memcpy(&head,reinterpret_cast<const unsigned char *>(this)+kLegacyVsyncClients,sizeof(head));return head;
+@@ -477,6 +542,35 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vsyncTimer);
+         OSSafeReleaseNULL(vsyncTimer);vsyncArmed=false;
+     }
++    // fb-async=1: the CPU copy on a thread call, with the swap retired as it starts, as the GPU path does (early-retire): the
++    // compositor renders the next frame while this one is copied, and transferred holds the next swap until the copy ends.
++    // S9+ m4-perf1: render and copy were serialized (submit to done 70-115 ms, then the render of the next frame).
++    struct CopyJob {
++        IOMemoryMap *source;const OriginalLegacySwapRequest *request;
++        volatile void *destination;uint64_t destinationBytes,destinationStride;
++        const void *pixels;uint64_t sourceBytes,sourceStride;uint32_t width,height;uint64_t length;bool retired,ok;
++    };
++    CopyJob job={};
++    thread_call_t copyCall=nullptr;
++    static void copyWorker(thread_call_param_t p0,thread_call_param_t) {
++        NativeLegacyDisplay *self=static_cast<NativeLegacyDisplay *>(p0);
++        CopyJob &j=self->job;
++        uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
++        j.ok=native_legacy_copy_pixels(j.destination,j.destinationBytes,j.destinationStride,j.pixels,j.sourceBytes,j.sourceStride,j.width,j.height);
++        __asm__ volatile("dsb sy" ::: "memory");
++        {uint64_t copyEnd;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,j.length);}
++        IOWorkLoop *loop=self->getWorkLoop();
++        auto action=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
++            static_cast<NativeLegacyDisplay *>(owner)->asyncDone();return kIOReturnSuccess;
++        };
++        if(loop)loop->runAction(action,self);else self->asyncDone();
++    }
++    void asyncDone() {
++        OSSafeReleaseNULL(job.source);
++        native_legacy_transfer_observed(job.ok?kIOReturnSuccess:kIOReturnBadArgument,job.request,job.length);
++        if(job.retired){transferred=false;kickSwapQueue();}
++        else finishTransfer(job.request);
++    }
+ public:
+     // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.
+     void gpuComplete(int status) {
+@@ -491,7 +585,7 @@ public:
+     void stop(IOService *provider) override {
+         stopVsync();
+         transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
+-        directToBoot();latchRequest=nullptr;pendingSlot=-1;
++        directToBoot(BackStop);latchRequest=nullptr;pendingSlot=-1;
+         if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
+         if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
+         directOn=false;
+@@ -551,7 +645,7 @@ public:
+     IOReturn setPowerState(unsigned long ordinal,IOService *device) override {
+         if(!logicalPM)return IOMobileFramebufferLegacy::setPowerState(ordinal,device);
+         if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
+-        native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
++        native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);powerOrdinal=uint32_t(ordinal);
+         IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
+         native_legacy_pm_observed(4,status,ordinal);return status;
+     }
+@@ -619,6 +713,8 @@ public:
+             // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
+             PE_Video blank={};
+             uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
++            // Letterboxed, the blank goes to the whole boot memory, which the pipes show unscaled
++            if(lbWidth && !PE_current_console(&blank)){bw=(uint32_t)blank.v_width;bh=(uint32_t)blank.v_height;}
+             uint64_t blankLength=(uint64_t)bw*bh*4;
+             if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+                blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||
+@@ -626,7 +722,9 @@ public:
+                 native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+             }
+             if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+-            directToBoot();
++            directToBoot(BackBlank);
++            // The swap timeline pairs each offer with the oldest swap not offered yet: a blank swap left out shifted every later one.
++            native_legacy_swap_stage(1);
+             if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
+                 bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {
+                 native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
+@@ -652,8 +750,8 @@ public:
+            native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
+            !nativeScanoutFormat(native_legacy_surface_format(surface),native_legacy_surface_planes(surface)) ||
+            PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+-           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||
+-           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
++           (!lbWidth && (video.v_width!=width || video.v_height!=height)) || video.v_depth!=32 || video.v_rotate ||
++           (!lbWidth && !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength()))) {
+             native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+         }
+         // The diagnostic renderer repaints the page over the scanout until it is told the system owns the display; the GPU path needs that as much
+@@ -683,6 +781,7 @@ public:
+             const int slot=directSlot(surface,memory);
+             if(slot>=0) {
+                 native_legacy_swap_stage(1);
++                directSlots[slot].stride=uint32_t(sourceStride);
+                 flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
+                 native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
+                 stat(9);note(4,slot,request);noteFlipDelay(request);
+@@ -692,7 +791,16 @@ public:
+             }
+             native_legacy_direct[7]=native_legacy_direct[7]+1;
+         }
+-        directToBoot();
++        if(lbWidth) {
++            // A letterboxed frame is larger than the boot memory in one direction, so no copy can show it: let it go and keep the last
++            // flip on screen.
++            native_legacy_letterbox[2]=native_legacy_letterbox[2]+1;
++            native_legacy_swap_stage(1);stat(7);note(7,-1,request);
++            transferred=true;native_legacy_transfer_observed(kIOReturnSuccess,request,0);
++            finishTransfer(request);
++            return;
++        }
++        directToBoot(half?BackHalf:gpuBypass?BackBypass:latchRequest?BackLatching:BackNoSlot);
+         stat(7);note(7,-1,request);
+         if(!gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
+             // The GPU writes the scanout memory behind the CPU's back: the differential copy's picture of it is stale from now on.
+@@ -710,11 +818,34 @@ public:
+         }
+         // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
+         // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
++        uint64_t mapStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(mapStart));
+         IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
+         if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+-        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        uint64_t flushStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(flushStart));
++        // fb-noflush=1: no clean and invalidate. Only right when the surface is ordinary cached memory (WIMG 0x2 below), where
++        // the cores' caches are coherent and the kernel's cacheable view already sees the compositor's writes.
++        static int noFlush=-1;
++        if(noFlush<0){unsigned v=0;PE_parse_boot_argn("fb-noflush",&v,sizeof v);noFlush=v==1;}
++        if(!noFlush)flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        {
++            // The first 16 frames: the surface's cache attribute (the physical page's WIMG: 0x2 cached, 0x6 write-combined, 0x7
++            // device) and the time of the map and of the flush
++            static unsigned reported;
++            if(reported<16) {
++                ++reported;
++                uint64_t flushEnd;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(flushEnd));
++                uint64_t frequency;__asm__ volatile("mrs %0, cntfrq_el0":"=r"(frequency));
++                IOByteCount run=0;
++                const addr64_t pa=memory->getPhysicalSegment(0,&run,kIOMemoryMapperNone);
++                const unsigned wimg=pa?pmap_cache_attributes((ppnum_t)(pa>>PAGE_SHIFT))&0xff:0xffu;
++                // The physically contiguous run from the surface's start: a surface the display engine could scan out without an SMMU
++                printf("sheng-fb: frame source %llu bytes at %#llx (contiguous %llu), wimg %#x, map %llu us, flush %llu us%s\n",
++                       (unsigned long long)source->getLength(),(unsigned long long)pa,(unsigned long long)run,wimg,frequency?(flushStart-mapStart)*1000000/frequency:0,frequency?(flushEnd-flushStart)*1000000/frequency:0,
++                       noFlush?" (fb-noflush)":"");
++            }
++        }
+         if(half) {
+             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+@@ -737,6 +868,21 @@ public:
+         if(!native_legacy_prepare_scanout()) {
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+         }
++        {
++            static int async=-1;
++            if(async<0){unsigned v=0,d=0;PE_parse_boot_argn("fb-async",&v,sizeof v);PE_parse_boot_argn("fb-diff",&d,sizeof d);async=v==1 && d!=1;}
++            if(async==1 && !copyCall)copyCall=thread_call_allocate(&NativeLegacyDisplay::copyWorker,this);
++            if(async==1 && copyCall) {
++                job={source,request,reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),
++                     video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,
++                     width,height,length,false,false};
++                shadowValid=false;transferred=true;countFormat(8);
++                job.retired=retireSwap(request,true);
++                if(job.retired)native_legacy_early_retires=native_legacy_early_retires+1;
++                thread_call_enter(copyCall);
++                return;   // the source map is released when the copy is done (asyncDone)
++            }
++        }
+         uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+         uint64_t stored=UINT64_MAX;
+         {
+@@ -997,17 +1143,36 @@ public:
+            !video.v_width || !video.v_height || video.v_depth!=32 || video.v_rotate ||
+            video.v_width>16384 || video.v_height>16384 || video.v_rowBytes<video.v_width*4 ||
+            video.v_rowBytes>UINT64_MAX/video.v_height)return false;
+-        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);
++        // fb-wc=1: the scanout buffer write-combined (Normal non-cacheable) rather than Device memory, so the copy's stores merge
++        // into bursts; nothing is cached, so the display still sees every store. S9+ m4-touch8: Device stores took 55-400 ms a frame.
++        unsigned writeCombine=0;PE_parse_boot_argn("fb-wc",&writeCombine,sizeof(writeCombine));
++        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,writeCombine==1?kIOMapWriteCombineCache:kIOMapInhibitCache);
+         if(!mapping)return false;
+         bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
+                    mapping->getLength()==video.v_rowBytes*video.v_height;
+         if(valid) {
+-            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
++            // The letterbox needs the board's direct scanout (dpu-scanout=2, its SMMU bank up) and its hook's yes; otherwise the
++            // display keeps the GOP mode.
++            uint32_t lw=0,lh=0,scanout=0;
++            PE_parse_boot_argn("dpu-letterbox-w",&lw,sizeof(lw));PE_parse_boot_argn("dpu-letterbox-h",&lh,sizeof(lh));
++            PE_parse_boot_argn("dpu-scanout",&scanout,sizeof(scanout));
++            if(!lw && !lh && scanout>=2 && &native_ufs_dpu_letterbox_default) {
++                lw=native_ufs_dpu_letterbox_default[0];lh=native_ufs_dpu_letterbox_default[1];
++            }
++            if(lw==video.v_width && lh==video.v_height)lw=lh=0;
++            if(lw && lh) {
++                const bool can=scanout>=2 && &native_ufs_dpu_letterbox && &native_ufs_dpu_map && &native_ufs_dpu_state &&
++                               (native_ufs_dpu_state>>31) && lw<=16384 && lh<=16384 && native_ufs_dpu_letterbox(nullptr,0,lw,lh);
++                IOLog("NativeLegacyDisplay: letterbox %u x %u on the %lu x %lu panel: %s\n",lw,lh,video.v_width,video.v_height,can?"on":"refused");
++                if(can){lbWidth=lw;lbHeight=lh;native_legacy_letterbox[0]=lw;native_legacy_letterbox[1]=lh;}
++            }
++            installBootDimensions(lbWidth?lbWidth:(uint32_t)video.v_width,lbWidth?lbHeight:(uint32_t)video.v_height);
+             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+-            valid=width==video.v_width && height==video.v_height;
++            valid=lbWidth?width==lbWidth && height==lbHeight:width==video.v_width && height==video.v_height;
+             if(valid) {
+                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
+-                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
++                // The board's probe is told the boot memory's own size, which the letterbox doesn't change
++                valid=native_legacy_gop_mapping_observed(this,bootMapping,(uint32_t)video.v_width,(uint32_t)video.v_height);
+ #if defined(NATIVE_LEGACY_DEFAULT_SURFACE) && NATIVE_LEGACY_DEFAULT_SURFACE
+                 // The family calls its void slot 316 after startHardware. Our backend supplies the client's default surface.
+                 if(valid)valid=installDefaultSurface(width,height);
+@@ -1225,6 +1390,21 @@ public:
+ #undef LEAF
+ };
+ OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)
+-extern "C" void native_legacy_direct_snapshot(void) {if(gDirectDisplay)gDirectDisplay->snapshot();}
++// For sysctl debug.s9fb (Sdm845UfsProbe.cpp): the shown slot is looked up and mapped under the display's work loop, as every swap, flip,
++// latch and slot change is, and copied outside it (snapshotTake, snapshotCopy).
++extern "C" void native_legacy_direct_snapshot(void)
++{
++    NativeLegacyDisplay *display=gDirectDisplay;
++    if(!display)return;
++    IOWorkLoop *loop=display->getWorkLoop();
++    if(!loop)return;
++    NativeLegacyDisplay::Shot shot={};
++    loop->runAction([](OSObject *owner,void *arg,void *,void *,void *)->IOReturn {
++        return static_cast<NativeLegacyDisplay *>(owner)->snapshotTake(*static_cast<NativeLegacyDisplay::Shot *>(arg))?kIOReturnSuccess:kIOReturnNotReady;
++    },display,&shot);
++    if(!shot.in)return;
++    display->snapshotCopy(shot);
++    shot.in->release();
++}
+ IOService *native_legacy_display_allocate(void) {return new NativeLegacyDisplay;}
+ extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}

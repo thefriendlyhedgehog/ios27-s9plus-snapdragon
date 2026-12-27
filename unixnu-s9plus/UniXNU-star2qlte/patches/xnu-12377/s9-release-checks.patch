@@ -1,0 +1,33 @@
+The checks only a development kernel has are off by default, as in Apple's release kernels.
+
+uw27 (s9prof=SpringBoard s9profk=1 over experiments/multitask): page faults, picture memory and unmapping are where the kernel spends
+SpringBoard's time, and every page operation there also took lock assertions, two timestamps per preemption-disabled section and an
+interrupt mask around each. validation_disables=0 on the command line turns them all back on.
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+--- a/osfmk/kern/debug.c	2026-12-22 16:47:26
++++ b/osfmk/kern/debug.c	2026-12-22 16:47:26
+@@ -2220,7 +2220,14 @@
+ 
+ #include <machine/machine_cpu.h>
+ 
+-TUNABLE(uint32_t, kern_feature_overrides, "validation_disables", 0);
++/*
++ * S9+ (uw27): the development kernel's checks a release kernel is built without, off unless the command line says otherwise
++ * (validation_disables=0 for all of them): assertions and read-write lock checks (0x800), interrupt-masked and preemption-disabled
++ * timing (0x10040) and its counters (0x400), the page filling of madvise(MADV_FREE) (0x1000), the pmap, timebase and compressor
++ * verification (0x2c), the trap and I/O traces (0x180), proc reference tracking (0x20000).
++ */
++#define S9_VALIDATION_DISABLES 0x31dec
++TUNABLE(uint32_t, kern_feature_overrides, "validation_disables", S9_VALIDATION_DISABLES);
+ 
+ __startup_func
+ static void
+@@ -2261,7 +2268,7 @@
+ 	 * Compute the value of kern_feature_override like it will look like
+ 	 * after kern_feature_override_init().
+ 	 */
+-	kf_ovrd = static_if_boot_arg_uint64(args, "validation_disables", 0);
++	kf_ovrd = static_if_boot_arg_uint64(args, "validation_disables", S9_VALIDATION_DISABLES);
+ 	if (static_if_boot_arg_uint64(args, "serverperfmode", 0)) {
+ 		kf_ovrd |= KF_SERVER_PERF_MODE_OVRD;
+ 	}

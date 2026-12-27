@@ -1,0 +1,31 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = UsbStartDxe
+  FILE_GUID      = 6D1A3C84-2F57-4B9E-A0C3-58E7B91D4F26
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = UsbStartDxeEntry
+
+[Sources]
+  UsbStartDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  IoLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[Guids]
+  gEfiEventReadyToBootGuid           ## CONSUMES ## Event
+  gEfiEventExitBootServicesGuid      ## CONSUMES ## Event
+
+[Protocols]
+  gEfiUsbFunctionIoProtocolGuid      ## CONSUMES
+
+[Depex]
+  TRUE

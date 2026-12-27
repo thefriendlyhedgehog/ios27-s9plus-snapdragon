@@ -1,0 +1,133 @@
+Wake idle cores at once (star2qlte, iOS 27.2.1, 24B156; after m4-ios27-user66).
+
+SGIs to other cores don't arrive here, so s9-ipi-poll.patch has an idle core look for signals every s9ipipoll= us: work given
+to an idle core waited up to 1 ms for it. While that interval is 2 ms or less (the screen is lit), the idle wait is now a WFE
+with the core's cpu_signal word in the exclusive monitor, which another core's write ends at once; an immediate timer interrupt
+then runs the poll in sleh_irq(). WFE need not wake for a masked interrupt, so the event stream runs at 27 us while waiting.
+With a longer interval (dark) it stays WFI. s9idlewfe=0 turns it off. LegacyDisplayProbe.cpp's s9poll: lines give the waits.
+
+--- a/osfmk/arm/cpu_common.c
++++ b/osfmk/arm/cpu_common.c
+@@ -502,6 +502,14 @@
+ 	 */
+ 	__builtin_arm_dsb(DSB_ISHST);
+ 
++	{
++		/* S9+ s9-idle-wfe: when the oldest unhandled signal was sent (arm64/cpu.c); deferred ones may be cancelled */
++		extern uint64_t s9_sig_at[8];
++		if (!defer && (current_signals & ~(SIGPdisabled | SIGPdeferred)) == 0) {
++			os_atomic_store(&s9_sig_at[target_proc->cpu_number & 7], mach_absolute_time(), relaxed);
++		}
++	}
++
+ 	if (!(target_proc->cpu_signal & SIGPdisabled)) {
+ 		/* Make sure cpu_phys_id is actually initialized */
+ 		assert3u(os_atomic_load(&target_proc->cpu_flags, relaxed) & (InitState | StartedState),
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -490,9 +490,44 @@
+ uint32_t s9_ipi_poll_capped = 0;
+ uint32_t s9_ipi_poll_handled = 0;
+ 
++/* S9+ s9-idle-wfe.patch: while the poll interval is short (the screen is lit), an idle core waits in WFE with its cpu_signal
++ * word in the exclusive monitor, so another core's write to it ends the wait at once. s9idlewfe=0 goes back to WFI. */
++#define S9_IDLE_WFE_EVENTI      8ULL    /* event stream while idling: every 2^9 ticks (27 us), the delay a masked IRQ can see */
++static uint32_t s9_idle_wfe = 1;
++static uint64_t s9_idle_wfe_max_ticks = 0;
++uint32_t s9_idle_wfe_signals = 0;       /* waits ended by a signal */
++/* How long cross-core signals wait: set by cpu_signal_internal(), read by sleh_irq(). [0] the target was idle, [1] busy. */
++uint64_t s9_sig_at[8];
++uint64_t s9_sig_wait[2];
++uint64_t s9_sig_max[2];
++uint32_t s9_sig_count[2];
++
++static bool
++s9_idle_wait(cpu_data_t *cdp)
++{
++	bool signalled = false;
++	uint64_t cntkctl = __builtin_arm_rsr64("CNTKCTL_EL1");
++	__builtin_arm_wsr64("CNTKCTL_EL1", (cntkctl & ~(uint64_t)CNTKCTL_EL1_EVENTI_MASK) |
++	    (S9_IDLE_WFE_EVENTI << CNTKCTL_EL1_EVENTI_SHIFT) | CNTKCTL_EL1_EVNTEN);
++	__builtin_arm_isb(ISB_SY);
++	while (!cpu_interrupt_is_pending()) {
++		if ((__builtin_arm_ldaex(&cdp->cpu_signal) & ~SIGPdisabled) != 0) {
++			signalled = true;
++			break;
++		}
++		__builtin_arm_wfe();
++	}
++	__builtin_arm_clrex();
++	__builtin_arm_wsr64("CNTKCTL_EL1", cntkctl);
++	__builtin_arm_isb(ISB_SY);
++	return signalled;
++}
++
+ static void
+ s9_ipi_poll_init(void)
+ {
++	nanoseconds_to_absolutetime(2 * NSEC_PER_MSEC, &s9_idle_wfe_max_ticks);
++	PE_parse_boot_argn("s9idlewfe", &s9_idle_wfe, sizeof(s9_idle_wfe));
+ 	uint32_t usec = 0;
+ 
+ 	if (PE_parse_boot_argn("s9ipipoll", &usec, sizeof(usec)) && usec != 0) {
+@@ -510,6 +545,7 @@
+ 	processor_t     processor = current_processor();
+ 	uint64_t        new_idle_timeout_ticks = 0x0ULL, lastPop;
+ 	bool idle_disallowed = false;
++	bool s9_signalled = false;
+ 
+ 	if (__improbable((!idle_enable))) {
+ 		idle_disallowed = true;
+@@ -658,7 +694,11 @@
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
+ #else
+-		__builtin_arm_wfi();
++		if (s9_ipi_poll_ticks != 0 && s9_idle_wfe != 0 && s9_ipi_poll_ticks <= s9_idle_wfe_max_ticks) {
++			s9_signalled = s9_idle_wait(cpu_data_ptr);
++		} else {
++			__builtin_arm_wfi();
++		}
+ #endif
+ 
+ #if defined(APPLETYPHOON)
+@@ -692,6 +732,18 @@
+ 	}
+ 
+ 	ClearIdlePop(TRUE);
++
++	if (s9_signalled) {
++		/* S9+: the signal has no interrupt of its own; an immediate timer one runs sleh_irq()'s poll once IRQs are unmasked */
++		os_atomic_inc(&s9_idle_wfe_signals, relaxed);
++		if (!ml_get_timer_pending()) {
++			ml_set_decrementer(1);
++			/* Until it's pending: processor_idle() unmasks IRQs only for a moment, and would idle again on the same signal */
++			uint64_t s9_until = mach_absolute_time() + 96;
++			while (!cpu_interrupt_is_pending() && mach_absolute_time() < s9_until) {
++			}
++		}
++	}
+ 
+ 	cpu_idle_exit(FALSE);
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3215,6 +3215,18 @@
+ 			    (!(s9_sig & SIGPdisabled) ||
+ 			    (os_atomic_load(&cdp->cpu_flags, relaxed) & (InitState | StartedState)) == (InitState | StartedState))) {
+ 				os_atomic_inc(&s9_ipi_poll_handled, relaxed);
++				{
++					extern uint64_t s9_sig_at[8], s9_sig_wait[2], s9_sig_max[2];
++					extern uint32_t s9_sig_count[2];
++					uint64_t s9_at = os_atomic_xchg(&s9_sig_at[cdp->cpu_number & 7], 0, relaxed);
++					uint64_t s9_now = mach_absolute_time();
++					if (s9_at != 0 && s9_now > s9_at) {
++						int s9_busy = (current_thread()->state & TH_IDLE) ? 0 : 1;
++						os_atomic_add(&s9_sig_wait[s9_busy], s9_now - s9_at, relaxed);
++						os_atomic_inc(&s9_sig_count[s9_busy], relaxed);
++						os_atomic_max(&s9_sig_max[s9_busy], s9_now - s9_at, relaxed);
++					}
++				}
+ 				cpu_signal_handler();
+ 			}
+ 		}

@@ -1,0 +1,45 @@
+S9+ 24B156: the calendar from the PM8998's RTC (s9rtc=<offset>), so iOS starts at the right time.
+
+This phone has no RTC service for AppleARMPE: the platform answers a stale saved time, the same at every boot (kern.boottime
+2026-12-03 14:40:11 in m4-ios27-g5b; 16:48:29 on 12-05 in g5e), and timed keeps it. The PM8998's RTC counts seconds from an
+arbitrary base, also while the phone is off; Android's time_daemon keeps the offset to UTC. The board code (Sdm845Buttons.cpp,
+native_s9_rtc_read) reads the counter over SPMI and adds s9rtc=. PEGetUTCTimeOfDay logs both answers once ("s9rtc:") and uses
+the board's when there is one.
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -1402,6 +1402,14 @@
+ {
+ 	PESetUTCTimeOfDay(secs, 0);
+ }
++
++/*
++ * S9+ (s9-rtc-calendar.patch): the board's real-time clock. This phone has no RTC service for AppleARMPE, so the calendar started from
++ * a saved time, the same at every boot (kern.boottime 2026-12-03 14:40:11 in m4-ios27-g5b, 16:48:29 on 12-05 in g5e).
++ * Sdm845Buttons.cpp reads the PM8998's RTC over SPMI and adds the s9rtc= offset; it answers false when it can't (no s9rtc=). Its
++ * answer replaces the platform's, which on this phone is a stale saved time (m4-ios27-g5e).
++ */
++extern "C" bool native_s9_rtc_read(clock_sec_t * secs) __attribute__((weak));
+ 
+ void
+ PEGetUTCTimeOfDay(clock_sec_t * secs, clock_usec_t * usecs)
+@@ -1412,6 +1420,19 @@
+ 	if (gIOPlatform) {
+ 		gIOPlatform->getUTCTimeOfDay(secs, &nsecs);
+ 	}
++	static bool s9_said;
++	clock_sec_t board = 0;
++	const bool have_board = native_s9_rtc_read && native_s9_rtc_read(&board);
++	if (!s9_said) {
++		s9_said = true;
++		printf("s9rtc: the platform says %lu s, the board %lu s (%s)\n", (unsigned long)*secs, (unsigned long)board,
++		    have_board ? "the board's is used" : "no board clock");
++	}
++	/* The board's clock wins: the platform answers a stale saved time (m4-ios27-g5e: 2026-12-03 16:48:29 on 12-05) */
++	if (have_board) {
++		*secs = board;
++		nsecs = 0;
++	}
+ 
+ 	assert(nsecs < NSEC_PER_SEC);
+ 	*usecs = nsecs / NSEC_PER_USEC;

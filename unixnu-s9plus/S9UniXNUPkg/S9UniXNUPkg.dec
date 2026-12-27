@@ -1,0 +1,9 @@
+## @file
+#  The S9+'s UniXNU card pieces (S9UniXNUPkg.dsc).
+##
+
+[Defines]
+  DEC_SPECIFICATION = 0x00010019
+  PACKAGE_NAME      = S9UniXNUPkg
+  PACKAGE_GUID      = 8C3E1B57-2D4A-4F69-A0B7-5E9C2D1F4A83
+  PACKAGE_VERSION   = 0.1

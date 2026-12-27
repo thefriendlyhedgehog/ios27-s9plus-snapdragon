@@ -1,0 +1,58 @@
+S9+ iOS 27.2.1: the DEVELOPMENT kernel without DTrace and lock statistics (which need DTrace): 84 KB less __DATA_CONST
+(__sdt, __sdt_cstring), so the native constants fit the 0x118000 bytes before the first retained kext's constants in
+24B156's kernelcache (com.apple.driver.AppleARMPlatform at 0xfffffff007ce6e50; XnuPrelink fileset layout). MACH_ASSERT
+and XNUPOST stay.
+The saved-state helpers XNUPOST's platform tests use are declared for XNUPOST too, and thread_get_kernel_stack and
+thread_get_block_hint are built without DTrace, as DEVELOPMENT code calls them.
+
+diff --git a/config/MASTER.arm64.bcm2837 b/config/MASTER.arm64.bcm2837
+index fa3d43f..5a2f56c 100644
+--- a/config/MASTER.arm64.bcm2837
++++ b/config/MASTER.arm64.bcm2837
+@@ -61,7 +61,7 @@
+ 
+ #  PERF_DBG_BASE =  [ mach_kdp config_serial_kdp CPU_COUNTERS_BASE kperf PERF_EXTRAS_BASE ]
+ #  PERF_DBG_RELEASE=[ PERF_DBG_BASE ist_kdebug ]
+-#  PERF_DBG_DEV =   [ PERF_DBG_BASE config_dtrace lock_stats zleaks alternate_debugger sched_hygiene_debug config_debug_syscall_rejection config_iotrace PERF_EXTRAS_DEV config_memory_microstackshot ]
++#  PERF_DBG_DEV =   [ PERF_DBG_BASE zleaks alternate_debugger sched_hygiene_debug config_debug_syscall_rejection config_iotrace PERF_EXTRAS_DEV config_memory_microstackshot ]
+ #  PERF_DBG_DEBUG = [ PERF_DBG_BASE config_dtrace lock_stats zleaks alternate_debugger sched_hygiene_debug config_debug_syscall_rejection config_iotrace PERF_EXTRAS_DEBUG config_memory_microstackshot ]
+ #  PERF_DBG_KASAN = [ PERF_DBG_BASE config_dtrace lock_stats zleaks alternate_debugger config_debug_syscall_rejection config_iotrace PERF_EXTRAS_DEV config_memory_microstackshot ]
+ #if SOC_IS_VIRTUALIZED
+diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
+index 25245be..a5270fb 100644
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -4294,7 +4294,9 @@ dtrace_get_thread_inprobe(thread_t thread)
+ 		return 0;
+ 	}
+ }
++#endif /* CONFIG_DTRACE */
+ 
++/* S9+: outside CONFIG_DTRACE, as DEVELOPMENT code (task_ref.c, kern_sysctl.c) uses them without it. */
+ vm_offset_t
+ thread_get_kernel_stack(thread_t thread)
+ {
+@@ -4320,6 +4322,8 @@ thread_get_block_hint(thread_t thread)
+ 	return (uint32_t)thread->block_hint;
+ }
+ 
++#if CONFIG_DTRACE
++
+ #if CONFIG_KCOV
+ kcov_thread_data_t *
+ kcov_get_thread_data(thread_t thread)
+diff --git a/osfmk/mach/arm/thread_status.h b/osfmk/mach/arm/thread_status.h
+index 99971b0..7490d2a 100644
+--- a/osfmk/mach/arm/thread_status.h
++++ b/osfmk/mach/arm/thread_status.h
+@@ -339,6 +339,10 @@ typedef _STRUCT_ARM_LEGACY_DEBUG_STATE arm_debug_state_t;
+ #define HAS_ADD_SAVED_STATE_PC          1
+ #define HAS_SET_SAVED_STATE_PC          1
+ #define HAS_SET_SAVED_STATE_CPSR        1
++/* S9+: XNUPOST's platform tests use these too; upstream gets them from CONFIG_DTRACE, which the iOS 27 kernel leaves off. */
++#define HAS_SET_SAVED_STATE_LR          1
++#define HAS_SET_SAVED_STATE_REG         1
++#define HAS_MASK_SAVED_STATE_CPSR       1
+ #endif /* CONFIG_DTRACE */
+ 
+ #if DEBUG || DEVELOPMENT

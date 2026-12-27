@@ -1,0 +1,135 @@
+S9+ 24B156 daemon crashes: a read() of a compressed file put PAC instructions back under running code (m4-ios27-dgov2).
+
+decmpfs_read_compressed builds its UPL over the whole aligned range, cached pages included, and decompresses into every page
+of it. A cached page may be arm64e code that the PAC page-in rewriter (s9_pac_pagein.c) has edited and that other processes
+have mapped and are running. The fetch writes the original words back over it, and until the commit disconnects the page
+those processes run retab/braa/pacia, which this core doesn't have: SIGILL. dgov2's crash reports show it. The trap's own
+read of the PC gives the original word (rawCodes 0xd65f0fff retab, 0xd71f0a11 braa, 0xdac1.... pacia), but the report's
+instruction bytes, read later, show the rewrite (ret, br x16, nop). The crashes are xpcproxy in dyld at 0x5ab0/0x5d7c
+(13 of 14), and softwareupdated, aonsensed, privacyaccountingd, seld, parsec-fbf and deleted in their own text. Exec's read of
+a binary's header and ReportCrash's read of a crashed binary are such reads, hence the respawn loops. XNU's "Text page
+corruption detected" line after each crash is its exit-time recheck hashing a rewritten page: a symptom, not the cause.
+
+When the UPL has valid pages, decompress into a buffer of our own (verified there as before), copy only the absent pages
+into the UPL, give the reader the fresh bytes, commit the filled pages and abort the valid ones (as
+s9-decmpfs-verify-fresh.patch does for page-ins). Logs the first 16 reads that keep cached pages.
+
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -1985,10 +1985,35 @@
+ 			goto out;
+ 		}
+ 
++		/*
++		 * S9+ (s9-decmpfs-read-keep-valid.patch): this UPL is not limited to absent pages, and the fetch below writes every page
++		 * of it. A page already in the cache may be arm64e code the PAC page-in rewriter (s9_pac_pagein.c) has edited, mapped
++		 * and running in other processes; overwriting it with the original words puts PAC instructions under them until the
++		 * commit disconnects the page, and they die of SIGILL on retab/braa/pacia (m4-ios27-dgov2: xpcproxy in dyld,
++		 * softwareupdated, aonsensed, seld). When the UPL holds valid pages, decompress into a buffer of our own, fill only the
++		 * absent pages from it, and leave the valid ones alone.
++		 */
++		char *s9_fresh = NULL;
++		int s9_pages = (int)(round_page((vm_offset_t)curUplSize) / PAGE_SIZE);
++		int s9_valid = 0;
++		for (int pg = 0; pg < s9_pages; pg++) {
++			if (upl_valid_page(pli, pg)) {
++				s9_valid++;
++			}
++		}
++		if (s9_valid > 0) {
++			s9_fresh = kalloc_data((vm_size_t)round_page((vm_offset_t)curUplSize), Z_WAITOK);
++			static uint32_t s9_keep_logged;
++			if (os_atomic_inc_orig(&s9_keep_logged, relaxed) < 16) {
++				printf("s9decmpfs: read of %s at %lld keeps %d of %d cached pages%s\n", vp->v_name ? vp->v_name : "?",
++				    (long long)curUplPos, s9_valid, s9_pages, s9_fresh ? "" : " (no buffer: overwritten)");
++			}
++		}
++
+ 		/* fetch uncompressed data into the mapped upl */
+ 		decmpfs_vector vec;
+ decompress:
+-		vec = (decmpfs_vector){ .buf = data, .size = curUplSize };
++		vec = (decmpfs_vector){ .buf = s9_fresh ? s9_fresh : data, .size = curUplSize };
+ 		err = decmpfs_fetch_uncompressed_data(vp, cp, hdr, curUplPos, curUplSize, 1, &vec, &did_read);
+ 		if (err) {
+ 			ErrorLogWithPath("decmpfs_fetch_uncompressed_data err %d\n", err);
+@@ -2015,15 +2040,23 @@
+ 		}
+ 
+ 		/* zero out the remainder of the last page */
+-		memset((char*)data + did_read, 0, (size_t)(curUplSize - did_read));
++		memset((char*)vec.buf + did_read, 0, (size_t)(curUplSize - did_read));
+ 		if (!err && verify_block_size) {
+ 			size_t cur_verify_block_size = verify_block_size;
+ 
+-			if ((err = VNOP_VERIFY(vp, curUplPos, data, curUplSize, &cur_verify_block_size, NULL, 0, NULL, NULL))) {
++			if ((err = VNOP_VERIFY(vp, curUplPos, vec.buf, curUplSize, &cur_verify_block_size, NULL, 0, NULL, NULL))) {
+ 				ErrorLogWithPath("Verification failed with error %d\n", err);
+ 				abort_read = 1;
+ 			}
+ 			/* XXX : If the verify block size changes, redo the read */
++		}
++		if (s9_fresh && !abort_read) {
++			/* S9+: only the absent pages take the fresh data. */
++			for (int pg = 0; pg < s9_pages; pg++) {
++				if (!upl_valid_page(pli, pg)) {
++					memcpy((char *)data + (size_t)pg * PAGE_SIZE, s9_fresh + (size_t)pg * PAGE_SIZE, PAGE_SIZE);
++				}
++			}
+ 		}
+ 
+ 		kr = ubc_upl_unmap(upl);
+@@ -2054,7 +2087,14 @@
+ 						}
+ 						int icount = (count > INT_MAX) ? INT_MAX : (int)count;
+ 						int io_resid = icount;
+-						err = cluster_copy_upl_data(uio, upl, (int)uplOff, &io_resid);
++						if (s9_fresh) {
++							/* S9+: the reader gets the file's own bytes, not a cached page's rewritten code. */
++							user_ssize_t s9_before = uio_resid(uio);
++							err = uiomove(s9_fresh + uplOff, icount, uio);
++							io_resid = icount - (int)(s9_before - uio_resid(uio));
++						} else {
++							err = cluster_copy_upl_data(uio, upl, (int)uplOff, &io_resid);
++						}
+ 						int copied = icount - io_resid;
+ 						VerboseLogWithPath("uplOff %lld count %lld copied %lld\n", (uint64_t)uplOff, (uint64_t)count, (uint64_t)copied);
+ 						if (err) {
+@@ -2065,8 +2105,36 @@
+ 					}
+ 				}
+ 			}
+-			kr = commit_upl(upl, 0, curUplSize, UPL_COMMIT_FREE_ON_EMPTY | UPL_COMMIT_INACTIVATE, 0);
++			if (s9_fresh) {
++				/*
++				 * S9+: commit the pages filled here and abort the valid ones. Committing a valid page clears its code-signing
++				 * state and disconnects it (vm_upl.c), and a rewritten page then fails its next check (as in
++				 * s9-decmpfs-verify-fresh.patch).
++				 */
++				int run = 0;
++				while (run < s9_pages) {
++					boolean_t valid = upl_valid_page(pli, run);
++					int end = run + 1;
++					while (end < s9_pages && upl_valid_page(pli, end) == valid) {
++						end++;
++					}
++					upl_offset_t at = (upl_offset_t)((off_t)run * PAGE_SIZE);
++					size_t len = (size_t)(end - run) * PAGE_SIZE;
++					if (valid) {
++						kr = commit_upl(upl, at, len, UPL_ABORT_FREE_ON_EMPTY, 1 /* abort: leave the page alone */);
++					} else {
++						kr = commit_upl(upl, at, len, UPL_COMMIT_FREE_ON_EMPTY | UPL_COMMIT_INACTIVATE, 0);
++					}
++					run = end;
++				}
++			} else {
++				kr = commit_upl(upl, 0, curUplSize, UPL_COMMIT_FREE_ON_EMPTY | UPL_COMMIT_INACTIVATE, 0);
++			}
+ 		}
++		if (s9_fresh) {
++			kfree_data(s9_fresh, (vm_size_t)round_page((vm_offset_t)curUplSize));
++			s9_fresh = NULL;
++		}
+ 
+ 		if (err) {
+ 			goto out;

@@ -1,0 +1,26 @@
+star2qlte: note kind 9, Turnip's IB trace, kept in native_adreno_tu_trace for the board's log.
+--- a/NativeAdrenoPublish.cpp	2026-11-14 23:52:19
++++ b/NativeAdrenoPublish.cpp	2026-11-14 23:52:19
+@@ -924,6 +924,8 @@
+     }
+     return status;
+ }
++/* star2qlte: Turnip's IB trace (note kind 9, its first 12 IBs): [pid, then the note's 30 words], the newest 64. */
++extern "C" {volatile uint32_t native_adreno_tu_trace[64][31];volatile uint32_t native_adreno_tu_trace_count;}
+ /* The processes' notes (NativeAdrenoMethodNote): rows of [words used, pid, the record's words], 512 of each kind, allocated at the first
+  * note (the kernel's data segment has no room for them as arrays). The board's export reads the two pointers. */
+ enum { NativeAdrenoNoteRows = 512, NativeAdrenoNoteRowWords = 2+NativeAdrenoNoteWords };
+@@ -987,6 +989,13 @@
+         if(!input || input_size!=sizeof(NativeAdrenoAbiNote) || output_size)return kIOReturnBadArgument;
+         NativeAdrenoAbiNote note{};
+         memcpy(&note,input,sizeof(note));
++        if(note.kind==9 && note.count<=NativeAdrenoNoteWords) {   /* star2qlte: Turnip's IB trace (the board logs native_adreno_tu_trace) */
++            const uint32_t n=__atomic_fetch_add(&native_adreno_tu_trace_count,1,__ATOMIC_RELAXED);
++            volatile uint32_t *row=native_adreno_tu_trace[n%64];
++            row[0]=uint32_t(proc_selfpid());
++            for(uint32_t i=0;i<NativeAdrenoNoteWords;++i)row[1+i]=i<note.count?note.words[i]:0;
++            return kIOReturnSuccess;
++        }
+         if((note.kind!=NativeAdrenoNotePass && note.kind!=NativeAdrenoNotePipeline) || note.count>NativeAdrenoNoteWords)return kIOReturnBadArgument;
+         const bool pass=note.kind==NativeAdrenoNotePass;
+         volatile uint32_t *count=pass?&native_adreno_pass_count:&native_adreno_pipe_count;

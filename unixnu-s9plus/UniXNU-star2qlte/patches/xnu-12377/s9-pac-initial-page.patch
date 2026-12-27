@@ -1,0 +1,86 @@
+Accept a load-command page that the PAC page-in rewrite changed (iOS 27.2.1, 24B156; m4-ios27-root32).
+
+s9_pac_pagein.c rewrites arm64e code words in a page after the page passed signature validation, and the page stays in the
+page cache. load_machfile reads the load commands with vn_rdwr and checks their first page with cs_validate_range; once
+that page has been faulted in and rewritten (a small binary's code reaches into it), every later exec of the file hashes
+the rewritten words, and with CS_HARD/CS_KILL (launchd's daemons) it fails LOAD_FAILURE, EBADEXEC. root32: every
+launchd spawn of /usr/libexec/xpcproxy after the first, at mach_loader.c's initial-page check.
+
+s9_pac_pagein_may_rewrite() says whether a range of the file is in a code range the manifest names for the CDHash of the
+blob that covers it; only then is the mismatch accepted (logged for the first 8). The page was validated when it was
+paged in, before the rewrite. Any other mismatch fails as before.
+
+--- a/bsd/kern/s9_pac_pagein.c
++++ b/bsd/kern/s9_pac_pagein.c
+@@ -354,5 +354,43 @@
+ 		os_atomic_add(&s9_pac_unfit, unfit, relaxed);
+ 	}
+ 	return written;
++}
++
++/*
++ * Whether [file_offset, file_offset + size) of vp holds words this file may have had rewritten: its blob's CDHash is in the
++ * manifest and one of its code ranges overlaps. A page rewritten here stays in the page cache, so a later exec that reads
++ * the same page through vn_rdwr (load_machfile's check of the load commands' first page) hashes the rewritten words and
++ * fails, which root32 saw as EBADEXEC for every spawn of xpcproxy after its first (m4-ios27-root32).
++ */
++bool s9_pac_pagein_may_rewrite(struct vnode *vp, off_t file_offset, uint64_t size);
++bool
++s9_pac_pagein_may_rewrite(struct vnode *vp, off_t file_offset, uint64_t size)
++{
++	struct cs_blob *blob;
++
++	if (s9cr_files == NULL || vp == NULLVP || size == 0) {
++		return false;
++	}
++	for (blob = ubc_get_cs_blobs(vp); blob != NULL; blob = blob->csb_next) {
++		off_t offset = file_offset - blob->csb_base_offset;
++		if (offset >= blob->csb_start_offset && offset < blob->csb_end_offset) {
++			break;
++		}
++	}
++	if (blob == NULL || file_offset < blob->csb_base_offset) {
++		return false;
++	}
++	const struct s9cr_file *f = s9cr_lookup(blob->csb_cdhash);
++	if (f == NULL) {
++		return false;
++	}
++	uint64_t start = (uint64_t)(file_offset - blob->csb_base_offset), end = start + size;
++	const struct s9cr_range *r = s9cr_ranges + f->range_first;
++	for (uint32_t i = 0; i < f->range_count && r[i].offset < end; i++) {
++		if ((uint64_t)r[i].offset + r[i].length > start) {
++			return true;
++		}
++	}
++	return false;
+ }
+ #endif /* !S9_PAC_PAGEIN_HOST */
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -103,6 +103,7 @@
+ #if __arm64__
+ #include <arm64/x86_64_compat.h>
+ extern int s9_load_failure_line;
++extern bool s9_pac_pagein_may_rewrite(struct vnode *vp, off_t file_offset, uint64_t size);
+ #define S9_LOAD_FAILURE (s9_load_failure_line = __LINE__, LOAD_FAILURE)
+ 
+ #if DEVELOPMENT || DEBUG
+@@ -1810,6 +1811,17 @@
+ 						    (const void *)((uintptr_t)addr + off),
+ 						    MIN(PAGE_SIZE, cmds_size),
+ 						    &tainted);
++						/* S9+: a page of this file that the PAC page-in rewrite changed in the page cache (s9_pac_pagein.c) */
++						if ((!valid || (tainted & CS_VALIDATE_TAINTED)) &&
++						    s9_pac_pagein_may_rewrite(vp, (off_t)(file_offset + off), PAGE_SIZE)) {
++							static int s9_rewritten_reported = 0;
++							if (s9_rewritten_reported++ < 8) {
++								printf("s9 pac: %s: initial page at %lld differs from its hash, as a rewritten page does; accepted\n",
++								    vp->v_name ? vp->v_name : "?", (long long)(file_offset + off));
++							}
++							valid = TRUE;
++							tainted = 0;
++						}
+ 						if (!valid || (tainted & CS_VALIDATE_TAINTED)) {
+ 							if (cs_debug) {
+ 								printf("CODE SIGNING: %s[%d]: invalid initial page at offset %lld validated:%d tainted:%d csflags:0x%x\n",

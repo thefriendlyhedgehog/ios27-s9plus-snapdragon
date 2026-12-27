@@ -1,0 +1,83 @@
+NOT IN THE SERIES (2026-12-03): with this on, m4-ios27-disc1 hung early in userspace (idle, no USB); the same kernel with
+s9wldisc=0 (disc0) booted normally. The owner sometimes depends on the DISCOVER wake to leave its nested wait. Kept for
+reference.
+
+A DISCOVER_OWNER sync wake must not wake a blocked SYNC_WAIT (iOS 27.2.1, 24B156; locationd's crash loop; after bt1).
+
+bt1 (s9wlbt=400): every traced locationd fault followed a wake of the stale context's owner W by a thread X inside
+_dispatch_event_loop_wait_for_ownership (from _dispatch_sync_f_slow, CoreLocation's -[CLSilo sync:]). There X sends
+SYNC_DISCOVER (SYNC_WAKE | DISCOVER_OWNER | IGNORE_ESTALE) to the knote of the thread holding the workloop in
+uncontended sync, so the kernel can push on it. W held it, and was blocked in a nested slow-path dispatch_sync on a lane
+of the same workloop, so its SYNC_WAIT knote has the same ident: the touch's SYNC_WAKE woke it as though the lane had
+been handed over, W returned with its sync context still queued, and a later drain popped the dead stack context. 16
+such wakes, 15 locationd deaths. The uncontended-sync DISCOVER is newer libdispatch than this xnu.
+
+filt_wlupdate() now keeps the ownership update of a DISCOVER touch but, when the knote holds a blocked, never-woken
+SYNC_WAIT, neither wakes the thread nor marks the knote woken (the later SYNC_WAKE or SYNC_END still wakes it). On by
+default; s9wldisc=0 restores the stock behaviour. "s9wl discover-skip:" lines count it.
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -2223,7 +2223,44 @@
+ 		printf("s9wly: %llu yields: ran before %llu, during %llu, capped %llu, waker busy %llu, waited %llu us total\n",
+ 		    n, os_atomic_load(&s9_wly_before, relaxed), os_atomic_load(&s9_wly_during, relaxed),
+ 		    os_atomic_load(&s9_wly_capped, relaxed), os_atomic_load(&s9_wly_busy, relaxed), ns / NSEC_PER_USEC);
++	}
++}
++
++/*
++ * S9+ (m4-ios27-bt1): libdispatch's SYNC_DISCOVER (SYNC_WAKE | DISCOVER_OWNER | IGNORE_ESTALE) names the thread that holds
++ * the workloop in uncontended sync, so the kernel can push on it. When that owner is itself blocked in a nested
++ * slow-path dispatch_sync on a lane of the same workloop, its SYNC_WAIT knote has the same ident, and the touch's
++ * SYNC_WAKE woke it as though the lane had been handed to it. It returned with its sync context still queued, and a
++ * later drain popped that dead stack context (locationd's crash loop: every traced fault followed such a wake). A
++ * discoverer never hands anything to the owner, so a DISCOVER touch of a blocked, never-woken SYNC_WAIT knote keeps
++ * the ownership update and neither wakes the thread nor marks the knote woken. s9wldisc=0: stock behaviour.
++ */
++static int s9_wl_disc_mode = -1;
++static uint32_t s9_wl_disc_skips;
++
++static bool
++s9_wl_discover_must_not_wake(struct knote *kn, struct kevent_qos_s *kev)
++{
++	if ((kev->fflags & (NOTE_WL_SYNC_WAKE | NOTE_WL_DISCOVER_OWNER)) != (NOTE_WL_SYNC_WAKE | NOTE_WL_DISCOVER_OWNER) ||
++	    (kn->kn_sfflags & (NOTE_WL_SYNC_WAIT | NOTE_WL_SYNC_WAKE)) != NOTE_WL_SYNC_WAIT || kn->kn_thread == THREAD_NULL) {
++		return false;
++	}
++	int mode = os_atomic_load(&s9_wl_disc_mode, relaxed);
++	if (__improbable(mode < 0)) {
++		mode = 1;
++		PE_parse_boot_argn("s9wldisc", &mode, sizeof(mode));
++		os_atomic_store(&s9_wl_disc_mode, mode, relaxed);
+ 	}
++	if (mode == 0) {
++		return false;
++	}
++	uint32_t n = os_atomic_inc(&s9_wl_disc_skips, relaxed);
++	if (n <= 20 || (n & 63) == 0) {
++		printf("s9wl discover-skip: %u; pid %d %s tid %llu named blocked waiter tid %llu ident 0x%llx\n", n,
++		    proc_getpid(current_proc()), proc_best_name(current_proc()), thread_tid(current_thread()),
++		    s9_wl_tid_of(kn->kn_thread), (unsigned long long)kn->kn_id);
++	}
++	return true;
+ }
+ 
+ __result_use_check
+@@ -2339,9 +2376,14 @@
+ 			 * debugging a lot.
+ 			 */
+ 			kn->kn_sfflags &= ~NOTE_WL_UPDATES_MASK;
+-			kn->kn_sfflags |= kev->fflags;
+-			if (kev->fflags & NOTE_WL_SYNC_WAKE) {
+-				needs_wake = (kn->kn_thread != THREAD_NULL);
++			if (s9_wl_discover_must_not_wake(kn, kev)) {
++				/* S9+: record the owner, but leave the blocked SYNC_WAIT alone (see s9_wl_discover_must_not_wake). */
++				kn->kn_sfflags |= kev->fflags & ~NOTE_WL_SYNC_WAKE;
++			} else {
++				kn->kn_sfflags |= kev->fflags;
++				if (kev->fflags & NOTE_WL_SYNC_WAKE) {
++					needs_wake = (kn->kn_thread != THREAD_NULL);
++				}
+ 			}
+ 		} else if (op == FILT_WLDROP) {
+ 			if ((kn->kn_sfflags & NOTE_WL_SYNC_WAIT) && kn->kn_thread != current_thread() && s9_wl_watched() &&

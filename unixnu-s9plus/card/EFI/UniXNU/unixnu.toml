@@ -1,0 +1,1207 @@
+# UniXNU on the S9+'s microSD card (S9ESP). rEFInd starts EFI/UniXNU/S9Log.efi, which sends UniXNU's
+# and DarwinBoot's log to Lineage's pmsg area (through uefi-s9plus's RtLogDxe) and starts
+# EFI/UniXNU/UniXNU.efi; UniXNU then reads this file from the volume it was started from.
+#
+# Without a key press the menu boots the default entry after the [boot] timeout; Volume Up/Down move and Power picks
+# (uefi-s9plus's KeyMapDxe). RtLogDxe's watchdog resets the phone 30 s after DarwinBoot exits boot services unless XNU feeds it
+# (s9wdog=<s>; 0 or none = nobody feeds it, so a reset at 30 s). After the reset U-Boot boots Lineage: by its marker for a
+# once.sh run, or as its default_os for a boot by hand. Booting by hand: README.md, "Booting by hand".
+version = 1
+
+[boot]
+# By hand: 8 s to pick, and xnu-ios27-daily-gov (the everyday entry with the CPU governor, since 2026-12-03; xnu-ios27-daily holds
+# the top clocks). A run (timed-run.sh, card.sh with ENTRY=) puts its entry as the default and a 2 s
+# timeout (TIMEOUT=) in the copy on the card only, and timed-run.sh puts this menu back on the card when it's done.
+# #30/#31 hold iOS 27.2.1 (24B156), with its Data and User volumes in #30's container. The iPadOS 17 (21H461) entries are
+# gone with its volumes (2026-11-28); git history keeps them. xnu-ios27 resets into Lineage when its s9wdog time is up.
+timeout = 8
+default = "xnu-ios27-daily-gov"
+
+[ui]
+title = "UniXNU on the Galaxy S9+"
+layout = "portrait"
+
+[kits]
+autoload = false
+
+# UniXNU builds DarwinBoot into the firmware; here it comes from the card (unixnu-s9plus/build.sh)
+[[driver]]
+path = "Drivers/DarwinBoot.efi"
+
+# iOS 27.2.1 (24B156, iPhone12,1) bring-up, M3: the plain-arm64 xnu-12377 kernelcache with the kexts' PAC rewritten
+# (scripts/s9-prelink-plain.py) and the user-code manifest in /chosen/s9-code-ranges (card.sh with OS=ios-27.2.1-24B156).
+# M4: Sdm845UfsBlock (build-sdm845-ufs-probe.py --fileset) gives it LUN 0, read only, and s9rootauth=1 has the board accept the
+# OS volume on #30 as the owner's root. (s9rootwrite=1 makes #30 writable, and the owner check then refuses the root: the one
+# write ever seen, m4-ios27-root1's, was a mispaired VNOP_STRATEGY, not APFS.) No s9datapart: iOS 27 keeps its Data in #30's container.
+# It feeds the watchdog for s9wdog seconds, then resets the phone. Timed runs only:
+# OS=ios-27.2.1-24B156 ENTRY=xnu-ios27 timed-run.sh <name>
+# daily1 (2026-12-03): the everyday entry. xnu-ios27-finger-fix (touch, clocks, queued UFS reads, the thermal limit with the
+# top clocks held: s9cpugov=0) plus direct scanout (dpu3-dpu5: no frame copy, ~10 frames/s on the home screen) and xnu-ios27's
+# 25 minutes before s9wdog resets into Lineage. The menu's default since 2026-12-03 (was xnu-ios27, the bare bring-up entry).
+[[entry]]
+id = "xnu-ios27-daily"
+title = "iOS 27.2.1 everyday: touch, direct scanout, clocks (resets after 1500 s)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680"
+
+[[entry]]
+id = "xnu-ios27-daily-gov"
+title = "iOS 27.2.1, everyday entry with the CPU governor"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# exec-waive also has SafariFoundation.framework/ (2026-12-03): AMFI killed its SafariConfigurationSubscriber.xpc every boot
+# (Launch Constraint Violation c[4]p[1]m[1]e[0]), the one system service that fails its constraint here.
+# lskdd (2026-12-04): FairPlay's key daemon (com.apple.lskdd, a dasd activity with ThrottleInterval 0) quits at once
+# here and was re-run ~800 times a boot (inner2, inner3, val2); deny-exec gives it the stand-in. s9govlog=100 went to
+# make room under 1024 characters.
+# buttons (2026-12-04): s9buttons=1, the side, volume and Bixby keys (Sdm845Buttons). btn2: every press reached
+# SpringBoard and the display came on ~0.3 s after it. ml-timeout-debug-ack=19200000 went for room (btn1, btn2 fine
+# without it; root52 showed it wasn't that panic's cause).
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,/System/Library/PrivateFrameworks/SafariFoundation.framework/ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1"
+
+# daily-gov (2026-12-03): xnu-ios27-daily with the load governor on and no floors (s9govms=1000 in place of s9cpugov=0). The
+# "governor lockups" were the run ending itself on a stale request file (Sdm845UfsProbe.cpp, gBootToken); fix3 held with
+# little free down to 300 MHz.
+
+[[entry]]
+id = "xnu-ios27-buttons"
+title = "iOS 27.2.1, everyday entry with the phone's own keys (test)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# buttons (2026-12-04): daily-gov with s9buttons=1 (Sdm845Buttons: the side and volume keys from the PM8998 PON and
+# GPIOs over SPMI); btn1 and btn2 ran it. ml-timeout-debug-ack=19200000 is left out for room (root52 showed the ack
+# deadline wasn't that panic's cause).
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,/System/Library/PrivateFrameworks/SafariFoundation.framework/ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1"
+
+[[entry]]
+id = "xnu-ios27-gpu"
+title = "iOS 27.2.1, everyday entry with the GPU brought up in the kernel (test)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# gpu (2026-12-04, M6): daily-gov with s9gpu=7 (Sdm845GpuProbe: power, GMU, zap, SQE and CP_ME_INIT, then Adreno740's own GPU
+# context, ring and a kernel-side user-client round, G3b) and s9gpustop=0 (the probe doesn't end the run). No Metal yet
+# (s9gpumetal stays 0: the plugin isn't on the phone). s9buttons=1 is left out for room.
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,/System/Library/PrivateFrameworks/SafariFoundation.framework/ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9gpu=7 s9gpustop=0"
+
+[[entry]]
+id = "xnu-ios27-metal"
+title = "iOS 27.2.1, GPU entry with the Metal plugin loaded (test)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# metal (2026-12-04, M6 G4): xnu-ios27-gpu plus s9gpumetal=1 (publish the AGXAccelerator with MetalPluginName NativeAdrenoMetal)
+# and gpu-addon=2 (Sdm845GpuProbe's late bindfs mount of /private/var/ngpu/addons over /System/Library/Extensions, once
+# launchd has mounted Data from #30). No metal-publish: the plugin runs its own tests only. s9touchfix=1 is left out for room.
+# Needs the plugin on #30 (scripts/build-gpu-plugin-ios.py), the payload with its trust bundle and CODE_RANGES= its manifest.
+# metal-only=backboardd (m4-ios27-g4d): four processes running the plugin's GPU test at once hung the GPU 33 times and none
+# reached Turnip, so only backboardd tests; exec-log=1 and offline-hid-home=1 are left out for room (1013 characters).
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,/System/Library/PrivateFrameworks/SafariFoundation.framework/ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-only=backboardd"
+
+[[entry]]
+id = "xnu-ios27-daily-gpu"
+title = "iOS 27.2.1, everyday entry with the UI on the GPU (Metal)"
+# fb-bgra=1 (2026-12-11, bgra1-3): the Metal plugin NOPs QuartzCore 24B156's virtualized-device branch in
+# framebuffer_pixel_format, so the render server draws 8-bit BGRA and every frame goes to direct scanout (no half-float conversion).
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-gpu (2026-12-04): xnu-ios27-daily-gov (touch, buttons, governor) plus xnu-ios27-metalpub's GPU arguments: the system UI
+# renders through Metal on the Adreno (m4-ios27-g4g). deny-exec=@ and exec-waive=@ are the same lists as daily-gov's, built
+# into the kernel (s9-exec-presets.patch), which is what made room under the ~1024-character limit. Needs the Metal plugin on
+# #30 (/private/var/ngpu) and CODE_RANGES= the gpu manifest. s9rtc= (2026-12-04, s9-rtc-calendar.patch) is UTC minus the
+# PM8998's RTC counter, read in Lineage (date +%s minus /sys/class/rtc/rtc0/since_epoch); it holds while the RTC keeps counting.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1"
+
+[[entry]]
+id = "xnu-ios27-dsi"
+title = "iOS 27.2.1 test: daily-gpu plus DSI0's registers and a DCS read of the panel"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# dsi1 (2026-12-13): xnu-ios27-daily-gpu with s9dsi=1, which logs DSI0's version and command-path registers once
+# (LegacyDisplayProbe.cpp s9DsiProbe). Reads only: the first step toward brightness (HANDOFF-ios27-usable.md).
+# dsi2: s9dsi=2 also reads the panel's power mode (DCS 0x0a) and ID (0xda-0xdc) through the command DMA (s9DsiRead).
+# dsi6: s9dsi=3 then turns DCS brightness control on at its maximum (0x53 0x20, 0x51 0x03ff) and reads 0x52/0x54 back.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9dsi=3"
+
+[[entry]]
+id = "xnu-ios27-slpi"
+title = "iOS 27.2.1 test: daily-gpu plus a read-only look at the sensor co-processor (SLPI)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# slpi1 (2026-12-13): Sdm845Slpi.cpp stage 1 (s9slpi=1), read only: TrustZone's PAS call availability and PAS IS_SUPPORTED(12),
+# SMEM's partition table and the APPS<->DSPS items, AOP's QMP header. Brightness is on by default (board.toml fixups).
+# slpi2: slpi1's PAS IS_SUPPORTED(12) answered 0; asks again for ids 1, 4, 6, 9, 12, 13, 18 with x1-x3 logged.
+# slpi2: every id answered 0 (the GPU's zap shader, id 13, loads through PAS all the same), so IS_SUPPORTED's answer means nothing here.
+# slpi3: s9slpi=2, stage 2: the firmware from apnhlos (/dev/disk0s16) through PAS, AOP's load_state, then the SMEM partition watched.
+# slpi3 result: the SLPI runs (every PAS call 0; SMP2P 481 and GLINK 478/480 in SMEM within 250 ms).
+# slpi4: s9slpi=3: GLINK, the IPCRTR channel, QRTR, the SEE service's SUID lookup for ambient_light and its on-change config.
+# slpi4 result: GLINK, IPCRTR and QRTR work (node 9, 9 services incl. SEE 400); the SUID lookup is accepted but no sensor answers: the
+# SLPI also opened fastrpcglink-apps-dsp and waits for its registry over FastRPC.
+# slpi5: s9slpi=4: FastRPC (sensors PD attach, adsp_listener next2 loop, apps_std from the packed registry and configs).
+# slpi5 result: "rpc: no memory" (the contiguous buffer below 4 GiB was refused); slpi6: the allocation tried three ways, logged.
+# slpi6 result: below-4 GiB contiguous allocations refused (0xe00002bd), an unrestricted one at 0x10b136000; slpi7: the buffer in UEFI's MBA reserve.
+# slpi7 result: the phone reset before USB (pmsg wiped): the MBA reserve (or its hyp-assign) is off limits. slpi8: the buffer in the
+# "IPA and GPU" reserve past the zap metadata (0x8c402000, 80 KiB).
+# slpi8 result: no reset, but the link thread stopped inside rpcStart (no later line), and watchdogd, backboardd and SpringBoard
+# respawned from ~8 min: a CPU held in TrustZone by the hyp assign-mem, most likely. slpi9: s9slpi-assign=0 and a line per step.
+# slpi9 result: stopped at the buffer's bzero: the carveout is device memory (DC ZVA faults), slpi8's stop too. slpi10: the buffers
+# staged in kernel memory and copied word by word; the assign still off.
+# slpi10 result: the first word write at 0x8c402000 stalls too: TrustZone locks that reserve once PAS metadata is in it. slpi11: a
+# contiguous kernel run below 4 GiB (taken by retrying), cached, cleaned and invalidated around each call; the assign still off.
+# slpi11 result: all 64 runs above 4 GiB: XNU's RAM window is all above 4 GiB. slpi12: the buffer in S9Log's UFS_DMA reserve
+# (0xAA1A0000, past what UFS uses), cached with dc civac around each call; the assign still off.
+# slpi12 result: the phone reset ~2.5 min in (pmsg wiped): the SLPI reading HLOS-only memory is an XPU violation. slpi13: the hyp
+# assign-mem on (HLOS -> HLOS, SSC_Q6, ADSP_Q6, as sdm845.dtsi's qcom,vmids), never yet reached (slpi8 stopped before it).
+# slpi13 result: reset ~2.5 min in again, no log. slpi14: FastRPC held until 150 s of uptime (USB log running), 3 s after each step.
+# slpi14 result: the assign answered -2 (EINVAL_ARG), the attach went out regardless, and the phone reset. slpi15: three VMID sets
+# tried (mainline's four first), a control assign of an XNU page, and no attach unless an assign succeeds.
+# slpi15 result: {HLOS, MSS_MSA, SSC_Q6, ADSP_Q6} never returned (link thread stuck, UI fine). slpi16: without MSS_MSA.
+# slpi16 result: {HLOS, SSC_Q6, ADSP_Q6} -2, {HLOS, SSC_Q6} 0: FastRPC works; the sensors PD read its whole registry (1634 requests),
+# its 1040 writes refused; still no SUID event. slpi17: SEE request fields 3/4 put right (susp_config 3, request 4); writes sunk.
+# slpi17 result: the light sensor works: ambient_light SUID found, lux events (28-29 lux room light, 1-2 dark); debug.s9lux added.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9slpi=4"
+
+[[entry]]
+id = "xnu-ios27-backlight"
+title = "iOS 27.2.1 test: daily-gpu plus panel brightness over DSI (DCS 0x51)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# light1 (2026-12-13): xnu-ios27-daily-gpu with s9backlight=1 (Sdm845Backlight.cpp: sheng's AppleARMBacklight service writing the
+# panel's DCS 0x51) and s9backlight-floor=64, so the panel can't go fully dark while 0x51's effect is unproven.
+# light4: iOS 27 CoreBrightness picks VMBLControl (mode 3), which drops every request, because MobileGestalt's IsVirtualDevice
+# follows the ADT's vmm-present (board.toml; AMFI needs it). -[BrightnessSystemInternal init] calls _CBU_IsVirtualMachine at
+# 0x22d2b3ce8 (24B156 cache .38, file offset 0x4eb3ce8); the fixup makes that bl a mov w0,#0, so it gets mode 1 (BLControl),
+# as UniXNU's scripts/appsync/BacklightMode.m does for backboardd on sheng's iPads. Only CoreBrightness's choice changes.
+# light5: light4 worked to the panel (500 nits -> 1023, then 0 at display-off), but CoreBrightness's fade back up never ran: its
+# CBFrameLink is a CADisplayLink in backboardd, and NativeLegacyDisplay sends no vsync messages without vsync=<Hz> (no entry had it).
+# light7: light6's count stayed 0 because it counted only with the diagnostic ring; it now counts always.
+# light6: s9backlight=2 also logs the vsync tick's event count each minute ("s9backlight: watch"), to see whether vsync=60 ticks at all.
+# light8: light7 counted one vsync event (the tick's start), never armed: no iOS client registers for this framebuffer's vsync
+# messages, so CoreBrightness's CADisplayLink never fires and vsync= changes nothing. __DisplayEvaluateClocking (0x22d257320) uses the
+# Framelink only while the display's byte 0x159 is 1; otherwise it clocks the fade with __DisplayScheduleTimer at the same rate.
+# text-fixup1 makes its b.ne at 0x22d2575ec (cache .38 offset 0x4e575ec) a b, so every fade runs on that timer. For room, vsync=60,
+# exec-log=1 and IOUSBDeviceController-debug (both logging only) are out.
+# light8 worked (every wake faded back to 240.8 nits, level 493); both fixups are now board.toml text_fixups and the service is on
+# by default, so this entry only adds s9backlight=2 (the watch line) and the floor.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9backlight=2 s9backlight-floor=64"
+
+[[entry]]
+# 2026-12-16 scroll3/4: s9autorefresh=1, the panel refreshed every TE (60 Hz) instead of every second: home page swipes 16.1 ->
+# 23.8 frames/s (latched median 33.5 -> 16.8 ms); Settings' scroll unchanged (GPU-bound, 8.5-13/s).
+# 2026-12-16 sleep11: s9dispoff=3 (the panel asleep, and pingpong 0's autorefresh, 0x80000002, stopped while dark: the user saw
+# occasional soft flashes on the asleep panel with 2).
+# 2026-12-16 scroll8-11: s9cpuboost=300 (both CPU clusters at the top while the display takes frames and 300 ms after): the load
+# governor kept the big cluster at 825 MHz through Settings scrolls (6.5-11 frames/s); with the boost 8.8-16.4/s, idle clocks
+# unchanged. scroll12: tu-debug=nocb,sysmem drew the same and measured within noise (10.6-16.9/s), so it stays off.
+id = "xnu-ios27-user"
+title = "iOS 27.2.1 for everyday use: GPU UI, touch, keys, no time limit"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# user (2026-12-12): xnu-ios27-daily-gpu with s9wdog=2000000000, so XNU feeds RtLogDxe's watchdog for as long as it runs
+# (about 63 years) instead of resetting into Lineage after 25 minutes. A kernel hang still stops the feeder and the phone
+# resets within about 30 s; dev-ssh.sh --end and --reboot still work. The entry an installed phone should boot (INSTALL.md).
+# sleep (2026-12-14, sleep1-3 and bt2): idle cores poll every 20 ms instead of 1 ms while the screen is dark, and the panel gets
+# its own display off and on (s9dispoff=1); the user saw it go black (sleep2's panel had shown a white and green blur at level 0).
+# sleep4 (2026-12-14): s9dispoff=2, as s9dispoff=1 showed a blinding white and green screen and heat while asleep (tone25);
+# the panel now also sleeps (power mode 0x08 dark, 0x9f lit, two clean wakes), not yet seen by eye.
+# bt10: board.toml's two bluetoothd text fixups apply to every boot; without the kernel's transport (s9bt=6) bluetoothd aborts
+# ("Bluetooth fatal error", reason 1201) about every 15 s, so the everyday entry carries it too.
+# gmemdrop (2026-12-17): turned on, then off again: user-gd (this entry + m2v-dontcare=discard m2v-gmemdrop=4, bundle 0054)
+# drew the Calendar and Weather widgets with their tops cut off in black, though gd1, the same arguments, had drawn right.
+# xnu-ios27-gmemdrop keeps the drop for tests.
+# gmemdrop5 (2026-12-18, "Yes, turn it on"): m2v-dontcare=discard m2v-gmemdrop=5, gpu bundle 0055 and later: unwritten scratch
+# targets leave GMEM in full-screen passes only (18 bins instead of 69); gd5a/gd5b/in5 drew right, Settings 13.3-20.9 frames/s.
+# gmemdrop7 (2026-12-18, "Yes, switch it"): m2v-gmemdrop=7, gpu bundle 0057 and later: mode 5, plus a drop decided at
+# pass begin from each render pass's history (the R32F target 3d06040d loads and stores but never writes: 51 bins, 13.9 -> 8.6 ms).
+# A wrong guess sends the pass to sysmem. gd7a/gd7b/in7 drew right, home ~25 frames/s, Settings ~13-20.
+# 2026-12-21: m2v-gmemdrop=8 (gpu bundle 0067): mode 7, and passes of many draws over many bins render in system memory. gd8a/gd8b
+# against base8a/base8b (mode 7): Settings 28.9 and 29.5 frames/s against 27.2 and 26.5. A bundle before 0067 reads 8 as no drop at all.
+# 2026-12-21: s9wifi=7: Wi-Fi through Settings (Sdm845WifiNet.cpp). s9wdog= went from ten digits to eight (three years) for
+# room: 1022 bytes, and 1024 is too long.
+# 2026-12-22 uw33: no s9ipipoll: cores signal each other for real since ArmCpu.cpp's send is assembled whole (see its comment)
+# 2026-12-26: s9adsp=5 (sound and haptics, "Yes, restart it") in place of s9cputop=5, a log line only, for the 1024-byte cap
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=3 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9adsp=5 s9slpi=4"
+
+[[entry]]
+id = "xnu-ios27-sens"
+title = "iOS 27.2.1 test: everyday use plus the sensor co-processor"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9cputop=5 s9slpi=4"
+
+[[entry]]
+id = "xnu-ios27-sensdiag"
+title = "iOS 27.2.1 test: everyday use plus the sensors and the Metal bridge's report"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9cputop=5 s9slpi=4 diag=1"
+
+[[entry]]
+id = "xnu-ios27-lab"
+title = "iOS 27.2.1 test: power, with the register probe"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9lab=1 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9cputop=5"
+
+[[entry]]
+id = "xnu-ios27-lab4"
+title = "iOS 27.2.1 test: power with the four small cores only"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 cpus=4 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9cputop=5"
+
+[[entry]]
+# 2026-12-17 icon11: the everyday entry with gpu bundle 0042's archive switch (an Apple binary archive the runtime can't read
+# loads as an empty one), for Settings' blank glyph icons (icon8: RenderBox's precondition failure after each archive refusal).
+id = "xnu-ios27-archive"
+title = "iOS 27.2.1 test: Apple binary archives load empty"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 metal-archive=empty log-gpu=1"
+
+[[entry]]
+# 2026-12-17 half1: the everyday entry with translator patch 0042's switch (half add/sub/mul in 16-bit registers, gpu bundle 0042)
+# and the SP's second counter set, against spset1 (xnu-ios27-spset2: fs_full_alu ~190 M, fs_half_alu ~28 M a Settings frame).
+id = "xnu-ios27-half"
+title = "iOS 27.2.1 test: half arithmetic in 16-bit registers"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-half=relaxed s9gpusp=2"
+
+[[entry]]
+# 2026-12-16 spset1: the everyday entry with the SP's second counter set (s9gpusp=2: gm_load, icl1_miss, fs_tex, fs ALU kinds), to
+# split Settings' SP time.
+id = "xnu-ios27-spset2"
+title = "iOS 27.2.1 test: SP performance counter set 2"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 s9gpusp=2"
+
+[[entry]]
+# 2026-12-17 gputime: the everyday entry with the CP's per-job stamps (gpu-timeline=1, without the plugin's diag=1), for the probe's
+# job and slow-job lines next to the new CP and RBBM counters: is a Settings frame's ~50 ms GPU wait time on the GPU, and busy there?
+id = "xnu-ios27-gputime"
+title = "iOS 27.2.1 test: GPU job times from the CP's stamps"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 gpu-timeline=1"
+
+[[entry]]
+# 2026-12-17 passes: xnu-ios27-gputime with the plugin's diag=1 in place of gpu-timeline=1, so the render server writes frames.trace
+# (backboardd's m2v cache folder on #30, O_TRUNC each boot) with every Turnip render pass: size, draws, fragment shader size and
+# texture fetches, GMEM or sysmem, and its GPU begin/end. What are a Settings frame's ~35 M GPU cycles?
+id = "xnu-ios27-passes"
+title = "iOS 27.2.1 test: per-pass GPU times (frames.trace)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1"
+
+[[entry]]
+# 2026-12-17 drop: xnu-ios27-passes with m2v-dontcare=discard, so Core Animation's DontCare scratch targets reach Turnip as
+# DONT_CARE (not stored each pass) and turnip-gmem-drop-unwritten.patch (gpu bundle 0048) can leave them out of GMEM.
+id = "xnu-ios27-passes-dc"
+title = "iOS 27.2.1 test: per-pass GPU times with DontCare stores discarded"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard"
+
+[[entry]]
+# 2026-12-17 gpu bundle 0053: xnu-ios27-passes-dc with m2v-gmemdrop=4: only full-screen passes that read input attachments also drop.
+id = "xnu-ios27-passes-in4"
+title = "iOS 27.2.1 test: GMEM drop, input passes mode 4"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=4"
+
+[[entry]]
+# 2026-12-17 gpu bundle 0055: passes-in4 with mode 5 (the drop in full-screen passes only).
+id = "xnu-ios27-passes-in5"
+title = "iOS 27.2.1 test: GMEM drop, input passes mode 5"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=5"
+
+[[entry]]
+# 2026-12-18 gpu bundle 0056: passes-in5 with mode 6 (loaded, unwritten targets leave GMEM too).
+id = "xnu-ios27-passes-in6"
+title = "iOS 27.2.1 test: GMEM drop, input passes mode 5 (mode 6)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=6"
+
+[[entry]]
+# 2026-12-18 gpu bundle 0057: passes-in6 with mode 7.
+id = "xnu-ios27-passes-in7"
+title = "iOS 27.2.1 test: GMEM drop, input passes mode 5 (mode 7)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=7"
+
+[[entry]]
+# 2026-12-21 (turnip-sysmem-many-draws.patch): m2v-gmemdrop=8 is mode 7, and passes of 64 or more draws over more than 32 bins
+# (3d06040d) render in system memory: 8.6 ms tiled, 1.6 untiled in m4-ios27-sm7.
+id = "xnu-ios27-gmemdrop8"
+title = "iOS 27.2.1 test: everyday settings, many-draw passes untiled"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8"
+
+[[entry]]
+# 2026-12-21 (turnip-sysmem-many-draws.patch): m2v-gmemdrop=8 is mode 7, and passes of 64 or more draws over more than 32 bins
+# (3d06040d) render in system memory: 8.6 ms tiled, 1.6 untiled in m4-ios27-sm7.
+id = "xnu-ios27-passes-in8"
+title = "iOS 27.2.1 test: the same with a frame recording"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=8"
+
+[[entry]]
+# 2026-12-21: m2v-half=relaxed again (half1 of 2026-12-16 measured no gain, before the three-target and tiling costs were fixed).
+id = "xnu-ios27-half8"
+title = "iOS 27.2.1 test: everyday settings with 16-bit half arithmetic"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 m2v-half=relaxed"
+
+[[entry]]
+# 2026-12-21: m2v-half=relaxed again (half1 of 2026-12-16 measured no gain, before the three-target and tiling costs were fixed).
+id = "xnu-ios27-passes-half8"
+title = "iOS 27.2.1 test: the same, recording frames and saving shaders"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=8 m2v-half=relaxed m2v-shaderdump=1"
+
+[[entry]]
+# 2026-12-21 (turnip-shader-dump.patch): the everyday settings, and the render server writes its long fragment shaders' machine code
+# and SPIR-V to its Caches (m2v/shaders). s9rtc is left out for room.
+id = "xnu-ios27-shaderdump"
+title = "iOS 27.2.1 test: save the render server's long shaders"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 m2v-shaderdump=1"
+
+[[entry]]
+# 2026-12-21: xnu-ios27-passes-in7 with tu-debug=nocb,sysmem (default gmem,nocb): every pass in system memory. scroll12's sysmem test predates 0047's MRT
+# fix. Left out to stay under 1024 bytes: m2v-dontcare=discard  m2v-gmemdrop=7.
+id = "xnu-ios27-passes-sm7"
+title = "iOS 27.2.1 test: every pass in system memory (diag)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 tu-debug=nocb,sysmem"
+
+[[entry]]
+# 2026-12-21: xnu-ios27-passes-in7 with tu-debug=nocb (default gmem,nocb): Turnip picks GMEM or system memory. scroll12's sysmem test predates 0047's MRT
+# fix. Left out to stay under 1024 bytes: s9rtc=1790712371.
+id = "xnu-ios27-passes-auto7"
+title = "iOS 27.2.1 test: Turnip picks GMEM or system memory (diag)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=7 tu-debug=nocb"
+
+[[entry]]
+# 2026-12-17 gpu bundle 0053: xnu-ios27-passes-dc with m2v-gmemdrop=3: every pass that reads input attachments drops, without repatching the GMEM input descriptors.
+id = "xnu-ios27-passes-in3"
+title = "iOS 27.2.1 test: GMEM drop, input passes mode 3"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=3"
+
+[[entry]]
+# 2026-12-17 gpu bundle 0053: xnu-ios27-passes-dc with m2v-gmemdrop=1: every pass that reads input attachments drops (as bundle 0051).
+id = "xnu-ios27-passes-in1"
+title = "iOS 27.2.1 test: GMEM drop, input passes mode 1"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 diag=1 m2v-dontcare=discard m2v-gmemdrop=1"
+
+[[entry]]
+# 2026-12-17 r1080 (the user's yes, "Yes, try 1080x2220"): gputime's args without gpu-timeline=1, iOS drawing a 1080 x 2220 surface
+# (540 x 1110 points at 2x) that VIG0/VIG1's QSEED3 scalers fit to the 1440 x 2960 panel (dpu-letterbox-w/-h, Sdm845UfsProbe.cpp
+# native_ufs_dpu_letterbox; 4/3 both ways, so it fills the panel). passes1: a Settings frame was six full-screen 1440 x 2960 passes;
+# this has 0.56x the pixels. Compare with rt1 (Reduce Transparency on, as #30 has it now).
+id = "xnu-ios27-r1080"
+title = "iOS 27.2.1 test: render at 1080 x 2220, scaled to the panel"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 dpu-letterbox-w=1080 dpu-letterbox-h=2220"
+
+[[entry]]
+# 2026-12-17 sh0: xnu-ios27-gputime with the GPU's bandwidth table also voting cmd-db's SH0 (memory NoC to the LLCC), s9gpush0=1.
+id = "xnu-ios27-sh0"
+title = "iOS 27.2.1 test: GPU votes the memory NoC (SH0) too"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 gpu-timeline=1 s9gpush0=1"
+
+[[entry]]
+# 2026-12-17 ddr1: xnu-ios27-sh0 (less gpu-timeline) with s9ddrtest=1: CPU copy bandwidth at GPU bus levels 1 and 5, before the governor.
+id = "xnu-ios27-ddrtest"
+title = "iOS 27.2.1 test: does DDR follow the GPU's bandwidth vote"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 s9gpush0=1 s9ddrtest=1"
+
+[[entry]]
+# 2026-12-16 gpu0041: the everyday entry with m2v-rasterorder=lean (gpu bundle 0041 on #30), against xnu-ios27-user on the same bundle.
+id = "xnu-ios27-lean"
+title = "iOS 27.2.1 test: raster-order flag only on fetching pipelines (bridge patch 0041)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-rasterorder=lean"
+
+[[entry]]
+# 2026-12-16 gpu0041: the everyday entry with m2v-dontcare=discard (gpu bundle 0041 on #30), against xnu-ios27-user on the same bundle.
+id = "xnu-ios27-dontcare"
+title = "iOS 27.2.1 test: DontCare stores discarded (bridge patch 0041)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard"
+
+[[entry]]
+# 2026-12-17 gpu bundle 0054: the everyday entry with m2v-dontcare=discard m2v-gmemdrop=4 (unwritten scratch targets left
+# out of GMEM, full-screen input passes included), no trace: a clean frame rate.
+id = "xnu-ios27-gmemdrop"
+title = "iOS 27.2.1 test: DontCare discarded, unwritten targets out of GMEM"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=4"
+
+[[entry]]
+# 2026-12-17 gpu bundle 0055: xnu-ios27-gmemdrop with mode 5, the drop in full-screen passes only (user-gd, mode 4, cut
+# the tops of two widgets off in black).
+id = "xnu-ios27-gmemdrop5"
+title = "iOS 27.2.1 test: DontCare discarded, full-screen passes drop unwritten targets"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=5"
+
+[[entry]]
+# 2026-12-18 gpu bundle 0056: xnu-ios27-gmemdrop5 with mode 6, which also takes out of GMEM a target loaded but never
+# written in the pass (3d06040d's R32F), its load skipped.
+id = "xnu-ios27-gmemdrop6"
+title = "iOS 27.2.1 test: DontCare discarded, full-screen passes drop unwritten targets (mode 6)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=6"
+
+[[entry]]
+# 2026-12-18 gpu bundle 0057: mode 7, drops decided at pass begin from each pass's history (3d06040d's R32F).
+id = "xnu-ios27-gmemdrop7"
+title = "iOS 27.2.1 test: DontCare discarded, full-screen passes drop unwritten targets (mode 7)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=7"
+
+[[entry]]
+# 2026-12-18 cpu7: the everyday entry (mode 7) with s9cputop=5, to see which processes use the CPU while Settings scrolls near
+# its ~20 frames/s ceiling. exec-log=1 is left out to stay under the 1024-byte boot-arg cap.
+id = "xnu-ios27-cputop7"
+title = "iOS 27.2.1 test: everyday entry (mode 7) with a CPU-time line every 5 s"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=7 s9cputop=5"
+
+[[entry]]
+# 2026-12-18 prof1: the everyday entry (mode 7) with s9prof=backboardd (s9-prof.patch: its busy threads and most sampled PCs every
+# 5 s). cpu7 had backboardd at one full core through every Settings scroll. exec-log=1 and s9dispoff=3 are left out to stay under
+# the 1024-byte boot-arg cap.
+id = "xnu-ios27-prof"
+title = "iOS 27.2.1 test: everyday entry (mode 7), sampling backboardd's threads"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=7 s9prof=backboardd"
+
+[[entry]]
+# 2026-12-18 icondump: the everyday entry minus exec-log=1, plus metal-dump=icon (the plugin's command-buffer dump in iconservicesagent,
+# its lines in the unified log as "s9dump ..."): whether the icons it generates for Settings come out of the GPU empty.
+id = "xnu-ios27-icondump"
+title = "iOS 27.2.1 test: iconservicesagent's GPU output dumped"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=7 metal-dump=icon"
+
+[[entry]]
+# 2026-12-16 stocks1: the everyday entry with s9watch=StocksWidget (s9-proc-watch.patch: its running threads' user PCs every 20 s):
+# StocksWidget runs at ~95 % of a core in most boots until chronod's widget watchdog kills it, and is relaunched.
+id = "xnu-ios27-stockswatch"
+title = "iOS 27.2.1 test: everyday entry watching StocksWidget's threads"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 s9watch=StocksWidget"
+
+[[entry]]
+# 2026-12-16 scroll6: the everyday entry with s9cputop=5 (s9-cputop.patch: the processes using the most CPU every 5 s), to place
+# scrolling's CPU time (ps reads 0 for every process here).
+id = "xnu-ios27-cputop"
+title = "iOS 27.2.1 test: everyday entry with a CPU-time line every 5 s (s9cputop=5)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cputop=5"
+
+[[entry]]
+# 2026-12-16 scroll11: the cputop entry with the frame boost (s9cpuboost=300: both clusters at the top while swaps are validated and
+# 300 ms after), the load governor on. scroll10 (governor off) scrolled Settings at 9-15 frames/s against scroll8's 6.5-11.
+id = "xnu-ios27-cpuboost"
+title = "iOS 27.2.1 test: CPU frame boost 300 ms, CPU-time line every 5 s"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cputop=5 s9cpuboost=300 s9govlog=50"
+
+[[entry]]
+# 2026-12-16 scroll12: the cpuboost entry with Turnip rendering every pass in system memory (tu-debug=nocb,sysmem against the
+# plugin's default gmem,nocb), one change against scroll11: Settings frames are held ~60-65 ms for the GPU.
+id = "xnu-ios27-sysmem"
+title = "iOS 27.2.1 test: Turnip in system memory, CPU frame boost"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cputop=5 s9cpuboost=300 s9govlog=50 tu-debug=nocb,sysmem"
+
+[[entry]]
+# 2026-12-16 scroll10: the cputop entry with the CPU load governor off (s9cpugov=0: each cluster at its cap, the thermal cap still
+# acts): scroll8/9 had the big cluster stuck at 825 MHz during the Settings swipes (work spread over many threads, no core over the
+# step-up point), and scroll7, whose big cluster ran 2.1-2.8 GHz, scrolled at 9-14 frames/s against 6.5-11.
+id = "xnu-ios27-cpumax"
+title = "iOS 27.2.1 test: CPU load governor off (clusters at their cap), CPU-time line every 5 s"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cputop=5 s9cpugov=0 s9govlog=50"
+
+[[entry]]
+# 2026-12-16 scroll9: the cputop entry with the GPU held at its top level (s9gpuminlevel=7, 710 MHz): scroll8 had the governor
+# switching 257/520/710 MHz 454 times with the GPU 30-72 % busy while Settings scrolled at 6.5-11 frames/s.
+id = "xnu-ios27-gpumax"
+title = "iOS 27.2.1 test: GPU held at 710 MHz, CPU-time line every 5 s"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cputop=5 s9gpuminlevel=7"
+
+[[entry]]
+# 2026-12-16 icon8: the everyday entry with log-gpu=1 (the GPU stack's NSLog lines and pipeline journal), for what RenderBox's
+# "precondition failure" in iconservicesagent refuses after s9-gpu-grant-map (half of Settings' icons still blank).
+id = "xnu-ios27-loggpu"
+title = "iOS 27.2.1 test: everyday entry with the GPU stack's log (log-gpu=1)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 log-gpu=1"
+
+[[entry]]
+# 2026-12-16: the everyday entry with pingpong 0's autorefresh every TE (s9autorefresh=1) instead of the firmware's every second
+# one, for experiments/scroll (does the 33.3 ms latch add to each frame?).
+id = "xnu-ios27-ar1"
+title = "iOS 27.2.1 test: everyday entry, panel autorefresh at 60 Hz (s9autorefresh=1)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1"
+
+[[entry]]
+# sleep9-11 (2026-12-16): s9dispoff=3, the panel asleep as 2 and the pingpong autorefresh stopped while dark (the user saw occasional
+# soft flashes on the asleep panel with 2).
+id = "xnu-ios27-sleeptest"
+title = "iOS 27.2.1 test: everyday entry, Power pressed by the kernel four times (s9fakepwr)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# sleep7 (2026-12-16): xnu-ios27-user plus s9fakepwr=150, Sdm845Buttons.cpp's four Power presses at 150, 240, 300 and 390 s of
+# uptime (lock, wake, lock, wake), for the panel's power mode readback and the battery current in each state, nobody at the phone.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9fakepwr=150"
+
+[[entry]]
+id = "xnu-ios27-mss"
+title = "iOS 27.2.1 test: everyday entry plus the modem probe (s9mss)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# mss1 (2026-12-15): xnu-ios27-user plus s9mss=1, Sdm845Modem.cpp's read-only look at what the modem needs before it can start:
+# its GCC branches, the AXI halt blocks in TCSR, the AOSS restart and the PDC sync reset ("s9mss:" lines). Nothing is written.
+# mss1: config clock on (bootloader), restart and PDC reset clear, halts idle, bus/snoc clocks off. mss2: s9mss=2 reads
+# QDSP6SS and RMB too (config clock checked first), still read-only.
+# mss2: core not started (boot_core_start 0), PBL status 0, sleep CBCR off, RMB mss status 0xc. mss3: s9mss=3 votes cx/mx/mss
+# to their top level, turns on the clocks and pulses the reset (mainline's q6v5_mba_load up to the MBA); no MBA, no core start.
+# mss3: all three votes taken, reset pulsed, bus and mnoc clocks on; nothing else changed. mss4: s9mss=4 runs the MBA as
+# mainline does: mba.mbn into 0x96500000, modem and MBA regions assigned to MSS_MSA, core started, PBL and MBA status read.
+# mss4: assign-mem 0 and 0, boot FSM done, PBL 1 (success) after 71 ms, MBA status 2 (XPU unlocked, scribbled): the MBA runs.
+# Then an SError panic in the QDSP6SS reads after it. mss5: RMB alone after the start, every 10 s for a minute.
+# mss5: the MBA waits at status 2 for a minute, no panic. mss6: s9mss=5 hands it modem.mdt (status 3 wanted), then the 23
+# segments, then the region (status 4 wanted: the modem runs). No rmtfs yet, so the modem has no EFS: expect it to stop there.
+# mss6: metadata status 3 in 8 ms, 22 segments, status 4 after 664 ms: the modem image is authenticated and runs. mss7: the same,
+# then SMEM's APPS<->MODEM partition (host 1) watched for a minute.
+# mss7: the modem's SMP2P item 435 (no entries) and GLINK's 478/480 there. mss8: s9mss=6 adds ours (SMP2P 428 on IPC bit 14,
+# FIFO 479, GLINK version on bit 12) and logs the modem's QRTR services for three minutes.
+# mss8: GLINK up, IPCRTR + glink_ssr + SSM_RTR_MODEM_APPS opened by the modem, QRTR servers 66 and 43; slave-kernel ready (0x2),
+# then err-fatal (0x3) by 60 s: no rmtfs. mss9: a read-only rmtfs (service 14; buffer 0x88f00000 shared with MSS_MSA): reads from
+# modemst1/2, every write dropped.
+# mss9: the modem opened fs1, fs2, fsg, fsc (and fsg_oem_1/2, refused) and asked for 2 MiB; 0x88f00000's assign-mem gave -2, so
+# the alloc was refused and it went fatal. mss10: the buffer is 2 MiB of XNU's RAM, contiguous, uncached.
+# mss10: alloc answered, but the first RW_IOVEC failed: its addresses are 32-bit physical and XNU's RAM is above 4 GiB.
+# mss11: the buffer is 0x9ba00000, the top 2 MiB of qseecom_region (TrustZone apps' pool, unused by UniXNU).
+# mss11: the modem boots fully (about 45 QMI services, slave-kernel 0x6, a modemst2 write dropped). mss12: QMI DMS operating
+# mode (set online if low power), UIM card status, NAS serving system and signal; states only, no identifiers.
+# mss12: online, LTE heard at -60 dBm, searching; UIM error 3 (no ATR): no SIM in the tray (Lineage: ABSENT). mss13: s9mss=7 adds
+# GPS (QMI LOC 16: events, a periodic session) for ten minutes; satellites and fix status only, never coordinates.
+# mss14: the engine gets the time, standalone mode and an unlock: it runs and searches up to 21 satellites, hears none indoors.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=2 s9bt=6 s9mss=7"
+
+[[entry]]
+id = "xnu-ios27-gps"
+title = "iOS 27.2.1 test: everyday entry plus the modem's GPS for iOS (s9mss=8)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# s9mss=8: as 7 (the modem and its GPS engine), kept running, with the latest fix in sysctl debug.s9gps (root only). s9gps
+# (devtools) hands it to locationd. The engine never rests, so this costs battery: not for the everyday entry yet.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=2 s9bt=6 s9mss=8"
+
+[[entry]]
+id = "xnu-ios27-adsp"
+title = "iOS 27.2.1, everyday, and the ADSP started (audio layer 1 test)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# adsp1 (2026-12-14): xnu-ios27-user plus s9adsp=2: Sdm845Slpi.cpp starts the audio DSP through TrustZone's PAS calls (peripheral 1)
+# from the modem partition (/dev/disk0s17) into UEFI's 0x97800000 reserve, then watches the APPS<->ADSP SMEM partition for 30 s.
+# It ran (adsp1). apr1: s9adsp=3, GLINK to the ADSP (APCS IPC bit 8) and APR on apr_audio_svc: q6core's get-state, then versions.
+# apr1: GLINK up, the ADSP opened 6 channels and took our 30 get-states without a reply. adsp2: IPCRTR too, its QRTR logged.
+# adsp2: hello from node 5, then nothing for 5 min. adsp3: the service locator (QRTR 64) from adspr/adspua.jsn.
+# adsp3: locator announced, still nothing from the ADSP. adsp4: its SMP2P bits (item 443) and crash reason (423) logged.
+# adsp4: the ADSP's SMP2P item had no entries (crash text only the "SFR Init" placeholder). adsp5: our SMP2P item 429 too.
+# adsp5: the ADSP set ready + handover, still no service. adsp6: glink_ssr and fastrpcglink-apps-dsp opened too, as Linux does.
+# adsp6: no change. adsp7: the ADSP's intents per channel and our sends waiting for one, logged.
+# adsp7: IPCRTR had no intents (our 48-entry table was full of apr's), so our QRTR never left. adsp8: 256 entries.
+# amp1: s9amp=1, the MAX98512s at 0x39/0x3a on TLMM 62/63 read (revision, shutdown, RX enable); nothing written. Both answer, rev 0x41.
+# tone1: s9adsp=4, a 3 s 1 kHz tone through AFE/ADM/ASM to quaternary MI2S and both amplifiers (Sdm845Slpi.cpp's toneStep).
+# tone1/tone2: ASM answers (memory map), AFE never does. tone3: SLIMbus power-up and a PDR listener first, as Linux.
+# tone3: both answer (audio_pd up), AFE still silent. tone4: AFE probed every 3 s for 5 min; apr_apps2 opened and logged.
+# tone4: 100 probes, no answer; nothing on apr_apps2. tone5: the SLIMbus satellite answered in NGD register mode.
+# tone5: satellite reported, logical address assigned; AFE still silent. tone6: ASM open before any AFE command.
+# tone6: ADM open answers (copp 0), ASM open and AFE don't. tone7: FastRPC channel left closed, as Linux had it.
+# tone7: no change. tone8: the apps SMMU's global faults logged (an unmatched audio DMA stream?).
+# tone8: no SMMU faults. tone9: the WCD9340 codec powered (LN_BB_CLK2 by RPMh, reset GPIO 64) after the satellite.
+# tone9: clock on, reset released; AFE and ASM stream open still silent.
+# tone10: the codec's logical address asked of the SLIMbus manager (is it on the bus?).
+# tone10 asked with a decimal address (all-zero replies); tone11 asks with the right one (00 01 50 02 17 02).
+# tone11: the codec is on the bus (0xcf, its interface 0xce, as Lineage). tone12: the first audio command 120 s after bring-up.
+# tone12: no change. tone13: the SLIMbus NGD polled all along (does the ADSP message the satellite when AFE starts?).
+# tone13: nothing arrives on the NGD. tone14: the ADSP's diag log (QRTR 0x1001, F3 messages) served and printed.
+# tone14: diag control connects (feature mask, presets, 6 registrations) but no F3 data. tone15: feature bits 11 and 13 too.
+# tone15: it then reports its ranges (22-25), still no data. tone16: one VALID F3 mask per reported SSID range.
+# tone16: the ADSP's log works (31 F3 text messages: ADM, mixer; 317 other packets). tone17: the others identified.
+# tone17: the others are QShrink terse messages (0x92, hashed formats); AFE logs our DEVICE_STOP. tone18: all printed.
+# tone18: AFE handles every command to its end (port started); replies never come. tone19: probe source svc 4/7/8/3.
+# tone19: no change. The cause: our hdr_field said CMD_RSP (1), not SEQ_CMD (2), so no basic responses. tone20: 2.
+# tone20: reset ~1 min in, before USB, no log (the tone runs further now). tone21: s9adspwait=150 so it runs after USB.
+# tone21: fine for 150 s, then a reset within a second of the first command. tone22: s9adsppace=4 s between steps.
+# tone22: EVERY step status 0 (afe start, matrix, run; amps on); reset ~4 s after run. tone23: pace 10: run or writes?
+# tone23: the reset is the first write: the ADSP reads msw as SID bits (msm-audio-ion). tone24: buffer <4 GiB, pa|1<<32.
+# tone24: no buffer below 4 GiB. tone25: the SMMU table's block 0 maps the buffer's GiB; the ADSP gets offset|1<<32.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=1 s9bt=6 s9adsp=4 s9adspwait=150 s9adsppace=2"
+
+[[entry]]
+id = "xnu-ios27-sleep"
+title = "iOS 27.2.1 test: everyday entry, idle cores poll every 20 ms while the screen is dark"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# sleep1 (2026-12-14): xnu-ios27-user plus s9ipipoll-dark=20000 (Sdm845Backlight.cpp's screenDark): the 1 ms cross-core poll
+# that wakes every idle core is stretched to 20 ms between iOS's display-off (brightness 0) and the next wake. "s9sleep:" lines
+# give the idle pops capped a second, lit against dark. sleep3: s9dispoff=1, the panel's own display off (DCS 0x28) at the end of
+# the fade to 0 and display on (0x29) before the next level, after sleep2's panel showed a white and green blur at brightness 0.
+# sleep4 (after tone25: white and green and hot while asleep with s9dispoff=1): s9dispoff=2, display off plus sleep in
+# (0x10) behind test key 0x9f, and sleep out (0x11) plus display on, with the power mode (0x0a) read back.
+# bt1: s9bt=1, Sdm845Bluetooth.cpp's read-only look at QUP SE6, its pins, clocks and BT_REG_ON ("s9bt:" lines).
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=2 s9bt=6"
+
+[[entry]]
+id = "xnu-ios27-daily-gpu-scan"
+title = "iOS 27.2.1, everyday GPU entry with the IB scan"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-gpu-scan (2026-12-07): xnu-ios27-daily-gpu plus s9gpuibscan=1: the driver walks every submission's IBs for an IB call or a
+# draw-state group below the 4 GiB client window (g5p: backboardd called an IB2 at 0x5fa48000, its high word 0). "ib scan" in s9klog.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* s9gpuibscan=1"
+
+[[entry]]
+id = "xnu-ios27-daily-gpu-hang"
+title = "iOS 27.2.1, everyday GPU entry with a GPU hang 150 s after publication"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-gpu-hang (2026-12-07): xnu-ios27-daily-gpu plus s9gpuhangtest=150. The kernel submits a hanging job and a follow-up from a GPU
+# client of its own (Sdm845GpuProbe.cpp clientRound): the recovery must restart the GPU, replay the follow-up on the client's table
+# and leave the GPU working (g5l: recover() stopped at step 5 and the GPU stayed dead). Read "s9gpu: hang test:" in s9klog.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* s9gpuhangtest=150"
+
+[[entry]]
+id = "xnu-ios27-daily-gpu-fault"
+title = "iOS 27.2.1, everyday GPU entry with a GPU fault 150 s after publication"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-gpu-fault (2026-12-07): xnu-ios27-daily-gpu-hang plus s9gpuhangfault=1: the hanging job polls GPU address 0, an SMMU fault from
+# the CP. Checks the fault check and the CP dump (Sdm845GpuProbe.cpp faultCheck, dumpCpIbs): read "fault check" and "cpdump" in s9klog.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* s9gpuhangtest=150 s9gpuhangfault=1"
+
+[[entry]]
+id = "xnu-ios27-daily-gpu-fault2"
+title = "iOS 27.2.1, everyday GPU entry with two GPU faults that take backboardd's table (150 s and 230 s)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-gpu-fault2 (2026-12-11): daily-gpu-fault with s9gpuhangfault=2 s9gpuhangagain=80: once each fault is latched, the render server's
+# table proves the bank and fails, as backboardd's did in g5p ("PUB no device"). backboardd must restart with a device both times.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* s9gpuhangtest=150 s9gpuhangfault=2 s9gpuhangagain=80"
+
+[[entry]]
+id = "xnu-ios27-daily-gpu-nobgra"
+title = "iOS 27.2.1, everyday GPU entry without fb-bgra (half-float frames through the GPU copy)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-gpu-nobgra (2026-12-11): xnu-ios27-daily-gpu without fb-bgra=1, as daily-gpu was before bgra3: QuartzCore draws RGhA and every
+# frame takes the GPU copy into the boot memory. The other half of the scroll comparison (experiments/scroll/scroll.sh).
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=*"
+
+[[entry]]
+id = "xnu-ios27-daily-gpu-copy"
+title = "iOS 27.2.1, everyday GPU entry with fb-bgra but no direct scanout (dpu-scanout=1)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-gpu-copy (2026-12-11): xnu-ios27-daily-gpu with dpu-scanout=1 (the SMMU table only, as dpu2): the 8-bit frames go through
+# the GPU copy, not to the panel. Which of the two (direct scanout or the 8-bit format) the bgra1/bgra4 lockups follow.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=1 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1"
+
+[[entry]]
+id = "xnu-ios27-daily-wifi"
+title = "iOS 27.2.1, everyday GPU entry with Wi-Fi (s9wifi=6)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# daily-wifi (2026-12-05): daily-gpu plus s9wifi=6: Sdm845Wifi joins the network in /private/var/s9dev/etc/wifi.conf
+# (make-wifi-conf.py, run by the user), leases by DHCP and brings up s9wl0; s9net then hands the lease to configd.
+# daily-gpu (2026-12-04): xnu-ios27-daily-gov (touch, buttons, governor) plus xnu-ios27-metalpub's GPU arguments: the system UI
+# renders through Metal on the Adreno (m4-ios27-g4g). deny-exec=@ and exec-waive=@ are the same lists as daily-gov's, built
+# into the kernel (s9-exec-presets.patch), which is what made room under the ~1024-character limit. Needs the Metal plugin on
+# #30 (/private/var/ngpu) and CODE_RANGES= the gpu manifest. s9rtc= (2026-12-04, s9-rtc-calendar.patch) is UTC minus the
+# PM8998's RTC counter, read in Lineage (date +%s minus /sys/class/rtc/rtc0/since_epoch); it holds while the RTC keeps counting.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9wifi=6 s9gpugrant=*"
+
+[[entry]]
+id = "xnu-ios27-metalpub"
+title = "iOS 27.2.1, Metal published: the system UI on the GPU (test)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# metalpub (2026-12-04, G5): xnu-ios27-metal with metal-publish=1 (backboardd and every other process get the native Metal
+# device, so CARenderServer renders the UI through metal2vulkan and Turnip) and fb-gpu=1 (NativeGOPPresenter hands its frames
+# to the GPU client, GpuScanoutClient.h; without it the mode query answers kIOReturnNotReady, m4-ios27-g4e "P2 ee00002d8").
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,/System/Library/PrivateFrameworks/SafariFoundation.framework/ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1"
+
+[[entry]]
+id = "xnu-ios27-wifi"
+title = "iOS 27.2.1, everyday entry with the BCM4361 brought up (test)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# wifi (2026-12-04, M7): daily-gov with s9wifi=5 (Sdm845Wifi.cpp: PCIe0, the BCM4361, its firmware once launchd has mounted Data,
+# msgbuf, ioctls and one escan whose results are only counted). No en0 and no wifid yet; nothing joins.
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg,/System/Library/PrivateFrameworks/SafariFoundation.framework/ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=1500 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9wifi=5"
+
+# daily-gov (2026-12-03): xnu-ios27-daily with the load governor on and no floors (s9govms=1000 in place of s9cpugov=0). The
+# "governor lockups" were the run ending itself on a stale request file (Sdm845UfsProbe.cpp, gBootToken); fix3 held with
+# little free down to 300 MHz.
+[[entry]]
+id = "xnu-ios27"
+title = "iOS 27.2.1 bring-up (8 cores, #30 writable for Data; resets after 1500 s)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# s9rootwrite=2: #30 writable, for the Data volume in its container (docs/ios26-27.md), with the owner root still accepted.
+# No fips_mode: UniXNU's source-corecrypto14-bootstrap.patch panics on any non-zero value (m4-ios27-root20).
+# offline-key-events=1 aks=1 aks-sls=3: the owned AppleKeyStore (KeyStoreProbe.cpp), as the iPadOS 17 entries had it (m4-ios27-root27)
+# interrupt-masked-debug-mode=1: trace, not panic, when interrupts stay masked past the limit. The scheduler's thread scan
+# took 649 us against 625 us once ~140 threads were up (m4-ios27-root33); that check is a DEVELOPMENT-kernel watchdog.
+# sched_preemption_disable_debug_mode=1: trace, not panic, past the 6.25 ms preemption-disabled limit; process exit's pmap teardown
+# (pmap_tte_remove) took 7.3 ms on one core (m4-ios27-root47). The same kind of DEVELOPMENT-kernel watchdog as the one above.
+# s9wdog=300: daemons reach their check-ins only at 150-180 s, and root34 ended there (m4-ios27-root34).
+# s9wdog=900: the boot progress screen (logo and bar) was still up at 300 s (m4-ios27-root42); 15 minutes to let its job finish.
+# The GOP display (CONFIG_XNU_NATIVE_LEGACY_DISPLAY, scripts/build-gop-legacy-display-fileset.py): the iPadOS 17 entries' display
+# args without the GPU and direct-scanout ones (bound to 21H461), so the CPU copies each frame into the GOP framebuffer.
+# Not offline-mobile-graphics-client=1: 24B156's IOMobileFramebufferUserClient is an IOUserClient2022, and the probe's old-style
+# externalMethod call panics "wrong externalMethod for IOUserClient2022" in bsd_init (m4-ios27-root40).
+# smp=1 armcpu-self-ipi=1 s9cpufreq=99: all eight cores at their top steps, as the iPadOS 17 entries have them (m3-smp2:
+# about twice as fast). On one core at UEFI's clocks the first-boot migration starved: 161 runnable threads, installd
+# throttled, SystemAppMigrator flagged as hung at 5 min (m4-ios27-root49). The big cluster's OSM domain stays disabled until
+# its cores are on, so s9therm also needs smp. s9wdog=1500: 25 minutes for the migration.
+# s9therm=0 and no s9cpufreq (root51): no OSM clock writes at all. In m4-ios27-root50, with s9cpufreq=99 and s9therm on,
+# CPUs 0, 2 and 6 stopped taking timer interrupts early and the boot stalled. This isolates the clock writes from SMP itself.
+# stackshot_single_thread=1 ml-timeout-debug-ack=19200000 (root52): xnu-12377 stops every core for a stackshot or panic
+# (DebuggerXCallEnter) and waits only 12.5 ms (debug-ack, 240000 ticks) for each to answer. A core answering later walked into
+# the new parallel stackshot (stackshot_aux_cpu_entry) after it was over and spun there with interrupts masked (root50: CPUs 0,
+# 2, 6), or kept running in kdp and hit pmap's assert(not_in_kdp) (root51, launchd's posix_spawn at 118 s). Single-threaded
+# stackshots and a 1 s ack timeout. Didn't help (root52: the same panic); dropped. The cause is cores that keep SIGPdisabled,
+# fixed in the kernel by patches/xnu-12377/s9-sigp-idle-enable.patch (root53).
+# armcpu-spi-ipi=1 (root54): cross-core signals as software-pended SPIs 1008+core. ArmCpu notes that ICC_SGI1R_EL1
+# "generates nothing on this board", and root53 confirmed it: every core (sigp 0xff/8) needed s9-sigp-idle-enable.patch to
+# clear SIGPdisabled, so no self-IPI ever arrived, and once the cores could idle nothing woke them (reads stopped at ~130 s).
+# The SPIs didn't arrive either (root54: s 0 everywhere, sigp 0xff/8, "Debugger synch pending on cpu 7"); dropped for root55,
+# whose s9gic: lines (LegacyDisplayProbe.cpp) read the GIC state and time an ICC_SGI1R_EL1 write.
+# s9ufsq=0 (root59): every UFS read through slot 0 under LUN 0's lock while SMP is debugged. In m4-ios27-root58 a slot-0
+# READ(10) finished (doorbell clear) with a bad status while queued reads ran unlocked on other cores, the driver stopped, and
+# launchd couldn't load libSystem. The queued slots share IS and sit beside slot 0's descriptor; on one core that never overlapped.
+# s9datalog=1 (root42..root74, now retired with #32): the console kept on UFS, since the 64 KiB ring loses most of a run.
+# s9ipipoll=1000 ml-timeout-debug-ack=19200000 (root62): SGIs between cores never arrive (root56..61), so cross-core signals
+# are polled (patches/xnu-12377/s9-ipi-poll.patch): idle cores wake every 1 ms and sleh_irq() handles any pending signal.
+# The debug-ack timeout goes to 1 s so a stackshot's cross-call waits for the poll. s9poll: lines count both.
+# s9syncsoft=1 (root63): in root62 a stackshot still panicked ("Debugger synch pending on cpu 7") at ~130 s; now a stackshot
+# whose sync times out is abandoned instead (patches/xnu-12377/s9-stackshot-sync-soft.patch), and s9sync: lines say which core
+# was late, how long since its last IRQ, and what ran there.
+# s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9buttons=1 (root66): the touchscreen and keys, as the
+# iPadOS entries have them. ShengHidInput is now bound to 24B156's IOHIDDevice (package/hid-device-24B156.json,
+# build-gop-legacy-display-fileset.py), so a swipe can reach iOS. No offline-hid-auto-home: the user swipes by hand.
+# s9datalog=1 dropped again: a UFS write, approved for root65 only.
+# s9usb=2 s9usb3=2 (root67): the USB gadget, as the iPadOS entries have it. Sdm845Dwc3 is now bound to 24B156's AppleUSBXDCI
+# (package/usb-xdci-24B156.json, build-sdm845-ufs-probe.py --fileset); the cable goes through power state 4, as QcomDwc3's
+# does on 24A446. Run with USB=1 so the Mac's side is watched.
+# The command line is cut after about 614 characters somewhere on the way to the kernel (not found yet: DarwinBoot and xnu take
+# 1024): in root66 and root67 offline-hid-home=1 (ending at 614) worked and s9buttons=1, s9usb=2 after it were never seen (no
+# s9buttons: or s9usb: line at all). Keep the line under 600. root68: s9usb first, and the touch, HID and button args out
+# (s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9buttons=1) while USB is brought up; a touch makes the
+# HID dext crash on the bad System volume block (root66).
+# root71..root74: s9datalog=1 (the user approved this UFS write for each of those runs; out again after root74) for a clean copy of the first 64 KiB.
+# root70: s9wdog=150 exec-log=1, a short run so the logs keep the start of the boot. root69's pmsg had only
+# "s9usb: start: mode 2, worker thread 0" (bit-flipped to "s9urb"); the worker's lines 3 s later fell in a gap. Put s9wdog=1500
+# exec-log=2 back for long runs.
+# root73: s9wdog=600 (exec-log=1 kept): Sdm845Dwc3 asks for the bus every 10 s and logs the link for ten minutes.
+# root74: deny-exec=/usr/sbin/fairplayd.H2 runs the stand-in (/private/var/ngpu/bin/unixnu-absentd on #30's Data volume, admitted by
+# out/absentd-24B156/owner-trust.bundle) in fairplayd.H2's place, so lockdownd gets past FairPlayInitContext and pings configd, whose
+# USB description is what makes IOUSBDeviceController createUSBDevice, startUSBStack (slot 224) and joinPowerPlane (slot 225: PMinit,
+# registerPowerDriver); until then every power state request answers kIOPMNotYetInitialized (root73). IOUSBDeviceController-debug
+# bit 0 turns on the family's own log and bit 30 sends it to IOLog.
+# root79: the debug shell, as on iPadOS 17 (21H461): s9devd (/private/var/s9dev on #30's Data volume, admitted by
+# out/devroot-24B156/owner-trust.bundle) runs in mtmergeprops's place and keeps dropbear on 127.0.0.1:22 for dev-ssh.sh;
+# exec-waive= lifts Sandbox's exec refusal and the launch constraints under that prefix.
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9therm=0 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4"
+
+
+# A1 (2026-11-28): xnu-ios27 with the CPU clocks and the thermal limit back on: s9cpufreq=99 (each cluster's top step) and
+# s9therm at its default (75 C trip, the load governor). root50's lock-up (CPUs 0, 2, 6) came before polled cross-core signals
+# (s9ipipoll, root62) and was SIGPdisabled, not the clocks (root52/53). If this one stalls, s9cpufreq=<step> picks a lower start.
+[[entry]]
+id = "xnu-ios27-clk"
+title = "iOS 27.2.1, clocks and thermal limit on"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4"
+
+# A1 (2026-11-28): xnu-ios27-clk locked up (m4-ios27-a-clk: the console stopped ~45 s after the thermal thread started, both
+# clusters stepping about twice a second under the load governor; the watchdog reset it, no panic). This holds each cluster at
+# its cap (the top step without heat; s9cpugov=0) with the 75 C limit still on, which splits the high clocks from the step churn.
+[[entry]]
+id = "xnu-ios27-clk2"
+title = "iOS 27.2.1, top clocks held (no governor), thermal limit on"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4"
+
+# A1 (2026-11-28): the load governor again, deciding once a second instead of every 100 ms (s9govms=1000), on top of
+# xnu-ios27-clk2's settings (m4-ios27-a-clk2 held the top steps to the shell). If it locks up as m4-ios27-a-clk did, the step
+# changes themselves are the trigger; s9cpumax=<MHz> then looks for a ceiling that holds.
+[[entry]]
+id = "xnu-ios27-gov"
+title = "iOS 27.2.1, load governor once a second, thermal limit on"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4"
+
+# A2 (2026-11-28): xnu-ios27-clk2 (top clocks held, the limit on; m4-ios27-a-clk2 booted to the shell) with queued UFS reads
+# back on (no s9ufsq=0). root58's slot-0 "failure" (ocs f, doorbell clear)
+# was its 1 s poll deadline passing while the poller sat descheduled (no IPIs then); both pollers now look once more after the
+# deadline (Sdm845UfsProbe.cpp, "seen only after the deadline").
+[[entry]]
+id = "xnu-ios27-fast"
+title = "iOS 27.2.1, clocks, thermal limit and queued UFS reads"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4"
+
+# dpu1 (2026-12-03): xnu-ios27-fast plus direct scanout, as m4-dpu2/3 ran it on 21H461: the display's two VIG pipes fetch
+# the compositor's surface through SMMU bank 0 (Sdm845UfsProbe.cpp dpuSetup, GopFramebuffer startDirect), so no frame is
+# copied. Look for the s9direct: lines (flips, mapped, fail, back) and native_legacy_formats (half-float frames still copy).
+[[entry]]
+id = "xnu-ios27-dpu"
+title = "iOS 27.2.1, fast entry with direct scanout (no frame copy)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680"
+
+# dpu2 (2026-12-03): dpu1 locked up at ~155 s, before any frame, with no signal handled by polling. dpu-scanout=1 runs only
+# Sdm845UfsProbe.cpp's dpuSetup (the SMMU bank 0 stage 1 table, the display fetching the boot buffer through it), not
+# GopFramebuffer's direct path (startDirect needs 2). If this locks up too, the table is the cause.
+[[entry]]
+id = "xnu-ios27-dpu-smmu"
+title = "iOS 27.2.1, fast entry with only the display's SMMU table"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 dpu-scanout=1 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680"
+
+# gov2 (2026-12-02): A1's entry (what gov1 booted: the governor once a second, with the fixed step-down count) plus a floor,
+# s9cpumin=1766 (little held at its top, big at 1766 MHz or above), and the first 300 changes logged. gov1 reset at ~127 s
+# with big at its bottom step (825 MHz) after only 1-2 changes per 10 s; if this holds, low clocks are the trigger.
+[[entry]]
+id = "xnu-ios27-gov-floor"
+title = "iOS 27.2.1, load governor once a second, floor 1766 MHz"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin=1766"
+
+# Per-cluster floors (2026-12-02, s9cpumin0/s9cpumin1): xnu-ios27-gov-floor with one cluster free to go to its bottom step
+# and the other held at 1766 MHz or above. gov1 locked up with both free and gov2 held with both floored; these tell which
+# cluster's low steps do it. lowbig: big may reach 825 MHz, little stays at its top (1766).
+[[entry]]
+id = "xnu-ios27-gov-lowbig"
+title = "iOS 27.2.1, load governor once a second, little held at 1766 MHz, big free"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin0=1766"
+
+# lowlittle: little may reach 300 MHz, big stays at 1766 MHz or above.
+[[entry]]
+id = "xnu-ios27-gov-lowlittle"
+title = "iOS 27.2.1, load governor once a second, big held at 1766 MHz or above, little free"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin1=1766"
+
+# gov5 (2026-12-02): lowbig with little's floor at 1056 MHz (s9cpumin0=1056; big free), the first step of bisecting little's
+# floor between gov4's 480 MHz (locked up) and 1766 MHz (gov2/gov3 held).
+
+# l3a (2026-12-03): lowlittle (little free, which has locked up every boot: gov1/4/6, box2-4) with the L3 lowered to
+# ~600 MHz at the start (s9l3, Sdm845Thermal.cpp). UEFI leaves the L3 at its top and it shares the little cluster's rail;
+# box4 died within 100 ms of a little step write. If this holds, the governor should move the L3 with little.
+[[entry]]
+id = "xnu-ios27-gov-lowlittle-l3low"
+title = "iOS 27.2.1, governor with little free and the L3 at ~600 MHz"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin1=1766 s9l3=600"
+
+# usb0 (2026-12-03): lowlittle with USB off (no s9usb). box4 and l3a both died at 84.1 s (thermal clock) about 4 s after
+# "s9usb: xdci: power state 4 requested"; the L3 at 576 MHz (l3a) changed nothing. If the box runs past 84 s, USB's start
+# is the trigger. No shell without USB: the run ends at s9wdog.
+[[entry]]
+id = "xnu-ios27-gov-lowlittle-nousb"
+title = "iOS 27.2.1, governor with little free, USB off"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin1=1766"
+
+[[entry]]
+id = "xnu-ios27-gov-little1056"
+title = "iOS 27.2.1, load governor once a second, little floor 1056 MHz, big free"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin0=1056"
+
+# gov6 (2026-12-02): little's floor at 902 MHz (s9cpumin0=902; big free). gov5 held at 1056, gov1 locked up reaching 748.
+[[entry]]
+id = "xnu-ios27-gov-little902"
+title = "iOS 27.2.1, load governor once a second, little floor 902 MHz, big free"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsq=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin0=902"
+
+# gov9 (2026-12-03): lowbig with queued UFS reads on (no s9ufsq=0): little held at its top (1766), big governed. gov7
+# (xnu-ios27-fast + the governor, floor 1056, queued reads on) locked up at ~187 s with both clusters at their tops, while
+# gov5/gov8 (the same with s9ufsq=0) held. If this locks up, queued UFS reads and the governor don't mix.
+[[entry]]
+id = "xnu-ios27-gov-lowbig-ufsq"
+title = "iOS 27.2.1, load governor once a second, little at its top, queued UFS reads"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300 s9cpumin0=1766"
+
+# The fast entry with the load governor on (every 100 ms, as a-clk) and its first 300 changes logged (s9govlog). Meant for
+# gov1, but it had the same id as A1's entry above, which the menu took instead (2026-12-02).
+[[entry]]
+id = "xnu-ios27-gov100"
+title = "iOS 27.2.1, fast, with the CPU governor every 100 ms"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9govlog=300"
+
+# Touch on 24B156 (2026-12-02): xnu-ios27-fast with the touchscreen and the HID device, as root66 had them (s9touch=4
+# sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1), and s9touchfake=150: seven right-to-left swipes, 10 s apart,
+# from 150 s after the touch driver starts, so the home screen's page should move (unlocked first with s9hid). root66's touches
+# crashed the HID dext on a System-volume block that failed its hash (inode 21); #30 has been rewritten since (LUN 0's re-layout).
+# The earlier "cut at ~614 characters" didn't hold: xnu-ios27-fast's 772-character line works to its last arg. Keep under 1024.
+[[entry]]
+id = "xnu-ios27-touch"
+title = "iOS 27.2.1, fast, with touch and fake swipes"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfake=150"
+
+# The same, with no fake swipes: for a real finger (touch4)
+[[entry]]
+id = "xnu-ios27-finger"
+title = "iOS 27.2.1, fast, with touch"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1"
+
+# The same, with the touch chip held in active mode (s9touchfix=1, sec_ts_fix_tmode): touch6
+[[entry]]
+id = "xnu-ios27-finger-fix"
+title = "iOS 27.2.1, fast, with touch, chip held active"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1"
+
+# raw1 (2026-12-03): xnu-ios27-finger-fix plus s9touchraw=2000 (Sdm845TouchProbe.cpp touchRaw): every 2 s from 30 s, the chip's
+# decoded raw frame (type 5) against a reference taken before any touch and against the frame before, and the delta frame's peak.
+# A finger that stops working with raw frozen = the chip stopped scanning; raw-ref peaking with delta flat = its baseline absorbed
+# the finger; both flat = no signal. No re-arm, so the chip's baseline is left alone.
+[[entry]]
+id = "xnu-ios27-finger-raw"
+title = "iOS 27.2.1, finger test with raw touch frames every 2 s"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 s9touchraw=2000"
+
+# The same, re-arming the chip after 10 s quiet, with a delta frame before each re-arm (s9touchrearm=10): touch7
+[[entry]]
+id = "xnu-ios27-finger-rearm"
+title = "iOS 27.2.1, fast, with touch, chip held active and re-armed"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=/usr/sbin/fairplayd.H2,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd exec-waive=/private/var/s9dev/,/usr/libexec/debugserver,/usr/sbin/ioreg s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 ml-timeout-debug-ack=19200000 s9syncsoft=1 s9cpufreq=99 s9cpugov=0 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=600 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 s9touchrearm=10"
+
+# UniXNU's test payload: prints its load options, waits 15 s ("pause") and returns to the menu
+[[entry]]
+id = "hello"
+title = "Hello payload"
+type = "efi"
+path = "Payloads/HelloPayload.efi"
+args = "plain pause"
+
+[[entry]]
+id = "reset"
+title = "Restart"
+type = "action"
+action = "reset"
+
+[[entry]]
+id = "shutdown"
+title = "Power off"
+type = "action"
+action = "shutdown"
+
+[[entry]]
+id = "xnu-ios27-nobig"
+title = "iOS 27.2.1 test: everyday entry without the big-core preference (s9big=0)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# wake1 (2026-12-19): xnu-ios27-user + s9big=0, to measure s9-idle-wfe.patch apart from s9-big-cores.patch
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=7 s9big=0"
+
+[[entry]]
+id = "xnu-ios27-touchaudit"
+title = "iOS 27.2.1 test: everyday entry, checking the surfaces whose cache cleaning is skipped (s9touchaudit=32)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# touch2 (2026-12-19): xnu-ios27-user + s9touchaudit=32 (exec-log left out for the 1024-byte cap): one skipped page in every 32nd answer of
+# s9-take-touched.patch compared as DRAM and as the CPU caches hold it ("s9gpu: touched" lines)
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=7 s9touchaudit=32"
+
+[[entry]]
+id = "xnu-ios27-nowfe"
+title = "iOS 27.2.1 test: everyday entry with the old 1 ms idle wait (s9idlewfe=0)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# wake4 (2026-12-19): xnu-ios27-user + s9idlewfe=0 (exec-log left out for the 1024-byte cap): what s9-idle-wfe.patch adds to s9-big-cores.patch
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=2000000000 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=3 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=7 s9idlewfe=0"
+
+[[entry]]
+id = "xnu-ios27-wifi-fake"
+title = "iOS 27.2.1, everyday entry with made-up Wi-Fi networks in the scan (s9wlfake=7)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# wifi-fake (2026-12-22): xnu-ios27-user plus networks nobody runs, to check Settings' password sheet down to the driver's join and back.
+# s9rtc= is left out for room.
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9govms=1000 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 s9touchfix=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9wlfake=7"
+
+[[entry]]
+# 2026-12-22 prof-sb: the everyday entry sampling SpringBoard (s9-prof.patch), whose main thread held 15 of the 22 freezes of
+# experiments/multitask's app switching (uw23). exec-log=1 and s9cputop=5 are left out for the 1024-byte cap.
+id = "xnu-ios27-prof-sb"
+title = "iOS 27.2.1 test: everyday entry, sampling SpringBoard"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9prof=SpringBoard s9profk=1"
+
+[[entry]]
+# 2026-12-22 memtest: the everyday entry with one memory speed test at the start (s9memtest=1, Sdm845GpuProbe.cpp). exec-log=1 is left out for the
+# 1024-byte cap.
+id = "xnu-ios27-memtest"
+title = "iOS 27.2.1 test: everyday entry, memory speed test"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9memtest=1 s9cputop=5"
+
+[[entry]]
+# 2026-12-22 prof-pref: the everyday entry sampling Settings (s9-prof.patch), which froze 0.8-2.0 s on every page it opened (uw38,
+# experiments/multitask/settings.sh). exec-log=1 and s9cputop=5 are left out for the 1024-byte cap.
+id = "xnu-ios27-prof-pref"
+title = "iOS 27.2.1 test: everyday entry, sampling Settings"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9prof=Preferences s9profk=1"
+
+[[entry]]
+# 2026-12-22 prof-sb: the everyday entry sampling kernel threads (s9-prof.patch), whose main thread held 15 of the 22 freezes of
+# experiments/multitask's app switching (uw23). exec-log=1 and s9cputop=5 are left out for the 1024-byte cap.
+id = "xnu-ios27-prof-kt"
+title = "iOS 27.2.1 test: everyday entry, sampling kernel threads"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9ipipoll=1000 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9prof=kernel_task exec-log=1"
+
+# 2026-12-23: the everyday entry with the camera driver's first stage. Once the s9cam program is on #30, deny-exec=@c here runs it (HANDOFF-ios27-usable.md, "Cameras").
+[[entry]]
+# xnu-ios27-cam with cameracaptured's CPU time sampled (s9-prof.patch; prof.py KLOG). Without exec-log, exec-waive and s9bt for the 1024-byte cap.
+id = "xnu-ios27-cam-prof"
+title = "iOS 27.2.1 test: the rear camera in iOS, with cameracaptured profiled"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "s9cam=4 -v s9usb=2 s9usb3=2 deny-exec=@c s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=3 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9cputop=5 s9slpi=4 s9prof=cameracaptured"
+
+[[entry]]
+# 2026-12-16 scroll3/4: s9autorefresh=1, the panel refreshed every TE (60 Hz) instead of every second: home page swipes 16.1 ->
+# 23.8 frames/s (latched median 33.5 -> 16.8 ms); Settings' scroll unchanged (GPU-bound, 8.5-13/s).
+# 2026-12-16 sleep11: s9dispoff=3 (the panel asleep, and pingpong 0's autorefresh, 0x80000002, stopped while dark: the user saw
+# occasional soft flashes on the asleep panel with 2).
+# 2026-12-16 scroll8-11: s9cpuboost=300 (both CPU clusters at the top while the display takes frames and 300 ms after): the load
+# governor kept the big cluster at 825 MHz through Settings scrolls (6.5-11 frames/s); with the boost 8.8-16.4/s, idle clocks
+# unchanged. scroll12: tu-debug=nocb,sysmem drew the same and measured within noise (10.6-16.9/s), so it stays off.
+id = "xnu-ios27-cam"
+title = "iOS 27.2.1 test: the rear camera in iOS (s9cam=4, deny-exec=@c)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+# user (2026-12-12): xnu-ios27-daily-gpu with s9wdog=2000000000, so XNU feeds RtLogDxe's watchdog for as long as it runs
+# (about 63 years) instead of resetting into Lineage after 25 minutes. A kernel hang still stops the feeder and the phone
+# resets within about 30 s; dev-ssh.sh --end and --reboot still work. The entry an installed phone should boot (INSTALL.md).
+# sleep (2026-12-14, sleep1-3 and bt2): idle cores poll every 20 ms instead of 1 ms while the screen is dark, and the panel gets
+# its own display off and on (s9dispoff=1); the user saw it go black (sleep2's panel had shown a white and green blur at level 0).
+# sleep4 (2026-12-14): s9dispoff=2, as s9dispoff=1 showed a blinding white and green screen and heat while asleep (tone25);
+# the panel now also sleeps (power mode 0x08 dark, 0x9f lit, two clean wakes), not yet seen by eye.
+# bt10: board.toml's two bluetoothd text fixups apply to every boot; without the kernel's transport (s9bt=6) bluetoothd aborts
+# ("Bluetooth fatal error", reason 1201) about every 15 s, so the everyday entry carries it too.
+# gmemdrop (2026-12-17): turned on, then off again: user-gd (this entry + m2v-dontcare=discard m2v-gmemdrop=4, bundle 0054)
+# drew the Calendar and Weather widgets with their tops cut off in black, though gd1, the same arguments, had drawn right.
+# xnu-ios27-gmemdrop keeps the drop for tests.
+# gmemdrop5 (2026-12-18, "Yes, turn it on"): m2v-dontcare=discard m2v-gmemdrop=5, gpu bundle 0055 and later: unwritten scratch
+# targets leave GMEM in full-screen passes only (18 bins instead of 69); gd5a/gd5b/in5 drew right, Settings 13.3-20.9 frames/s.
+# gmemdrop7 (2026-12-18, "Yes, switch it"): m2v-gmemdrop=7, gpu bundle 0057 and later: mode 5, plus a drop decided at
+# pass begin from each render pass's history (the R32F target 3d06040d loads and stores but never writes: 51 bins, 13.9 -> 8.6 ms).
+# A wrong guess sends the pass to sysmem. gd7a/gd7b/in7 drew right, home ~25 frames/s, Settings ~13-20.
+# 2026-12-21: m2v-gmemdrop=8 (gpu bundle 0067): mode 7, and passes of many draws over many bins render in system memory. gd8a/gd8b
+# against base8a/base8b (mode 7): Settings 28.9 and 29.5 frames/s against 27.2 and 26.5. A bundle before 0067 reads 8 as no drop at all.
+# 2026-12-21: s9wifi=7: Wi-Fi through Settings (Sdm845WifiNet.cpp). s9wdog= went from ten digits to eight (three years) for
+# room: 1022 bytes, and 1024 is too long.
+# 2026-12-22 uw33: no s9ipipoll: cores signal each other for real since ArmCpu.cpp's send is assembled whole (see its comment)
+# 2026-12-26: s9adsp=5 (sound and haptics, "Yes, restart it") in place of s9cputop=5, a log line only, for the 1024-byte cap
+args = "s9cam=4 -v s9usb=2 s9usb3=2 deny-exec=@c exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=3 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9adsp=5 s9slpi=4"
+
+[[entry]]
+# snd1 (2026-12-26): xnu-ios27-cam with the ADSP and the speakers ready for sound (s9adsp=5: Sdm845Slpi.cpp "Playback"), silent until something is written to
+# debug.s9pcm or debug.s9beep. Without s9cputop for the 1024-byte cap.
+id = "xnu-ios27-sound"
+title = "iOS 27.2.1 test: sound from the speakers (s9adsp=5)"
+type = "xnu"
+path = "Payloads/kernel-ios27.macho"
+args = "s9cam=4 -v s9usb=2 s9usb3=2 deny-exec=@c exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 exec-log=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=3 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9adsp=5 s9slpi=4"

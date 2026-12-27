@@ -1,0 +1,301 @@
+S9+ 24B156: a page that traps on a PAC word is rewritten in place, so it traps once (m4-ios27-g5s..g5v).
+
+The trap net (s9-pac-trap-emulate.patch) emulated 1.7 M words in g5p and 7.5 M in g5s: whole pages of daemons' own executables
+(spaceattributiond's __auth_stubs, 128 rule words a page) reached them unrewritten after app-heavy runs, and every call through
+them trapped. The cause was the code-signing validation bitmap (s9-pac-no-cs-bitmap.patch); this is the net for any other way a
+page gets past the page-in rewrite (bsd/kern/s9_pac_pagein.c), and what found that cause.
+
+At a trap, s9_pac_trap_repair (vm_map.c) finds the page as vm_map_get_phys_page does and
+- validates a vnode page that was never validated (vm_page_validate_cs), which rewrites it as a page-in would;
+- rewrites a vnode page that is validated and untainted (s9_pac_pagein_page);
+- rewrites a private copy of a vnode page (an internal object above the file's) with the file's ranges;
+- leaves anything else: JIT memory, a busy or tainted page, a file the manifest doesn't name, a pager that isn't a vnode's.
+The first 64 repairs and 32 pages left are logged with the page's state. A page left is not looked up again for 4096 traps.
+
+A repair edits a page other threads may be running. A thread that fetched a rule word just before the rewrite traps, and the
+handler then reads the replacement at the PC, which it did not know: g5t's imagent died of SIGILL that way. A trap that reads a
+replacement word (ret, br, blr, nop, movz, ldr) now returns to the same PC, so the core fetches the new word.
+
+sysctl kern.s9_pac.repairs, repair_words, repair_left, retries. Before the bitmap patch, g5t's app loop took 8,597 traps (g5s:
+7.5 M) for 8,517 repaired pages. The investigation's tags (a mark per rewritten page, an even/odd DRAM-clean A/B test, the source of each page's validated state)
+are in unixnu-s9plus/docs/ios26-27.md, G5.
+
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -22168,7 +22168,158 @@
+ 	vmlp_api_end(VM_MAP_GET_PHYS_PAGE, phys_page);
+ 	return phys_page;
+ }
++
++/*
++ * S9+ (s9-pac-trap-repair.patch): the page at a user PC where a PAC word trapped (osfmk/arm64/s9_undef_emulate.c), looked up
++ * as vm_map_get_phys_page does, and rewritten when it holds a file's code that the page-in rewrite (bsd/kern/s9_pac_pagein.c)
++ * should have edited, so a page traps once rather than at every call through it:
++ * - a vnode page not yet validated is validated now (vm_page_validate_cs), which rewrites it as a page-in would;
++ * - a vnode page validated and untainted is rewritten (s9_pac_pagein_page; its words were checked against the signature);
++ * - a private copy of a vnode page (an internal object above the file's) is rewritten with the file's ranges;
++ * - anything else (JIT memory, a tainted or busy page, a pager that is not a vnode's) is left as it was.
++ * Returns the words written (0: left); *report gets the page's state for the log.
++ */
++extern const struct memory_object_pager_ops vnode_pager_ops;
++extern bool s9_pac_rule(uint32_t w, uint32_t *out);
++extern const char *s9_pac_vnode_name(struct vnode *vp);
++extern bool s9_pac_pagein_may_rewrite(struct vnode *vp, int64_t file_offset, uint64_t size);   /* off_t */
++extern void cache_sync_page(ppnum_t pp);
+ 
++uint32_t s9_pac_trap_repair(vm_map_t map, vm_map_offset_t addr, char *report, size_t report_size);
++uint32_t
++s9_pac_trap_repair(vm_map_t map, vm_map_offset_t addr, char *report, size_t report_size)
++{
++	vm_object_offset_t      offset;
++	vm_object_t             object, page_object, bottom;
++	vm_map_entry_t          entry;
++	vm_page_t               m = VM_PAGE_NULL;
++	kern_return_t           kr;
++	uint32_t                written = 0, left_before = 0, left_after = 0, o;
++	int                     depth = 0, page_depth;
++	bool                    jit;
++	const char              *outcome = "left";
++
++	report[0] = '\0';
++	vmlp_api_start(VM_MAP_GET_PHYS_PAGE);
++	VM_MAP_FIND_LOCK_CTX_DECLARE(ctx);
++	kr = vm_map_find_entry_sh_locked(ctx, &map, vm_map_trunc_page(addr, PAGE_MASK), VMRL_FIND_SH_DESCEND_INTO_CONSTANT);
++	if (kr != KERN_SUCCESS) {
++		snprintf(report, report_size, "no map entry (0x%x)", kr);
++		vmlp_api_end(VM_MAP_GET_PHYS_PAGE, kr);
++		return 0;
++	}
++	entry = vm_map_found_entry_get_entry(ctx);
++	jit = entry->used_for_jit || entry->vme_resilient_codesign;
++	object = VME_OBJECT(entry);
++	if (object == VM_OBJECT_NULL || object->phys_contiguous) {
++		snprintf(report, report_size, "entry without a pageable object (jit %d)", jit);
++		vm_map_found_entry_sh_unlock(ctx, &map);
++		vmlp_api_end(VM_MAP_GET_PHYS_PAGE, 0);
++		return 0;
++	}
++	offset = VME_OFFSET(entry) + (vm_map_trunc_page(addr, PAGE_MASK) - entry->vme_start);
++
++	/* The page, hand over hand down the shadow chain; its object stays locked. */
++	vm_object_lock(object);
++	for (;;) {
++		m = vm_page_lookup(object, offset);
++		if (m != VM_PAGE_NULL || object->shadow == VM_OBJECT_NULL) {
++			break;
++		}
++		vm_object_t shadow = object->shadow;
++		vm_object_lock(shadow);
++		offset += object->vo_shadow_offset;
++		vm_object_unlock(object);
++		object = shadow;
++		depth++;
++	}
++	page_object = object;
++	page_depth = depth;
++	if (m == VM_PAGE_NULL) {
++		snprintf(report, report_size, "no resident page (depth %d, internal %d, jit %d)", depth, object->internal, jit);
++		vm_object_unlock(object);
++		vm_map_found_entry_sh_unlock(ctx, &map);
++		vmlp_api_end(VM_MAP_GET_PHYS_PAGE, 0);
++		return 0;
++	}
++
++	/* The file under it: the bottom of the chain, each lower object locked while we step through it. */
++	vm_object_offset_t file_offset = offset;
++	bottom = page_object;
++	while (bottom->shadow != VM_OBJECT_NULL) {
++		vm_object_t shadow = bottom->shadow;
++		vm_object_lock(shadow);
++		file_offset += bottom->vo_shadow_offset;
++		if (bottom != page_object) {
++			vm_object_unlock(bottom);
++		}
++		bottom = shadow;
++		depth++;
++	}
++	struct vnode *vp = NULL;
++	if (!bottom->internal && bottom->pager != MEMORY_OBJECT_NULL && bottom->pager_ready &&
++	    bottom->pager->mo_pager_ops == &vnode_pager_ops) {
++		vp = vnode_pager_lookup_vnode(bottom->pager);
++		file_offset += bottom->paging_offset;
++	}
++	if (bottom != page_object) {
++		vm_object_unlock(bottom);
++	}
++
++	const ppnum_t phys = VM_PAGE_GET_PHYS_PAGE(m);
++	uint32_t *words = (uint32_t *)phystokv(ptoa(phys));
++	for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) {
++		if (s9_pac_rule(words[i], &o)) {
++			left_before++;
++		}
++	}
++	const unsigned validated = m->vmp_cs_validated, tainted = m->vmp_cs_tainted;
++	const bool known = vp != NULL && s9_pac_pagein_may_rewrite(vp, (int64_t)file_offset, PAGE_SIZE);
++
++	if (vp == NULL || !known) {
++		outcome = vp == NULL ? "left: no vnode" : "left: not in the manifest";
++	} else if (m->vmp_busy) {
++		outcome = "left: busy";
++	} else if (jit) {
++		outcome = "left: jit";
++	} else if (page_object == bottom) {
++		if (!page_object->code_signed) {
++			outcome = "left: object not code-signed";
++		} else if (validated == VMP_CS_ALL_FALSE && tainted == VMP_CS_ALL_FALSE) {
++			vm_page_validate_cs(m, PAGE_SIZE, 0);
++			outcome = "validated now";
++		} else if (validated == VMP_CS_ALL_TRUE && tainted == VMP_CS_ALL_FALSE) {
++			written = s9_pac_pagein_page(vp, file_offset, words);
++			outcome = "rewritten";
++		} else {
++			outcome = "left: tainted or partly validated";
++		}
++	} else if (page_object->internal) {
++		written = s9_pac_pagein_page(vp, file_offset, words);
++		outcome = "copy rewritten";
++	} else {
++		outcome = "left: page in a non-vnode object";
++	}
++	for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) {
++		if (s9_pac_rule(words[i], &o)) {
++			left_after++;
++		}
++	}
++	if (written != 0) {
++		cache_sync_page(phys);
++	} else if (left_after < left_before) {
++		written = left_before - left_after;     /* the validation above rewrote it (and synced the cache) */
++	}
++	snprintf(report, report_size,
++	    "%s +0x%llx: depth %d/%d int %d cs v%x t%x wp%d jit%d; rules %u->%u: %s",
++	    vp ? s9_pac_vnode_name(vp) : "-", (unsigned long long)file_offset, page_depth, depth, page_object->internal,
++	    validated, tainted, m->vmp_wpmapped, jit, left_before, left_after, outcome);
++	vm_object_unlock(page_object);
++	vm_map_found_entry_sh_unlock(ctx, &map);
++	vmlp_api_end(VM_MAP_GET_PHYS_PAGE, 0);
++	return written;
++}
++
+ #if CONFIG_MAP_RANGES
+ static bitmap_t vm_map_user_range_heap_map[BITMAP_LEN(VM_MEMORY_COUNT)];
+ static bitmap_t vm_map_user_range_large_file_map[BITMAP_LEN(VM_MEMORY_COUNT)];
+--- a/osfmk/arm64/s9_undef_emulate.c
++++ b/osfmk/arm64/s9_undef_emulate.c
+@@ -413,11 +413,82 @@
+ 	s9_pac_set_xreg(state, rt, value, false);
+ 	set_user_saved_state_pc(state, (register_t)(pc + 4));
+ 	return true;
++}
++
++/*
++ * S9+ (s9-pac-trap-repair.patch): look up the trapping page and, when it holds a file's code that the page-in rewrite should have
++ * edited, rewrite it now (osfmk/vm/vm_map.c, s9_pac_trap_repair), so a page traps once rather than at every call through it
++ * (m4-ios27-g5s: 7.5 M emulations). A page left as it was (JIT memory, say) is remembered for a while, so its traps don't each
++ * pay for a lookup. The first 64 repairs and 32 pages left are logged with the page's state.
++ */
++extern uint32_t s9_pac_trap_repair(vm_map_t map, vm_map_offset_t addr, char *report, size_t report_size);
++extern uint64_t s9_pac_repairs, s9_pac_repair_words, s9_pac_repair_left, s9_pac_retries;
++
++#define S9_PAC_SKIP 8
++static struct {
++	vm_map_t        map;
++	uint64_t        page;
++	uint64_t        until;          /* s9_pac_traps value after which it is looked up again */
++} s9_pac_skip[S9_PAC_SKIP];
++static uint32_t s9_pac_skip_next;
++
++static void
++s9_pac_trap_repair_at(uint64_t pc)
++{
++	vm_map_t map = current_map();
++	const uint64_t page = pc & ~(uint64_t)PAGE_MASK, now = os_atomic_load(&s9_pac_traps, relaxed);
++	char report[200];
++
++	for (int i = 0; i < S9_PAC_SKIP; i++) {
++		if (s9_pac_skip[i].map == map && s9_pac_skip[i].page == page && now < s9_pac_skip[i].until) {
++			return;
++		}
++	}
++	uint32_t written = s9_pac_trap_repair(map, (vm_map_offset_t)page, report, sizeof(report));
++	if (written != 0) {
++		uint64_t n = os_atomic_inc(&s9_pac_repairs, relaxed);
++		os_atomic_add(&s9_pac_repair_words, written, relaxed);
++		if (n <= 64) {
++			printf("s9 pac repair #%llu: pid %d page 0x%llx: %s\n", n, proc_selfpid(), page, report);
++		}
++		return;
++	}
++	uint64_t n = os_atomic_inc(&s9_pac_repair_left, relaxed);
++	if (n <= 32) {
++		printf("s9 pac repair: pid %d page 0x%llx left: %s\n", proc_selfpid(), page, report);
++	}
++	/* Racy slots: a lost or torn entry only costs a lookup, or skips one for a while. */
++	uint32_t slot = os_atomic_inc_orig(&s9_pac_skip_next, relaxed) % S9_PAC_SKIP;
++	s9_pac_skip[slot].map = map;
++	s9_pac_skip[slot].page = page;
++	s9_pac_skip[slot].until = now + 4096;
+ }
+ 
++/*
++ * Whether w is a word the rewrite puts in place of a rule word: ret, br, blr, nop, movz Xt #0, ldr/ldur Xt. These are defined
++ * instructions; an undefined-instruction trap that reads one at the PC executed the rule word that was there a moment ago, and
++ * another thread has rewritten the page since (a repair). g5t's imagent died of SIGILL on such a trap. Run it again.
++ */
+ static bool
++s9_pac_replacement(uint32_t w)
++{
++	return w == 0xD65F03C0u || w == 0xD503201Fu ||
++	       (w & 0xFFFFFC1Fu) == 0xD61F0000u || (w & 0xFFFFFC1Fu) == 0xD63F0000u ||
++	       (w & 0xFFFFFFE0u) == 0xD2800000u || (w & 0xFFC00000u) == 0xF9400000u ||
++	       (w & 0xFFE00C00u) == 0xF8400C00u || (w & 0xFFE00C00u) == 0xF8400000u;
++}
++
++static bool
+ s9_pac_trap(arm_saved_state_t *state, uint32_t insn)
+ {
++	if (s9_pac_replacement(insn) && os_atomic_load(&s9_pac_repairs, relaxed) != 0) {
++		uint64_t n = os_atomic_inc(&s9_pac_retries, relaxed);
++		if (n <= 16) {
++			printf("s9 pac retry #%llu: pid %d pc 0x%llx now holds 0x%08x\n", n, proc_selfpid(),
++			    (unsigned long long)get_saved_state_pc(state), insn);
++		}
++		return true;                    /* the PC is unchanged: the core fetches the new word */
++	}
+ 	uint32_t repl;
+ 	uint64_t pc = (uint64_t)get_saved_state_pc(state);
+ 
+@@ -441,6 +512,7 @@
+ 		printf("s9 pac trap #%llu: pid %d pc 0x%llx insn 0x%08x -> 0x%08x; page holds %u rule words in %u\n", n,
+ 		    proc_selfpid(), (unsigned long long)pc, insn, repl, left, words);
+ 	}
++	s9_pac_trap_repair_at(pc);
+ 	return s9_pac_trap_execute(state, repl);
+ }
+ 
+--- a/bsd/kern/s9_pac_pagein.c
++++ b/bsd/kern/s9_pac_pagein.c
+@@ -182,6 +182,22 @@
+ s9_pac_rule(uint32_t w, uint32_t *out)
+ {
+ 	return s9_pac_rewrite_word(w, out);
++}
++
++/*
++ * S9+ (s9-pac-trap-repair.patch): pages the trap handler found unrewritten and rewrote (osfmk/vm/vm_map.c, s9_pac_trap_repair),
++ * the words it wrote, the lookups that left the page as it was, and traps on a word another thread had just rewritten (retried).
++ */
++uint64_t s9_pac_repairs, s9_pac_repair_words, s9_pac_repair_left, s9_pac_retries;
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, repairs, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_repairs, "unrewritten pages repaired at a trap");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, repair_words, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_repair_words, "words those repairs wrote");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, repair_left, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_repair_left, "trapping pages left as they were");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, retries, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_retries, "traps on a word rewritten meanwhile, run again");
++const char *s9_pac_vnode_name(struct vnode *vp);
++const char *
++s9_pac_vnode_name(struct vnode *vp)
++{
++	return vp != NULLVP && vp->v_name != NULL ? vp->v_name : "?";
+ }
+ 
+ static bool

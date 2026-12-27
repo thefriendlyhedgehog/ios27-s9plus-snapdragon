@@ -1,0 +1,12 @@
+diff --git a/drivers/pinctrl/qcom/pinctrl-sdm845.c b/drivers/pinctrl/qcom/pinctrl-sdm845.c
+index 24b42e94..b110759b 100644
+--- a/drivers/pinctrl/qcom/pinctrl-sdm845.c
++++ b/drivers/pinctrl/qcom/pinctrl-sdm845.c
+@@ -20,6 +20,7 @@ static char pin_name[MAX_PIN_NAME_LEN] __section(".data");
+ 
+ static const struct pinctrl_function msm_pinctrl_functions[] = {
+ 	{"qup9", 1},
++	{"qup14", 2},	/* gpio33/34 only; mux 1 there is qup11 */
+ 	{"gpio", 0},
+ };
+ 

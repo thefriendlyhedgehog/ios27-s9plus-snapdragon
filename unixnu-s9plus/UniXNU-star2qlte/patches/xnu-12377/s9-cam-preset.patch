@@ -1,0 +1,23 @@
+S9+ 24B156: deny-exec=@c is deny-exec=@ plus the user-space camera (on top of s9-exec-presets.patch and s9-dark.patch).
+
+s9cam (package/s9tools/s9cam.m) runs in place of Continuity Camera's agent, which has nothing to do here: launchd starts that job when
+cameracaptured looks for outside cameras, and hands it the event stream a CMIOExtension provider answers on.
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -3024,10 +3024,14 @@
+ 		 * characters on them, not 232, under the ~1024-character boot-args limit (it kept the GPU's arguments out of the
+ 		 * everyday entry). A list given in full works as before.
+ 		 */
+-		if (strcmp(native_deny_exec, "@") == 0) {
++		const bool camera = strcmp(native_deny_exec, "@c") == 0;        /* s9-cam-preset.patch */
++		if (camera || strcmp(native_deny_exec, "@") == 0) {
+ 			strlcpy(native_deny_exec, "/usr/sbin/fairplayd.H2,/usr/libexec/lskdd,/usr/libexec/mtmergeprops=/var/s9dev/bin/s9devd,"
+ 			    /* s9-dark.patch: these exit at once without taking their messages, so launchd started them again every 10 s */
+ 			    "/usr/libexec/aonsensed,/usr/libexec/seputil,/usr/libexec/watchdogd,/usr/libexec/fskitd,"
+ 			    "/System/Library/PrivateFrameworks/SpaceAttribution.framework/spaceattributiond",
+ 			    sizeof(native_deny_exec));
++			if (camera) {
++				strlcat(native_deny_exec, ",/usr/libexec/ContinuityCaptureAgent=/var/s9dev/bin/s9cam", sizeof(native_deny_exec));
++			}
+ 		}

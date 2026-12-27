@@ -1,0 +1,97 @@
+From bd5ec682a79d226c16742d47d779959c77360610 Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Sat, 31 Oct 2026 21:47:22 -0400
+Subject: [PATCH 10/11] Bluetooth: hci_bcm: add BCM4361
+
+The Galaxy S9's BCM4361 (ROM BCM4347B2, Samsung patch firmware
+0108.0220) lists LE Read Transmit Power in its supported commands but
+answers it with a bare status. hci_sync then fails the controller's
+init (0x204b failed: -38), and the controller never reaches mgmt.
+Match brcm,bcm4361-bt and set HCI_QUIRK_BROKEN_READ_TRANSMIT_POWER
+for it, as btbcm already does for some Macs by DMI.
+
+Tested on the Galaxy S9+ (SM-G965U1): the controller comes up, powers
+on and scans.
+---
+ drivers/bluetooth/hci_bcm.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/bluetooth/hci_bcm.c b/drivers/bluetooth/hci_bcm.c
+index e70b9f3fd..b03fed79b 100644
+--- a/drivers/bluetooth/hci_bcm.c
++++ b/drivers/bluetooth/hci_bcm.c
+@@ -54,6 +54,8 @@
+  * @no_early_set_baudrate: Disallow set baudrate before driver setup()
+  * @drive_rts_on_open: drive RTS signal on ->open() when platform requires it
+  * @no_uart_clock_set: UART clock set command for >3Mbps mode is unavailable
++ * @broken_read_tx_power: firmware lists LE Read Transmit Power as supported
++ *	but rejects it
+  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
+  * @max_speed: max baudrate supported
+  */
+@@ -61,6 +63,7 @@ struct bcm_device_data {
+ 	bool	no_early_set_baudrate;
+ 	bool	drive_rts_on_open;
+ 	bool	no_uart_clock_set;
++	bool	broken_read_tx_power;
+ 	u32	max_autobaud_speed;
+ 	u32	max_speed;
+ };
+@@ -105,6 +108,8 @@ struct bcm_device_data {
+  * @no_early_set_baudrate: don't set_baudrate before setup()
+  * @drive_rts_on_open: drive RTS signal on ->open() when platform requires it
+  * @no_uart_clock_set: UART clock set command for >3Mbps mode is unavailable
++ * @broken_read_tx_power: firmware lists LE Read Transmit Power as supported
++ *	but rejects it
+  * @pcm_int_params: keep the initial PCM configuration
+  * @use_autobaud_mode: start Bluetooth device in autobaud mode
+  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
+@@ -146,6 +151,7 @@ struct bcm_device {
+ 	bool			no_early_set_baudrate;
+ 	bool			drive_rts_on_open;
+ 	bool			no_uart_clock_set;
++	bool			broken_read_tx_power;
+ 	bool			use_autobaud_mode;
+ 	u8			pcm_int_params[5];
+ 	u32			max_autobaud_speed;
+@@ -646,6 +652,9 @@ static int bcm_setup(struct hci_uart *hu)
+ 	if (hci_test_quirk(hu->hdev, HCI_QUIRK_INVALID_BDADDR))
+ 		hci_set_quirk(hu->hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+ 
++	if (bcm->dev && bcm->dev->broken_read_tx_power)
++		hci_set_quirk(hu->hdev, HCI_QUIRK_BROKEN_READ_TRANSMIT_POWER);
++
+ 	if (!bcm_request_irq(bcm))
+ 		err = bcm_setup_sleep(hu);
+ 
+@@ -1550,6 +1559,7 @@ static int bcm_serdev_probe(struct serdev_device *serdev)
+ 		bcmdev->no_early_set_baudrate = data->no_early_set_baudrate;
+ 		bcmdev->drive_rts_on_open = data->drive_rts_on_open;
+ 		bcmdev->no_uart_clock_set = data->no_uart_clock_set;
++		bcmdev->broken_read_tx_power = data->broken_read_tx_power;
+ 		if (data->max_speed && bcmdev->oper_speed > data->max_speed)
+ 			bcmdev->oper_speed = data->max_speed;
+ 	}
+@@ -1573,6 +1583,11 @@ static struct bcm_device_data bcm43438_device_data = {
+ 	.drive_rts_on_open = true,
+ };
+ 
++/* Samsung's patch firmware for the Galaxy S9's BCM4361 (ROM BCM4347B2) */
++static struct bcm_device_data bcm4361_device_data = {
++	.broken_read_tx_power = true,
++};
++
+ static struct bcm_device_data cyw4373a0_device_data = {
+ 	.no_uart_clock_set = true,
+ };
+@@ -1591,6 +1606,7 @@ static const struct of_device_id bcm_bluetooth_of_match[] = {
+ 	{ .compatible = "brcm,bcm43430a1-bt" },
+ 	{ .compatible = "brcm,bcm43438-bt", .data = &bcm43438_device_data },
+ 	{ .compatible = "brcm,bcm4349-bt", .data = &bcm43438_device_data },
++	{ .compatible = "brcm,bcm4361-bt", .data = &bcm4361_device_data },
+ 	{ .compatible = "brcm,bcm43540-bt", .data = &bcm4354_device_data },
+ 	{ .compatible = "brcm,bcm4335a0" },
+ 	{ .compatible = "brcm,bcm4384-bt" },
+-- 
+2.56.0
+

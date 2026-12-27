@@ -1,0 +1,20 @@
+{
+  "kernelcache_sha256": "31bfa6e44934c0cfce3a1633eab90f27555cb285b6f417402965bcf8eca07a9e",
+  "collection_slide": "0x0",
+  "metaclass": "0xfffffff00afab768",
+  "instance_bytes": 136,
+  "virtual_entries": 168,
+  "operational_overrides": [],
+  "metadata_overrides": [
+    0,
+    1,
+    7
+  ],
+  "protected_compatible_constructor_aliases": [
+    "0xfffffff009960958",
+    "0xfffffff009960990"
+  ],
+  "nondeleting_destructor": "0xfffffff0099609c8",
+  "get_meta_class": "0xfffffff009960a38",
+  "evidence": "IOGPUFamily static initializer at 0xfffffff0099658b0 constructs IOAcceleratorES::gMetaClass (0xfffffff00afab768) with size 0x88. vtable address point 0xfffffff007ff7d30 has 168 IOService entries; only slots 0, 1 (destructors 0xfffffff0099609d0, 0xfffffff0099609d8) and 7 (getMetaClass) differ from IOService's, and every slot keeps IOService's diversity. Both constructors call 0xfffffff00997420c (IOService::IOService(const OSMetaClass *)) and store the signed vtable (DA, 0xcda1); the nondeleting destructor tail-calls 0xfffffff00997421c (IOService::~IOService). Found with ipsw kernel cpp and checked by audit-ioaccelerator-fileset.py."
+}

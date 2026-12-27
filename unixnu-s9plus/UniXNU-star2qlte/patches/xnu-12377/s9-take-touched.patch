@@ -1,0 +1,68 @@
+The GPU driver's touched-page question (s9_pmap_take_touched): a submission cleaned every imported surface, 16 MB and 3.7 ms a frame
+on the S9+, though almost none of it had been touched by a CPU. s9touch=0 turns its use off (Sdm845GpuProbe.cpp).
+
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -8002,6 +8002,9 @@
+ #endif
+ 
+ 
++/* arm_force_fast_fault: leave a page with a kernel mapping alone, as a wired one (an encoding of the reserved range) */
++#define PMAP_OPTIONS_S9_NOKERNEL 0x01000000
++
+ MARK_AS_PMAP_TEXT static boolean_t
+ arm_force_fast_fault_with_flush_range(
+ 	ppnum_t         ppnum,
+@@ -8140,8 +8143,9 @@
+ 			pmap_ledger_debit(pmap, task_ledgers.phys_footprint, amount);
+ 		}
+ 
+-		bool wiredskip = pte_is_wired(*pte_p) &&
+-		    ((options & PMAP_OPTIONS_FF_WIRED) == 0);
++		bool wiredskip = (pte_is_wired(*pte_p) &&
++		    ((options & PMAP_OPTIONS_FF_WIRED) == 0)) ||
++		    ((options & PMAP_OPTIONS_S9_NOKERNEL) && pmap == kernel_pmap);
+ 
+ 		if (wiredskip) {
+ 			result = FALSE;
+@@ -15301,3 +15305,39 @@
+ 	return _pmap_pending_preemption_real();
+ }
+ #endif /* SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT) */
++
++/*
++ * The GPU driver's question before it cleans an imported surface: which of the pages [pn, pn + count), count <= 64, has a CPU
++ * touched through any mapping since the last call? Bit i is page pn + i. The answer is the page's referenced bit, cleared here with
++ * every mapping made to fault on its next access (a store sets it as a load does), so a page whose bit is 0 has had no load or store
++ * since then and no CPU cache holds a line of it that its mappings brought in. The modified bit is the VM's and stays as it is.
++ *
++ * Unlike pmap_clear_refmod the bit is cleared under the PVH lock that arm_fast_fault sets it under: an access between the two
++ * would otherwise leave the page accessible and its bit clear. A page that cannot be made to fault (a wired or a kernel mapping),
++ * and one the pmap does not manage, is always reported as touched.
++ */
++uint64_t s9_pmap_take_touched(ppnum_t pn, unsigned int count);
++uint64_t
++s9_pmap_take_touched(ppnum_t pn, unsigned int count)
++{
++	uint64_t touched = 0;
++
++	for (unsigned int i = 0; i < count && i < 64; i++) {
++		const pmap_paddr_t pa = ptoa(pn + i);
++		if (!pa_valid(pa)) {
++			touched |= 1ULL << i;
++			continue;
++		}
++		const unsigned int pai = pa_index(pa);
++		if (!ppattr_test_bits(pai, PP_ATTR_REFERENCED)) {
++			continue;
++		}
++		touched |= 1ULL << i;
++		pvh_lock(pai);
++		if (arm_force_fast_fault_with_flush_range(pn + i, VM_PROT_WRITE, PMAP_OPTIONS_FF_LOCKED | PMAP_OPTIONS_S9_NOKERNEL, NULL)) {
++			ppattr_clear_bits(pai, PP_ATTR_REFERENCED);
++		}
++		pvh_unlock(pai);
++	}
++	return touched;
++}

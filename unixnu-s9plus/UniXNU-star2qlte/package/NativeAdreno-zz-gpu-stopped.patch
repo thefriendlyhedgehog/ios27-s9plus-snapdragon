@@ -1,0 +1,33 @@
+star2qlte: after the board marks the CP stopped (native_adreno_gpu_stopped), the display's fence query answers nothing outstanding, without the lock.
+--- a/NativeAdrenoPublish.cpp	2026-11-14 22:38:02
++++ b/NativeAdrenoPublish.cpp	2026-11-14 22:38:02
+@@ -1352,9 +1352,21 @@
+ /* For the display's direct scanout (NativeLegacyDisplay): the newest fence handed out and the newest one the CP has written. The compositor
+  * submits a frame's swap when its command buffer is scheduled, not when the GPU finished it; a display that reads the surface itself waits
+  * for the fences handed out before the swap arrived. False before the GPU is published. */
++/* star2qlte: set by the board when the CP has stopped for good (a CP error with no restart path). From then on nothing the GPU was
++ * given will complete, and the driver's lock is held by a fence wait that pauses with it (m4-gpu70: over 30 s), so the display's
++ * query failed or saw the fence pending forever: IOMFB cancelled its swaps after 5 s and the cancel panicked (m4-gpu76). Once set, the
++ * answer is "nothing outstanding", without the lock: submitted and retired both the newest submitted value already handed out, so every
++ * target the display captured counts as passed (detail[2] 5). */
++extern "C" {volatile uint32_t native_adreno_gpu_stopped;}
++static volatile uint32_t gFencesAnswered;
+ extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retired,uint32_t *detail)
+ {
+     if(detail){detail[0]=detail[1]=detail[2]=0;}
++    if(native_adreno_gpu_stopped && g.published && submitted && retired) {
++        *submitted=*retired=gFencesAnswered;
++        if(detail)detail[2]=5;
++        return true;
++    }
+     /* star2qlte: before (or without) a publish no GPU work exists: nothing submitted, nothing outstanding, as the board's "absent"
+      * stub answered, so the display never waits on a GPU that isn't running (most of this board's boots publish none). */
+     if(!g.published && submitted && retired) {*submitted=*retired=0;return true;}
+@@ -1366,6 +1378,7 @@
+         return false;
+     }
+     const bool known=g.submit->fenceProgress(submitted,retired,detail);
++    if(known && int32_t(*submitted-gFencesAnswered)>0)gFencesAnswered=*submitted;
+     if(detail)detail[2]=known?2:3;
+     IOLockUnlock(g.lock);return known;
+ }

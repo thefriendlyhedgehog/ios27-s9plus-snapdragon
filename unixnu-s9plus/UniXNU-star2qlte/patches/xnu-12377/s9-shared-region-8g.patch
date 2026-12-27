@@ -1,0 +1,21 @@
+iOS 27's shared cache doesn't fit in xnu-12377's 6 GiB arm64 shared region (m4-ios27-root16).
+
+24B156's dyld_shared_cache_arm64e names sharedRegionStart 0x180000000, sharedRegionSize 0x187948000 and maxSlide
+0x20000000: even unslid it ends at 0x307948000, past this kernel's 0x300000000, and vm_shared_region_map_file()
+fails the last file's mapping ("mapping[1]: address:0x2e4fb8000 size:0x2976c000 ... failed 0x1", map_and_slide_2_np
+kr 14; dyld: "syscall to map cache into shared region failed"). UniXNU's darwin26-shared-region.patch only narrows the
+slide of a cache that fits. macOS 27's SDK has 0xE40000000 (to the top of the user address space); iOS's user space here
+ends at 0xFC0000000, so this takes 8 GiB: to 0x380000000, the cache plus its full slide (0x327948000) and room. The only
+other user is pmap's ARM64_MIN_MAX_ADDRESS (base + size + 512 MiB = 0x3A0000000).
+
+--- a/osfmk/mach/shared_region.h
++++ b/osfmk/mach/shared_region.h
+@@ -88,7 +88,7 @@
+ /* ARM64_TODO: move to higher memory */
+ #endif
+ #define SHARED_REGION_BASE_ARM64                0x180000000ULL
+-#define SHARED_REGION_SIZE_ARM64                0x180000000ULL
++#define SHARED_REGION_SIZE_ARM64                0x200000000ULL
+ #define SHARED_REGION_NESTING_BASE_ARM64        SHARED_REGION_BASE_ARM64
+ #define SHARED_REGION_NESTING_SIZE_ARM64        SHARED_REGION_SIZE_ARM64
+ #define SHARED_REGION_NESTING_MIN_ARM64         ?

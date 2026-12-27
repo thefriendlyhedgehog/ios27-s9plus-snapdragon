@@ -1,0 +1,18 @@
+diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
+--- a/osfmk/arm/cpuid.c
++++ b/osfmk/arm/cpuid.c
+@@ -90,6 +90,14 @@
+ #if (__ARM_ARCH__ == 8)
+ 
+ #if defined(HAS_APPLE_PAC)
++	cpuid_cpu_info.arm_info.arm_arch = CPU_ARCH_ARMv8E;
++#elif 1 /* s9: arm64e userland on a plain arm64 kernel */
++	/*
++	 * The host subtype is ARM64E, so ml_grade_binary() takes arm64e slices (subtype 2 with a ptrauth ABI
++	 * version; other arm64e subtypes still grade 0) and hw.cpusubtype tells dyld to use the arm64e shared
++	 * cache. Nothing is signed: this kernel has no ptrauth_calls, and the user-space PAC instructions are
++	 * rewritten away at page-in (unixnu-s9plus/docs/ios26-27.md). The CPU (Cortex-A75) has no FEAT_PAuth.
++	 */
+ 	cpuid_cpu_info.arm_info.arm_arch = CPU_ARCH_ARMv8E;
+ #else /* defined(HAS_APPLE_PAC) */
+ 	cpuid_cpu_info.arm_info.arm_arch = CPU_ARCH_ARMv8;

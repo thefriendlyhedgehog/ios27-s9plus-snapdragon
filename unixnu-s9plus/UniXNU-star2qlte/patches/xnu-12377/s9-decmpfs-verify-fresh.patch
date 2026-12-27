@@ -1,0 +1,90 @@
+S9+ 24B156 touch: with 4 KiB pages under apfs's 16 KiB verify blocks, decmpfs_pagein_compressed fills only the UPL's absent
+pages and then hashes the whole block, valid pages included. The PAC page-in rewriter edits arm64e code words after a page was
+verified, and the page stays in the cache, so a valid neighbour no longer hashes to the block's value: the HID dext's page-in of
+DriverKit's shared cache failed with EBADMSG at offset 6651904 every time, and the dext crashed until IOKit panicked
+(m4-ios27-touch1, root66; decmp2 read the whole file through read() without an error, decmp3's capture stayed empty).
+1. When that verify fails and the UPL had valid pages, check the block again on a fresh decompression of the whole range, which
+   the filled pages came from. Logs the first 8 such passes, and every fresh failure. Any other failure stands.
+2. With valid pages in the UPL, commit only the pages filled here and abort the valid ones, which leaves them alone. Committing
+   them cleared their code-signing state (vm_upl.c, no UPL_COMMIT_CS_VALIDATED), and an edited page then failed its next check:
+   "CODE SIGNING: … rejecting invalid page … offset 0x658000" in m4-ios27-touch2, which had only part 1.
+
+diff --git a/bsd/kern/decmpfs.c b/bsd/kern/decmpfs.c
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -1701,6 +1701,36 @@
+ 		if ((err = VNOP_VERIFY(vp, uplPos, vec.buf, rounded_uplSize, &cur_verify_block_size, NULL, 0, NULL, NULL))) {
+ 			ErrorLogWithPath("Verification failed with error %d, uplPos = %lld, uplSize = %d, did_read = %d, valid_pages = %d, invalid_pages = %d, tail_page_valid = %d\n",
+ 			    err, (long long)uplPos, (int)rounded_uplSize, (int)did_read, num_valid_pages, num_invalid_pages, file_tail_page_valid);
++			/*
++			 * S9+ (s9-decmpfs-verify-fresh.patch): with 4 KiB pages under 16 KiB verify blocks, the UPL keeps the pages that were
++			 * already valid, and the hash above covered them as they are now. The PAC page-in rewriter (s9_pac_pagein.c) edits
++			 * arm64e code words in a page after it was verified, and the page stays in the cache, so a valid neighbour can no
++			 * longer hash to the block's value (m4-ios27-touch1, decmp3: DriverKit's shared cache, the HID dext's page-in).
++			 * Those pages were verified when they came in. Check the block again on a fresh decompression of the whole range;
++			 * the pages just filled come from that same data. Only when there were valid pages; any other failure stands.
++			 */
++			if (num_valid_pages > 0 && verify_block_size > PAGE_SIZE) {
++				char *fresh = kalloc_data((vm_size_t)rounded_uplSize, Z_WAITOK | Z_ZERO);
++				if (fresh) {
++					decmpfs_vector fvec = { .buf = fresh, .size = rounded_uplSize };
++					uint64_t fresh_read = 0;
++					int ferr = decmpfs_fetch_uncompressed_data(vp, cp, hdr, uplPos, uplSize, 1, &fvec, &fresh_read);
++					size_t fresh_block = verify_block_size;
++					if (ferr == 0 && fresh_read == (uint64_t)uplSize &&
++					    VNOP_VERIFY(vp, uplPos, fresh, rounded_uplSize, &fresh_block, NULL, 0, NULL, NULL) == 0) {
++						static uint32_t s9_fresh_logged;
++						if (os_atomic_inc_orig(&s9_fresh_logged, relaxed) < 8) {
++							printf("s9decmpfs: verify passed on a fresh decompression (%s, offset %lld, %d bytes, %d valid pages kept)\n",
++							    vp->v_name ? vp->v_name : "?", (long long)uplPos, (int)rounded_uplSize, num_valid_pages);
++						}
++						err = 0;
++					} else {
++						printf("s9decmpfs: fresh decompression failed too (%s, offset %lld, fetch %d, read %llu of %lld)\n",
++						    vp->v_name ? vp->v_name : "?", (long long)uplPos, ferr, (unsigned long long)fresh_read, (long long)uplSize);
++					}
++					kfree_data(fresh, (vm_size_t)rounded_uplSize);
++				}
++			}
+ 		}
+ 		/* XXX : If the verify block size changes, redo the read */
+ 	}
+@@ -1713,7 +1743,37 @@
+ 	if (kr != KERN_SUCCESS) {
+ 		ErrorLogWithPath("ubc_upl_unmap error %d\n", (int)kr);
+ 	} else {
+-		if (!err) {
++		if (!err && num_valid_pages > 0 && verify_block_size > PAGE_SIZE) {
++			/*
++			 * S9+ (s9-decmpfs-verify-fresh.patch): commit only the pages filled here. Committing a page that was already
++			 * valid resets its code-signing state (vm_upl.c: no UPL_COMMIT_CS_VALIDATED, so vmp_cs_validated is cleared and
++			 * the page disconnected), and one the PAC rewriter has edited then fails its next check ("rejecting invalid
++			 * page", m4-ios27-touch2). Leave those as they are, as the cluster pager does with valid pages in a pagein UPL.
++			 */
++			upl_page_info_t *c_pl_info = ubc_upl_pageinfo(pl);
++			int first_pg = (int)(pl_offset / PAGE_SIZE);
++			int npages = (int)(round_page((vm_offset_t)rounded_uplSize) / PAGE_SIZE);
++			int run = 0;
++			while (run < npages) {
++				boolean_t valid = upl_valid_page(c_pl_info, first_pg + run);
++				int end = run + 1;
++				while (end < npages && upl_valid_page(c_pl_info, first_pg + end) == valid) {
++					end++;
++				}
++				upl_offset_t at = (upl_offset_t)(pl_offset + (off_t)run * PAGE_SIZE);
++				size_t len = (size_t)(end - run) * PAGE_SIZE;
++				if (valid) {
++					kr = commit_upl(pl, at, len, UPL_ABORT_FREE_ON_EMPTY, 1 /* abort: leave the page alone */);
++				} else {
++					kr = commit_upl(pl, at, len, UPL_COMMIT_FREE_ON_EMPTY, 0 /* commit */);
++				}
++				run = end;
++			}
++			if (rounded_uplSize < size) {
++				kr = commit_upl(pl, (upl_offset_t)(pl_offset + rounded_uplSize), (size_t)(size - rounded_uplSize),
++				    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR, 1 /* abort */);
++			}
++		} else if (!err) {
+ 			/* commit our pages */
+ 			kr = commit_upl(pl, pl_offset, (size_t)rounded_uplSize, UPL_COMMIT_FREE_ON_EMPTY, 0 /* commit */);
+ 			/* If there were any pages after the page containing EOF, abort them. */

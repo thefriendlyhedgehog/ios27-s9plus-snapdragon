@@ -1,0 +1,19 @@
+# Board patch paths, one per line in application order.
+s9-pmsg-console.patch
+s9-panic-test.patch
+s9-panic-region.patch
+s9-exec-debug.patch
+s9-ufs-probe-personality.patch
+s9-mockfs-apfs-root.patch
+s9-timer-state.patch
+s9-exec-log.patch
+s9-dyld-trace.patch
+s9-trap-log.patch
+s9-proc-watch.patch
+s9-proc-watch-interval.patch
+s9-persona-log.patch
+s9-lsnode-log.patch
+s9-ls-root-fsid.patch
+s9-deny-exec.patch
+s9-exec-dev.patch
+s9-cs-native4k-parallel.patch

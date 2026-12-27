@@ -1,0 +1,568 @@
+From a9b92c553df8469a23e47a6020e5720cb3757225 Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Mon, 2 Nov 2026 19:42:04 -0500
+Subject: [PATCH] ASoC: max98512: add a speaker amplifier driver for the S9+
+
+---
+ sound/soc/codecs/Kconfig    |   9 +
+ sound/soc/codecs/Makefile   |   2 +
+ sound/soc/codecs/max98512.c | 500 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 511 insertions(+)
+ create mode 100644 sound/soc/codecs/max98512.c
+
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index ba59dabee..a3fa1da90 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -153,6 +153,7 @@ config SND_SOC_ALL_CODECS
+ 	imply SND_SOC_MAX9867
+ 	imply SND_SOC_MAX98925
+ 	imply SND_SOC_MAX98926
++	imply SND_SOC_MAX98512
+ 	imply SND_SOC_MAX98927
+ 	imply SND_SOC_MAX98363
+ 	imply SND_SOC_MAX98373_I2C
+@@ -1472,6 +1473,14 @@ config SND_SOC_MAX98926
+ 	tristate
+ 	depends on I2C
+ 
++config SND_SOC_MAX98512
++	tristate "Maxim Integrated MAX98512 Speaker Amplifier"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Enable support for the Maxim MAX98512 speaker amplifier, as in the
++	  Samsung Galaxy S9+, a pair on one I2S line.
++
+ config SND_SOC_MAX98927
+ 	tristate "Maxim Integrated MAX98927 Speaker Amplifier"
+ 	depends on I2C
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3826f9e4f..2503e281b 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -176,6 +176,7 @@ snd-soc-max98371-y := max98371.o
+ snd-soc-max9867-y := max9867.o
+ snd-soc-max98925-y := max98925.o
+ snd-soc-max98926-y := max98926.o
++snd-soc-max98512-y := max98512.o
+ snd-soc-max98927-y := max98927.o
+ snd-soc-max98520-y := max98520.o
+ snd-soc-max98363-y := max98363.o
+@@ -619,6 +620,7 @@ obj-$(CONFIG_SND_SOC_MAX98371)	+= snd-soc-max98371.o
+ obj-$(CONFIG_SND_SOC_MAX9867)	+= snd-soc-max9867.o
+ obj-$(CONFIG_SND_SOC_MAX98925)	+= snd-soc-max98925.o
+ obj-$(CONFIG_SND_SOC_MAX98926)	+= snd-soc-max98926.o
++obj-$(CONFIG_SND_SOC_MAX98512)	+= snd-soc-max98512.o
+ obj-$(CONFIG_SND_SOC_MAX98927)	+= snd-soc-max98927.o
+ obj-$(CONFIG_SND_SOC_MAX98520)	+= snd-soc-max98520.o
+ obj-$(CONFIG_SND_SOC_MAX98363)	+= snd-soc-max98363.o
+diff --git a/sound/soc/codecs/max98512.c b/sound/soc/codecs/max98512.c
+new file mode 100644
+index 000000000..48d2b8a91
+--- /dev/null
++++ b/sound/soc/codecs/max98512.c
+@@ -0,0 +1,500 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MAX98512 speaker amplifier, as in the Samsung Galaxy S9+: two of them on
++ * one I2S line, one per channel ("Left" and "Right" name prefixes).
++ *
++ * The register map is the MAX98927's up to 0x2c and moves from there on;
++ * the B revision moves it again, so registers here are the A revision's and
++ * max98512_reg() translates them. There's no speaker protection: the
++ * amplifier's voltage and current sense stay off, and the gains are capped.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/tlv.h>
++
++#define MAX98512_R0018_PCM_RX_EN_A		0x0018
++#define MAX98512_R001C_PCM_TX_HIZ_CTRL_A	0x001c
++#define MAX98512_R001D_PCM_TX_HIZ_CTRL_B	0x001d
++#define MAX98512_R0020_PCM_MODE_CFG		0x0020
++#define MAX98512_R0021_PCM_MASTER_MODE		0x0021
++#define MAX98512_R0022_PCM_CLK_SETUP		0x0022
++#define MAX98512_R0023_PCM_SR_SETUP1		0x0023
++#define MAX98512_R0024_PCM_SR_SETUP2		0x0024
++#define MAX98512_R0025_PCM_TO_SPK_MONOMIX_A	0x0025
++#define MAX98512_R0026_PCM_TO_SPK_MONOMIX_B	0x0026
++#define MAX98512_R0028_ICC_RX_EN_B		0x0028
++#define MAX98512_R002B_ICC_TX_EN_A		0x002b
++#define MAX98512_R0035_AMP_VOL_CTRL		0x0035
++#define MAX98512_R0036_AMP_DSP_CFG		0x0036
++#define MAX98512_R0038_AMP_EN			0x0038
++#define MAX98512_R003A_SPK_GAIN			0x003a
++#define MAX98512_R003B_SSM_CFG			0x003b
++#define MAX98512_R003C_MEAS_EN			0x003c
++#define MAX98512_R003D_MEAS_DSP_CFG		0x003d
++#define MAX98512_R003E_BOOST_CTRL0		0x003e
++#define MAX98512_R003F_BOOST_CTRL3		0x003f
++#define MAX98512_R0040_BOOST_CTRL1		0x0040
++#define MAX98512_R0041_MEAS_ADC_CFG		0x0041
++#define MAX98512_R004C_MEAS_ADC_CH2_READ	0x004c
++#define MAX98512_R004E_SQUELCH			0x004e
++#define MAX98512_R004F_BROWNOUT_STATUS		0x004f
++#define MAX98512_R0050_BROWNOUT_EN		0x0050
++#define MAX98512_R0053_BROWNOUT_LVL_HOLD	0x0053
++#define MAX98512_R0058_BROWNOUT_LVL1_THRESH	0x0058
++#define MAX98512_R005F_BROWNOUT_AMP1_CLIP_MODE	0x005f
++#define MAX98512_R0070_BROWNOUT_LVL1_CUR_LIMIT	0x0070
++#define MAX98512_R007F_BROWNOUT_LVL4_AMP1_CTRL3	0x007f
++#define MAX98512_R0080_ENV_TRACK_VOUT_HEADROOM	0x0080
++#define MAX98512_R0087_BOOST_BYPASS_2		0x0087
++#define MAX98512_R008D_IVADC_BYPASS		0x008d
++#define MAX98512_R0400_GLOBAL_SHDN		0x0400
++#define MAX98512_R0401_SOFT_RESET		0x0401
++#define MAX98512_R0402_REV_ID			0x0402
++/* The B revision's own */
++#define MAX98512B_R0500_GLOBAL_SHDN		0x0500
++#define MAX98512B_R0501_SOFT_RESET		0x0501
++#define MAX98512B_R0600_REV_ID			0x0600
++
++#define MAX98512_PCM_MODE_CFG_CHANSZ		GENMASK(7, 6)
++#define MAX98512_PCM_MODE_CFG_FORMAT		GENMASK(5, 3)
++#define MAX98512_PCM_MODE_CFG_BCLKEDGE		BIT(2)
++#define MAX98512_PCM_FORMAT_I2S			0
++#define MAX98512_PCM_FORMAT_LJ			1
++#define MAX98512_PCM_MASTER_MODE		GENMASK(1, 0)
++#define MAX98512_PCM_CLK_SETUP_BSEL		GENMASK(3, 0)
++#define MAX98512_PCM_SR_SET1_SR			GENMASK(3, 0)
++#define MAX98512_PCM_SR_SET2_SR			GENMASK(7, 4)
++#define MAX98512_PCM_SR_SET2_IVADC_SR		GENMASK(3, 0)
++#define MAX98512_AMP_VOL			GENMASK(6, 0)
++#define MAX98512_AMP_EN				BIT(0)
++#define MAX98512_AMP_DEM_EN			BIT(7)
++#define MAX98512_SPK_GAIN			GENMASK(2, 0)
++#define MAX98512_GLOBAL_EN			BIT(0)
++#define MAX98512_SOFT_RESET			BIT(0)
++#define MAX98512_REV_ID_MIN			0x40
++
++/* Samsung's settings for the S9+, short of their DSM's: 0 dB digital */
++#define MAX98512_VOL_MAX			0x40
++/* 15 dB, Samsung's speaker gain; 0 is mute, then 3 dB steps */
++#define MAX98512_SPK_GAIN_MAX			5
++
++struct max98512_priv {
++	struct regmap *regmap;
++	bool rev_b;
++	unsigned int channel;	/* 0 left, 1 right */
++	unsigned int volume;
++	unsigned int spk_gain;
++};
++
++/* An A-revision register as the chip at hand has it */
++static unsigned int max98512_reg(struct max98512_priv *max98512, unsigned int reg)
++{
++	if (!max98512->rev_b)
++		return reg;
++	if (reg >= MAX98512_R0020_PCM_MODE_CFG && reg <= MAX98512_R0028_ICC_RX_EN_B)
++		return reg + 3;
++	if (reg >= MAX98512_R002B_ICC_TX_EN_A && reg <= MAX98512_R004C_MEAS_ADC_CH2_READ)
++		return reg + 1;
++	if (reg >= MAX98512_R004F_BROWNOUT_STATUS && reg <= MAX98512_R0053_BROWNOUT_LVL_HOLD)
++		return reg + 2;
++	if (reg >= MAX98512_R0058_BROWNOUT_LVL1_THRESH && reg <= MAX98512_R005F_BROWNOUT_AMP1_CLIP_MODE)
++		return reg - 2;
++	if (reg >= MAX98512_R0070_BROWNOUT_LVL1_CUR_LIMIT && reg <= MAX98512_R007F_BROWNOUT_LVL4_AMP1_CTRL3)
++		return reg - 18;
++	if (reg >= MAX98512_R0080_ENV_TRACK_VOUT_HEADROOM && reg <= MAX98512_R008D_IVADC_BYPASS)
++		return reg - 13;
++	switch (reg) {
++	case MAX98512_R0400_GLOBAL_SHDN:
++		return MAX98512B_R0500_GLOBAL_SHDN;
++	case MAX98512_R0401_SOFT_RESET:
++		return MAX98512B_R0501_SOFT_RESET;
++	case MAX98512_R0402_REV_ID:
++		return MAX98512B_R0600_REV_ID;
++	}
++	return reg;
++}
++
++static int max98512_write(struct max98512_priv *max98512, unsigned int reg, unsigned int val)
++{
++	return regmap_write(max98512->regmap, max98512_reg(max98512, reg), val);
++}
++
++static int max98512_update(struct max98512_priv *max98512, unsigned int reg,
++			   unsigned int mask, unsigned int val)
++{
++	return regmap_update_bits(max98512->regmap, max98512_reg(max98512, reg), mask, val);
++}
++
++/* Samsung's probe-time settings for the S9+ (boost, brownout, envelope tracking) */
++static const struct reg_sequence max98512_init[] = {
++	{ MAX98512_R003C_MEAS_EN, 0x00 },		/* no V/I sense: no DSM */
++	{ MAX98512_R001C_PCM_TX_HIZ_CTRL_A, 0xff },
++	{ MAX98512_R001D_PCM_TX_HIZ_CTRL_B, 0xff },
++	{ MAX98512_R0036_AMP_DSP_CFG, 0x01 },
++	{ MAX98512_R003D_MEAS_DSP_CFG, 0xf7 },
++	{ MAX98512_R003E_BOOST_CTRL0, 0x1c },
++	{ MAX98512_R0040_BOOST_CTRL1, 0x3e },
++	{ MAX98512_R003F_BOOST_CTRL3, 0x01 },
++	{ MAX98512_R0041_MEAS_ADC_CFG, 0x07 },
++	{ 0x0042, 0x00 }, { 0x0043, 0x0b },		/* MEAS_ADC_BASE */
++	{ 0x0044, 0x02 }, { 0x0045, 0x02 }, { 0x0046, 0x02 },	/* ADC_CHn_DIVIDE */
++	{ 0x0047, 0x0c }, { 0x0048, 0x0c }, { 0x0049, 0x0c },	/* ADC_CHn_FILT_CFG */
++	{ MAX98512_R004E_SQUELCH, 0x10 },
++	{ MAX98512_R0050_BROWNOUT_EN, 0x07 },
++	{ MAX98512_R0053_BROWNOUT_LVL_HOLD, 0xff },
++	{ 0x0058, 0xa0 }, { 0x0059, 0x40 }, { 0x005a, 0x20 },	/* LVLn_THRESH, up to 50 °C */
++	{ 0x005c, 0x0f },				/* THRESH_HYSTERYSIS */
++	{ 0x005d, 0x76 },				/* AMP_LIMITER_ATK_REL */
++	{ 0x0070, 0x3e }, { 0x0071, 0x06 }, { 0x0072, 0x00 }, { 0x0073, 0x00 },
++	{ 0x0074, 0x3e }, { 0x0075, 0x09 }, { 0x0076, 0x00 }, { 0x0077, 0x00 },
++	{ 0x0078, 0x3e }, { 0x0079, 0x0c }, { 0x007a, 0x00 }, { 0x007b, 0x00 },
++	{ 0x007c, 0x00 }, { 0x007d, 0x00 },
++	{ MAX98512_R0080_ENV_TRACK_VOUT_HEADROOM, 0x0a },
++	{ 0x0084, 0x01 },				/* ENV_TRACK_CTRL */
++	{ 0x0085, 0x10 },				/* ENV_TRACK_BOOST_VOUT_READ */
++	{ 0x0086, 0x05 },				/* BOOST_BYPASS_1 */
++	{ 0x0088, 0x01 },				/* BOOST_BYPASS_3 */
++	/*
++	 * As the amplifiers read under Samsung's kernel: the clock consumer
++	 * and spread-spectrum modulation. Samsung's device tree also lists
++	 * 0x21 = 0xc0 and 0x2d = 0x14, which its driver reads but never writes.
++	 */
++	{ MAX98512_R0021_PCM_MASTER_MODE, 0x00 },
++	{ MAX98512_R003B_SSM_CFG, 0x05 },
++};
++
++static int max98512_dac_event(struct snd_soc_dapm_widget *w,
++			      struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct max98512_priv *max98512 = snd_soc_component_get_drvdata(component);
++
++	switch (event) {
++	case SND_SOC_DAPM_POST_PMU:
++		max98512_update(max98512, MAX98512_R003A_SPK_GAIN, MAX98512_SPK_GAIN,
++				max98512->spk_gain);
++		max98512_update(max98512, MAX98512_R0035_AMP_VOL_CTRL, MAX98512_AMP_VOL,
++				max98512->volume);
++		max98512_update(max98512, MAX98512_R0038_AMP_EN,
++				MAX98512_AMP_EN | MAX98512_AMP_DEM_EN,
++				MAX98512_AMP_EN | MAX98512_AMP_DEM_EN);
++		max98512_update(max98512, MAX98512_R0400_GLOBAL_SHDN, MAX98512_GLOBAL_EN,
++				MAX98512_GLOBAL_EN);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		max98512_update(max98512, MAX98512_R0400_GLOBAL_SHDN, MAX98512_GLOBAL_EN, 0);
++		max98512_update(max98512, MAX98512_R0038_AMP_EN, MAX98512_AMP_EN, 0);
++		break;
++	}
++	return 0;
++}
++
++static const struct snd_soc_dapm_widget max98512_dapm_widgets[] = {
++	SND_SOC_DAPM_DAC_E("Amp Enable", "HiFi Playback", SND_SOC_NOPM, 0, 0,
++			   max98512_dac_event, SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_OUTPUT("BE_OUT"),
++};
++
++static const struct snd_soc_dapm_route max98512_audio_map[] = {
++	{ "BE_OUT", NULL, "Amp Enable" },
++};
++
++/* Gains kept here and written when the amplifier turns on */
++static int max98512_gain_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct max98512_priv *max98512 = snd_soc_component_get_drvdata(component);
++	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
++
++	ucontrol->value.integer.value[0] = mc->reg ? max98512->spk_gain : max98512->volume;
++	return 0;
++}
++
++static int max98512_gain_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct max98512_priv *max98512 = snd_soc_component_get_drvdata(component);
++	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
++	unsigned int val = ucontrol->value.integer.value[0];
++	unsigned int *gain = mc->reg ? &max98512->spk_gain : &max98512->volume;
++
++	if (val > mc->max)
++		return -EINVAL;
++	if (*gain == val)
++		return 0;
++	*gain = val;
++	if (mc->reg)
++		max98512_update(max98512, MAX98512_R003A_SPK_GAIN, MAX98512_SPK_GAIN, val);
++	else
++		max98512_update(max98512, MAX98512_R0035_AMP_VOL_CTRL, MAX98512_AMP_VOL, val);
++	return 1;
++}
++
++static const DECLARE_TLV_DB_SCALE(max98512_digital_tlv, -1600, 25, 0);
++static const DECLARE_TLV_DB_SCALE(max98512_spk_tlv, 0, 300, 1);
++
++/* The register field doubles as which gain it is: 0 digital, 1 speaker */
++static const struct snd_kcontrol_new max98512_snd_controls[] = {
++	SOC_SINGLE_EXT_TLV("Digital Volume", 0, 0, MAX98512_VOL_MAX, 0,
++			   max98512_gain_get, max98512_gain_put, max98512_digital_tlv),
++	SOC_SINGLE_EXT_TLV("Speaker Volume", 1, 0, MAX98512_SPK_GAIN_MAX, 0,
++			   max98512_gain_get, max98512_gain_put, max98512_spk_tlv),
++};
++
++static int max98512_dai_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
++{
++	struct max98512_priv *max98512 = snd_soc_component_get_drvdata(dai->component);
++	unsigned int cfg = 0;
++
++	if ((fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) != SND_SOC_DAIFMT_BC_FC)
++		return -EINVAL;
++
++	switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
++	case SND_SOC_DAIFMT_NB_NF:
++		break;
++	case SND_SOC_DAIFMT_IB_NF:
++		cfg |= MAX98512_PCM_MODE_CFG_BCLKEDGE;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_I2S:
++		cfg |= FIELD_PREP(MAX98512_PCM_MODE_CFG_FORMAT, MAX98512_PCM_FORMAT_I2S);
++		break;
++	case SND_SOC_DAIFMT_LEFT_J:
++		cfg |= FIELD_PREP(MAX98512_PCM_MODE_CFG_FORMAT, MAX98512_PCM_FORMAT_LJ);
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return max98512_update(max98512, MAX98512_R0020_PCM_MODE_CFG,
++			       MAX98512_PCM_MODE_CFG_FORMAT | MAX98512_PCM_MODE_CFG_BCLKEDGE, cfg);
++}
++
++static int max98512_dai_hw_params(struct snd_pcm_substream *substream,
++				  struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
++{
++	struct snd_soc_component *component = dai->component;
++	struct max98512_priv *max98512 = snd_soc_component_get_drvdata(component);
++	unsigned int chansz, sr, bsel;
++	int width = params_width(params);
++
++	switch (width) {
++	case 16:
++		chansz = 1;
++		break;
++	case 24:
++		chansz = 2;
++		break;
++	case 32:
++		chansz = 3;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (params_rate(params)) {
++	case 8000:
++		sr = 0;
++		break;
++	case 11025:
++		sr = 1;
++		break;
++	case 12000:
++		sr = 2;
++		break;
++	case 16000:
++		sr = 3;
++		break;
++	case 22050:
++		sr = 4;
++		break;
++	case 24000:
++		sr = 5;
++		break;
++	case 32000:
++		sr = 6;
++		break;
++	case 44100:
++		sr = 7;
++		break;
++	case 48000:
++		sr = 8;
++		break;
++	default:
++		dev_err(component->dev, "rate %u not supported\n", params_rate(params));
++		return -EINVAL;
++	}
++
++	/* BCLK per LRCLK: the two channels at the slot width */
++	switch (params_channels(params) * width) {
++	case 32:
++		bsel = 2;
++		break;
++	case 48:
++		bsel = 3;
++		break;
++	case 64:
++		bsel = 4;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	max98512_update(max98512, MAX98512_R0020_PCM_MODE_CFG, MAX98512_PCM_MODE_CFG_CHANSZ,
++			FIELD_PREP(MAX98512_PCM_MODE_CFG_CHANSZ, chansz));
++	max98512_update(max98512, MAX98512_R0023_PCM_SR_SETUP1, MAX98512_PCM_SR_SET1_SR, sr);
++	max98512_update(max98512, MAX98512_R0024_PCM_SR_SETUP2,
++			MAX98512_PCM_SR_SET2_SR | MAX98512_PCM_SR_SET2_IVADC_SR,
++			FIELD_PREP(MAX98512_PCM_SR_SET2_SR, sr) |
++			FIELD_PREP(MAX98512_PCM_SR_SET2_IVADC_SR, sr));
++	return max98512_update(max98512, MAX98512_R0022_PCM_CLK_SETUP,
++			       MAX98512_PCM_CLK_SETUP_BSEL, bsel);
++}
++
++static const struct snd_soc_dai_ops max98512_dai_ops = {
++	.set_fmt = max98512_dai_set_fmt,
++	.hw_params = max98512_dai_hw_params,
++};
++
++#define MAX98512_RATES SNDRV_PCM_RATE_8000_48000
++#define MAX98512_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | \
++			  SNDRV_PCM_FMTBIT_S32_LE)
++
++static struct snd_soc_dai_driver max98512_dai[] = {
++	{
++		.name = "max98512-aif1",
++		.playback = {
++			.stream_name = "HiFi Playback",
++			.channels_min = 1,
++			.channels_max = 2,
++			.rates = MAX98512_RATES,
++			.formats = MAX98512_FORMATS,
++		},
++		.ops = &max98512_dai_ops,
++	},
++};
++
++static int max98512_probe(struct snd_soc_component *component)
++{
++	struct max98512_priv *max98512 = snd_soc_component_get_drvdata(component);
++	unsigned int i;
++
++	/* Which channel this one plays, from its place in the pair */
++	max98512->channel = component->name_prefix && !strcmp(component->name_prefix, "Right");
++
++	max98512_write(max98512, MAX98512_R0401_SOFT_RESET, MAX98512_SOFT_RESET);
++	usleep_range(10000, 11000);
++
++	for (i = 0; i < ARRAY_SIZE(max98512_init); i++)
++		max98512_write(max98512, max98512_init[i].reg, max98512_init[i].def);
++	/* Boost: Samsung's bypass off, or the B revision's automatic bypass */
++	max98512_write(max98512, MAX98512_R0087_BOOST_BYPASS_2, max98512->rev_b ? 0x00 : 0x02);
++
++	/*
++	 * I2S as the clock consumer: the SDM845 card sets the format on the
++	 * link's first codec only. Then this one's channel, as Samsung's
++	 * stereo mode has them.
++	 */
++	max98512_update(max98512, MAX98512_R0020_PCM_MODE_CFG,
++			MAX98512_PCM_MODE_CFG_FORMAT | MAX98512_PCM_MODE_CFG_BCLKEDGE,
++			FIELD_PREP(MAX98512_PCM_MODE_CFG_FORMAT, MAX98512_PCM_FORMAT_I2S));
++	max98512_update(max98512, MAX98512_R0021_PCM_MASTER_MODE, MAX98512_PCM_MASTER_MODE, 0);
++	max98512_write(max98512, MAX98512_R0018_PCM_RX_EN_A, max98512->channel ? 0x02 : 0x01);
++	max98512_write(max98512, MAX98512_R0025_PCM_TO_SPK_MONOMIX_A,
++		       max98512->channel ? 0x41 : 0x00);
++	max98512_write(max98512, MAX98512_R0026_PCM_TO_SPK_MONOMIX_B,
++		       max98512->channel ? 0x01 : 0x00);
++	return 0;
++}
++
++static const struct snd_soc_component_driver soc_component_dev_max98512 = {
++	.probe			= max98512_probe,
++	.controls		= max98512_snd_controls,
++	.num_controls		= ARRAY_SIZE(max98512_snd_controls),
++	.dapm_widgets		= max98512_dapm_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(max98512_dapm_widgets),
++	.dapm_routes		= max98512_audio_map,
++	.num_dapm_routes	= ARRAY_SIZE(max98512_audio_map),
++	.idle_bias_on		= 1,
++	.use_pmdown_time	= 1,
++	.endianness		= 1,
++};
++
++static const struct regmap_config max98512_regmap = {
++	.reg_bits	= 16,
++	.val_bits	= 8,
++	.max_register	= MAX98512B_R0600_REV_ID,
++	.cache_type	= REGCACHE_NONE,
++};
++
++static int max98512_i2c_probe(struct i2c_client *i2c)
++{
++	struct max98512_priv *max98512;
++	unsigned int rev;
++	int ret;
++
++	max98512 = devm_kzalloc(&i2c->dev, sizeof(*max98512), GFP_KERNEL);
++	if (!max98512)
++		return -ENOMEM;
++	i2c_set_clientdata(i2c, max98512);
++
++	max98512->regmap = devm_regmap_init_i2c(i2c, &max98512_regmap);
++	if (IS_ERR(max98512->regmap))
++		return dev_err_probe(&i2c->dev, PTR_ERR(max98512->regmap),
++				     "failed to allocate regmap\n");
++
++	/* The A revision has its ID at 0x402, the B revision at 0x600 (0x40 up) */
++	ret = regmap_read(max98512->regmap, MAX98512_R0402_REV_ID, &rev);
++	if (ret)
++		return dev_err_probe(&i2c->dev, ret, "failed to read the revision\n");
++	if (rev < MAX98512_REV_ID_MIN) {
++		ret = regmap_read(max98512->regmap, MAX98512B_R0600_REV_ID, &rev);
++		if (ret)
++			return dev_err_probe(&i2c->dev, ret, "failed to read the revision\n");
++		max98512->rev_b = true;
++	}
++	dev_info(&i2c->dev, "MAX98512%s revision ID 0x%02x\n", max98512->rev_b ? "B" : "", rev);
++
++	/* Quiet to start: -3 dB digital and 3 dB at the speaker */
++	max98512->volume = 0x34;
++	max98512->spk_gain = 1;
++
++	return devm_snd_soc_register_component(&i2c->dev, &soc_component_dev_max98512,
++					       max98512_dai, ARRAY_SIZE(max98512_dai));
++}
++
++static const struct i2c_device_id max98512_i2c_id[] = {
++	{ "max98512" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, max98512_i2c_id);
++
++static const struct of_device_id max98512_of_match[] = {
++	{ .compatible = "maxim,max98512" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, max98512_of_match);
++
++static struct i2c_driver max98512_i2c_driver = {
++	.driver = {
++		.name = "max98512",
++		.of_match_table = max98512_of_match,
++	},
++	.probe = max98512_i2c_probe,
++	.id_table = max98512_i2c_id,
++};
++module_i2c_driver(max98512_i2c_driver);
++
++MODULE_DESCRIPTION("ASoC MAX98512 speaker amplifier driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.0
+

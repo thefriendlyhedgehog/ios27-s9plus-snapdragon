@@ -1,0 +1,60 @@
+S9+ bring-up diagnostic, with exec-log=1: the first 96 persona() calls (caller, operation, persona type/id/login, result,
+count found). m4-gpu122: no persona exists, so LaunchServices finds no containing app for any extension (blank widgets).
+--- a/bsd/kern/sys_persona.c	2026-11-19 08:40:51
++++ b/bsd/kern/sys_persona.c	2026-11-19 08:50:53
+@@ -462,6 +462,48 @@
+ }
+ 
+ /*
++ * S9+ bring-up diagnostic, with exec-log=1 (s9-exec-log.patch): the first 96 persona calls, who made them and what came
++ * back. m4-gpu122: no persona exists (personaAttributesForPersonaType fails with error 0 everywhere, usermanagerd never
++ * logs), and LaunchServices then finds no containing app for any app extension, so every widget is blank.
++ */
++#include <pexpert/pexpert.h>
++extern char *proc_best_name(struct proc *);
++static void
++s9_persona_log(uint32_t op, user_addr_t infop, user_addr_t idp, user_addr_t idlenp, int error)
++{
++	static int s9_calls = 0;
++	int exec_log = 0;
++	if (!PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) || exec_log < 1 || s9_calls >= 96) {
++		return;
++	}
++	/* m4-gpu123: launchd's search for a system-proxy persona at every spawn took all 96; three of those are enough */
++	static int s9_launchd_finds = 0;
++	if (op == PERSONA_OP_FIND_BY_TYPE && strcmp(proc_best_name(current_proc()), "launchd") == 0 && ++s9_launchd_finds > 3) {
++		return;
++	}
++	s9_calls++;
++	struct kpersona_info k = {};
++	int have = 0;
++	if (infop && (op == PERSONA_OP_ALLOC || op == PERSONA_OP_PALLOC || op == PERSONA_OP_FIND ||
++	    op == PERSONA_OP_FIND_BY_TYPE || op == PERSONA_OP_INFO || op == PERSONA_OP_PIDINFO)) {
++		have = copyin(infop, &k, sizeof(k)) == 0;
++	}
++	uid_t id = 0;
++	size_t found = 0;
++	if (idp) {
++		(void)copyin(idp, &id, sizeof(id));
++	}
++	if (idlenp) {
++		(void)copyin(idlenp, &found, sizeof(found));
++	}
++	k.persona_name[sizeof(k.persona_name) - 1] = 0;
++	printf("s9persona: %s[%d] op %u error %d: type %d id %d uid %d login \"%s\" (info %s), id %d, count %lu\n",
++	    proc_best_name(current_proc()), proc_pid(current_proc()), op, error, have ? (int)k.persona_type : -1,
++	    have ? (int)k.persona_id : -1, have ? (int)k.persona_uid : -1, have ? k.persona_name : "", have ? "read" : "none",
++	    (int)id, (unsigned long)found);
++}
++
++/*
+  * Syscall entry point / demux.
+  */
+ int
+@@ -505,5 +547,6 @@
+ 		break;
+ 	}
+ 
++	s9_persona_log(op, infop, idp, pargs->idlen, error);
+ 	return error;
+ }

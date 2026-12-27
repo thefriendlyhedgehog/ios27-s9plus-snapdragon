@@ -1,0 +1,119 @@
+S9+ 24B156 touch: one chunk of DriverKit's shared cache (LZBITMAP, chunk 101) decompresses wrong on the phone, so apfs's hash
+check over the decompressed bytes fails (err 94) and the HID dext crashes (m4-ios27-touch1, root66). This keeps the output of
+the first failed decmpfs fetch, with what was asked for, and sysctl debug.s9decmp hands it to the shell (writing it re-arms),
+so the Mac can diff it with libcompression's decode. Diagnostic only; nothing happens until a fetch fails.
+
+diff --git a/bsd/kern/decmpfs.c b/bsd/kern/decmpfs.c
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -76,7 +76,102 @@
+ #include <sys/kdebug_triage.h>
+ 
+ #include <ptrauth.h>
++#include <sys/sysctl.h>
++
++/*
++ * S9+ (24B156, touch): one block of DriverKit's shared cache decompresses wrong on the phone (apfs: "Data hash mismatch" over
++ * the decompressed bytes, err 94), and the HID dext dies on it. This keeps what the compressor's fetch returned the first time
++ * a fetch fails, for sysctl debug.s9decmp to hand to the shell, so the Mac can diff it with libcompression's output.
++ * Reading it: a header (struct s9decmp_hdr) and then the bytes of each vector, in order. Writing any int re-arms it.
++ * Diagnostic only; the capture costs nothing until a fetch fails.
++ */
++#define S9DECMP_MAX (256 * 1024)
++struct s9decmp_hdr {
++	uint32_t magic;         /* 'S9DC' */
++	uint32_t state;         /* 0 armed, 1 filling, 2 held */
++	int32_t  err;
++	uint32_t type;          /* compression type */
++	uint64_t offset;        /* uncompressed offset asked for */
++	int64_t  size;          /* bytes asked for */
++	uint64_t bytes_read;
++	uint64_t file_size;     /* uncompressed size */
++	uint32_t nvec, kept;    /* vectors, and bytes kept after the header */
++	uint32_t vid;
++	uint32_t fails;         /* failed fetches seen in all */
++	uint32_t vec_size[8];
++	char     name[64];
++};
++static struct s9decmp_hdr s9decmp_hdr = { .magic = 0x43443953 };
++static uint8_t *s9decmp_buf;
++static uint32_t s9decmp_state;   /* atomic: 0 armed, 1 filling, 2 held */
++
++static void
++s9decmp_capture(vnode_t vp, decmpfs_header *hdr, off_t offset, user_ssize_t size, int nvec, decmpfs_vector *vec,
++    uint64_t bytes_read, int err)
++{
++	os_atomic_inc(&s9decmp_hdr.fails, relaxed);
++	if (!os_atomic_cmpxchg(&s9decmp_state, 0, 1, acquire)) {
++		return;
++	}
++	if (!s9decmp_buf) {
++		s9decmp_buf = kalloc_data(S9DECMP_MAX, Z_WAITOK | Z_ZERO);
++	}
++	struct s9decmp_hdr *h = &s9decmp_hdr;
++	h->err = err;
++	h->type = hdr->compression_type;
++	h->offset = (uint64_t)offset;
++	h->size = size;
++	h->bytes_read = bytes_read;
++	h->file_size = hdr->uncompressed_size;
++	h->nvec = (uint32_t)nvec;
++	h->vid = vp ? vp->v_id : 0;
++	strlcpy(h->name, (vp && vp->v_name) ? vp->v_name : "?", sizeof(h->name));
++	uint32_t kept = 0;
++	for (int i = 0; i < nvec; i++) {
++		if (i < 8) {
++			h->vec_size[i] = (uint32_t)vec[i].size;
++		}
++		if (s9decmp_buf && vec[i].buf && vec[i].size > 0) {
++			uint32_t n = (uint32_t)MIN((uint64_t)vec[i].size, (uint64_t)(S9DECMP_MAX - kept));
++			memcpy(s9decmp_buf + kept, vec[i].buf, n);
++			kept += n;
++		}
++	}
++	h->kept = kept;
++	printf("s9decmp: kept %u bytes of a failed fetch: %s, type %u, offset %lld, size %lld, err %d, %d vector(s)\n",
++	    kept, h->name, h->type, (long long)offset, (long long)size, err, nvec);
++	os_atomic_store(&s9decmp_state, 2, release);
++}
+ 
++static int
++s9decmp_sysctl SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int error = 0;
++	if (req->newptr) {
++		int v = 0;
++		error = SYSCTL_IN(req, &v, sizeof(v));
++		if (error == 0) {
++			s9decmp_hdr.kept = 0;
++			os_atomic_store(&s9decmp_state, 0, release);
++		}
++		return error;
++	}
++	uint32_t state = os_atomic_load(&s9decmp_state, acquire);
++	s9decmp_hdr.state = state;
++	uint32_t kept = (state == 2 && s9decmp_buf) ? s9decmp_hdr.kept : 0;
++	if (req->oldptr == USER_ADDR_NULL) {
++		return SYSCTL_OUT(req, NULL, sizeof(s9decmp_hdr) + kept);
++	}
++	error = SYSCTL_OUT(req, &s9decmp_hdr, sizeof(s9decmp_hdr));
++	if (error == 0 && kept) {
++		error = SYSCTL_OUT(req, s9decmp_buf, kept);
++	}
++	return error;
++}
++SYSCTL_PROC(_debug, OID_AUTO, s9decmp, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, 0, 0,
++    s9decmp_sysctl, "S", "S9+: the first failed decmpfs fetch's output");
++
+ #pragma mark --- debugging ---
+ 
+ #define COMPRESSION_DEBUG 0
+@@ -1233,6 +1328,7 @@
+ 			}
+ 		} else {
+ 			decmpfs_ktriage_record(KTRIAGE_DECMPFS_FETCH_CALLBACK_FAILED, err);
++			s9decmp_capture(vp, hdr, offset, size, nvec, vec, *bytes_read, err);
+ 		}
+ 	} else {
+ 		decmpfs_ktriage_record(KTRIAGE_DECMPFS_COMPRESSOR_NOT_REGISTERED, hdr->compression_type);

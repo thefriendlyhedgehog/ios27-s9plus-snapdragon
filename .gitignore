@@ -1,0 +1,14 @@
+# Never commit: dumps of a phone (IMEI, serial numbers), Apple's, Samsung's or Qualcomm's files, and build output
+backups/
+hwinfo/
+out/
+/u-boot/
+/UniXNU/
+uboot-s9plus/android/*.env
+uboot-s9plus/android/*.dtb
+uboot-s9plus/android/abl-bootargs.txt
+unixnu-s9plus/serial.local
+unixnu.local.toml
+*.ipsw
+__pycache__/
+.DS_Store

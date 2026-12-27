@@ -1,0 +1,14 @@
+star2qlte: move the SQE out of the A630's UCHE GMEM window (1-2 MiB).
+--- a/NativeAdrenoGpuContext.h	2026-11-14 10:48:38
++++ b/NativeAdrenoGpuContext.h	2026-11-14 10:48:38
+@@ -14,7 +14,9 @@
+  * All mappings are Normal non-cacheable (Linux maps kernel BOs write-combined) and outer shareable; the CPU must use
+  * a matching non-cacheable view. Bank, ASID, SMR slots and stream IDs are caller inputs. Nothing is torn down. */
+ enum : uint64_t {
+-    GpuSqeIova=0x100000, GpuRingIova=0x200000, GpuMemptrsIova=0x300000, GpuPwrupIova=0x301000,
++    /* star2qlte: the SQE at 3.5 MiB, not 1 MiB, because the A630's UCHE GMEM window is 0x100000-0x1fffff (Linux's uche_gmem_base
++     * SZ_1M for the a6xx before the a650 family), so 1 MiB would land in GMEM. */
++    GpuSqeIova=0x380000, GpuRingIova=0x200000, GpuMemptrsIova=0x300000, GpuPwrupIova=0x301000,
+     GpuScratchIova=0x302000,
+     /* The two rings' CP preemption state (NativeAdrenoPreempt): a record per ring of PREEMPT_RECORD_SIZE (4192 KiB, what the CP
+      * writes its save area into; msm's PREEMPT_RECORD_SIZE) and the a7xx_cp_smmu_info page its switch reads, then the second

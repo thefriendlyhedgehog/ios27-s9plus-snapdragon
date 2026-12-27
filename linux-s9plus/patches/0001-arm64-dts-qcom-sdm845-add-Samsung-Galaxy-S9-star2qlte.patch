@@ -1,0 +1,106 @@
+From aeee7481437167c8ee855bdfa20d1501c67b90cc Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Tue, 27 Oct 2026 11:45:59 -0400
+Subject: [PATCH 1/2] arm64: dts: qcom: sdm845: add Samsung Galaxy S9+
+ (star2qlte)
+
+The Galaxy S9+ (SM-G965U1) is built on the same board as the S9
+(starqltechn): the display, touchscreen, PMICs, keys, microSD slot and
+audio codec use the same buses and pins. Include the S9 tree and change
+what differs: the bigger battery, the US firmware paths, and the memory
+Samsung's hypervisor keeps for RKP and TIMA.
+
+Signed-off-by: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+---
+ .../devicetree/bindings/arm/qcom.yaml         |  1 +
+ arch/arm64/boot/dts/qcom/Makefile             |  1 +
+ .../dts/qcom/sdm845-samsung-star2qlte.dts     | 53 +++++++++++++++++++
+ 3 files changed, 55 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+
+diff --git a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
+index 121ca557c..38750ca4b 100644
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -1005,6 +1005,7 @@ properties:
+               - oneplus,fajita
+               - qcom,sdm845-mtp
+               - shift,axolotl
++              - samsung,star2qlte
+               - samsung,starqltechn
+               - samsung,w737
+               - sony,akari-row
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+index 88230c4e0..d6cc82798 100644
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -360,6 +360,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-lg-judyp.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-mtp.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-oneplus-enchilada.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-oneplus-fajita.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-samsung-star2qlte.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-samsung-starqltechn.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-sony-xperia-tama-akari.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-sony-xperia-tama-akatsuki.dtb
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+new file mode 100644
+index 000000000..1b9b3f585
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * SDM845 Samsung Galaxy S9+ (SM-G965U1) (star2qlte) device tree source
++ *
++ * The S9+ is built on the same board as the S9 (starqltechn): the display,
++ * touchscreen, PMICs, keys, microSD slot and audio codec use the same buses
++ * and pins. It has a bigger battery and panel (6.2", 69 x 142 mm) and its
++ * own (US) firmware.
++ */
++
++#include "sdm845-samsung-starqltechn.dts"
++
++/ {
++	model = "Samsung Galaxy S9+ SM-G965U1";
++	compatible = "samsung,star2qlte", "qcom,sdm845";
++
++	reserved-memory {
++		/* Samsung's hypervisor (RKP and TIMA) */
++		memory@9f800000 {
++			reg = <0x0 0x9f800000 0x0 0x1100000>;
++			no-map;
++		};
++	};
++};
++
++&adsp_pas {
++	firmware-name = "qcom/sdm845/Samsung/star2qlte/adsp.mbn";
++};
++
++&battery {
++	charge-full-design-microamp-hours = <3500000>;
++};
++
++&gpu_zap_shader {
++	firmware-name = "qcom/sdm845/Samsung/star2qlte/a630_zap.mbn";
++};
++
++&ipa {
++	firmware-name = "qcom/sdm845/Samsung/star2qlte/ipa_fws.mbn";
++};
++
++&mss_pil {
++	firmware-name = "qcom/sdm845/Samsung/star2qlte/mba.mbn",
++			"qcom/sdm845/Samsung/star2qlte/modem.mbn";
++};
++
++&slpi_pas {
++	firmware-name = "qcom/sdm845/Samsung/star2qlte/slpi.mbn";
++};
++
++&sound {
++	model = "Samsung Galaxy S9+";
++};
+-- 
+2.56.0
+

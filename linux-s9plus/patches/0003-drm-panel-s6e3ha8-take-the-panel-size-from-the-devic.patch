@@ -1,0 +1,71 @@
+From 180214d489f3a097a2398b2d0f28bf7f7f66a947 Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 19:01:03 -0400
+Subject: [PATCH 3/4] drm/panel: s6e3ha8: take the panel size from the device
+ tree
+
+The driver hardcodes the size of the Galaxy S9's AMB577PX01 panel
+(64 x 132 mm). The Galaxy S9+ drives its bigger AMB622NP01 panel with
+the same controller, timings and init sequence, so it reports a wrong
+physical size and DPI.
+
+Use the panel-common width-mm and height-mm properties when the device
+tree gives both, and keep the S9's size otherwise.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panel/panel-samsung-s6e3ha8.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-s6e3ha8.c b/drivers/gpu/drm/panel/panel-samsung-s6e3ha8.c
+index 078523df4..b5d0b2d79 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-s6e3ha8.c
++++ b/drivers/gpu/drm/panel/panel-samsung-s6e3ha8.c
+@@ -22,6 +22,7 @@ struct s6e3ha8 {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
+ 	struct drm_dsc_config dsc;
++	struct drm_display_mode mode;
+ 	struct gpio_desc *reset_gpio;
+ 	struct regulator_bulk_data *supplies;
+ };
+@@ -226,7 +227,9 @@ static const struct drm_display_mode s6e3ha8_amb577px01_wqhd_mode = {
+ static int s6e3ha8_amb577px01_wqhd_get_modes(struct drm_panel *panel,
+ 					     struct drm_connector *connector)
+ {
+-	return drm_connector_helper_get_modes_fixed(connector, &s6e3ha8_amb577px01_wqhd_mode);
++	struct s6e3ha8 *priv = to_s6e3ha8_amb577px01_wqhd(panel);
++
++	return drm_connector_helper_get_modes_fixed(connector, &priv->mode);
+ }
+ 
+ static const struct drm_panel_funcs s6e3ha8_amb577px01_wqhd_panel_funcs = {
+@@ -241,6 +244,7 @@ static int s6e3ha8_amb577px01_wqhd_probe(struct mipi_dsi_device *dsi)
+ {
+ 	struct device *dev = &dsi->dev;
+ 	struct s6e3ha8 *priv;
++	u32 width_mm, height_mm;
+ 	int ret;
+ 
+ 	priv = devm_drm_panel_alloc(dev, struct s6e3ha8, panel,
+@@ -262,6 +266,17 @@ static int s6e3ha8_amb577px01_wqhd_probe(struct mipi_dsi_device *dsi)
+ 		return dev_err_probe(dev, PTR_ERR(priv->reset_gpio),
+ 				     "Failed to get reset-gpios\n");
+ 
++	/*
++	 * Other panels on this controller have the same timings but another
++	 * size: the Galaxy S9+'s AMB622NP01 is 69 x 142 mm
++	 */
++	priv->mode = s6e3ha8_amb577px01_wqhd_mode;
++	if (!of_property_read_u32(dev->of_node, "width-mm", &width_mm) &&
++	    !of_property_read_u32(dev->of_node, "height-mm", &height_mm)) {
++		priv->mode.width_mm = width_mm;
++		priv->mode.height_mm = height_mm;
++	}
++
+ 	priv->dsi = dsi;
+ 	mipi_dsi_set_drvdata(dsi, priv);
+ 
+-- 
+2.56.0
+

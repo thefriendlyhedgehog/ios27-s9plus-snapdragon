@@ -1,0 +1,13 @@
+star2qlte: native_adreno_fences before a publish answers no GPU work (the display must not wait on a GPU that isn't running).
+--- a/NativeAdrenoPublish.cpp	2026-11-14 10:56:11
++++ b/NativeAdrenoPublish.cpp	2026-11-14 10:56:11
+@@ -1355,6 +1355,9 @@
+ extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retired,uint32_t *detail)
+ {
+     if(detail){detail[0]=detail[1]=detail[2]=0;}
++    /* star2qlte: before (or without) a publish no GPU work exists: nothing submitted, nothing outstanding, as the board's "absent"
++     * stub answered, so the display never waits on a GPU that isn't running (most of this board's boots publish none). */
++    if(!g.published && submitted && retired) {*submitted=*retired=0;return true;}
+     if(!g.published || !g.submit || !submitted || !retired) {
+         return false;
+     }

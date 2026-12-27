@@ -1,0 +1,49 @@
+Read posix_spawn attributes in 24B156's layout (iOS 27.2.1, 24B156; m4-ios27-root36).
+
+24B156's libsystem_kernel (from its setters: posix_spawnattr_set_use_sec_transition_shims_np and _set_task_security_policy_np
+write a u32 at 0xac, _set_use_sanitizers_np a u8 at 0xb0, _set_crash_count_np 0xb4, _set_kqworklooplimit_ext 0xbc,
+_set_conclavememlimit_ext 0xc4; posix_spawnattr_init allocates 0x100) has psa_sec_flags widened to a u32 at 0xac and a new
+byte after it. xnu-12377's struct had a u16 at 0xaa, so the kernel read every later field 8 bytes early: launchd's crash
+count and throttle timeout became each daemon's kqworkloop soft and hard limits, and the hard limit's notification
+dropped the task's fatal port, killing it (task_fatal_port_no_senders; root35 and root36: SpringBoard, powerd, tccd,
+installd, securityd and two dozen more, right after their exec). The struct now matches, and kern_exec.c asserts the
+offsets.
+
+--- a/bsd/sys/spawn_internal.h
++++ b/bsd/sys/spawn_internal.h
+@@ -250,7 +250,13 @@
+ 	int             psa_dataless_iopolicy;   /* materialize dataless iopolicy parameter */
+ 	uint64_t        psa_crash_behavior_deadline; /* crash behavior deadline */
+ 	uint8_t         psa_launch_type;         /* type of launch for launch constraint enforcement */
+-	uint16_t        psa_sec_flags;           /* flags for task_sec */
++	/* S9+ (m4-ios27-root36): 24B156's libsystem_kernel has psa_sec_flags as a u32 at 0xac
++	 * (posix_spawnattr_set_use_sec_transition_shims_np, _set_task_security_policy_np) and a new u8 at 0xb0
++	 * (posix_spawnattr_set_use_sanitizers_np); xnu-12377 had a u16 at 0xaa. Without this every later field was read 8
++	 * bytes early: launchd's crash count and throttle timeout became each daemon's kqworkloop limits, so it was killed at
++	 * its first kqworkloops (task_fatal_port_no_senders). kern_exec.c checks the offsets against 24B156's. */
++	uint32_t        psa_sec_flags;           /* flags for task_sec */
++	bool            psa_use_sanitizers;      /* 24B156 */
+ 
+ 	/* For exponential backoff */
+ 	uint32_t        psa_crash_count;
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -4638,6 +4638,18 @@
+ 			 * This is a bit fragile: <rdar://problem/16427422>
+ 			 */
+ 
++			/* S9+: 24B156's _posix_spawnattr, from libsystem_kernel's setters (m4-ios27-root36) */
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_port_soft_limit) == 0x84, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_filedesc_soft_limit) == 0x8c, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_crash_behavior_deadline) == 0xa0, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_launch_type) == 0xa8, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_sec_flags) == 0xac, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_use_sanitizers) == 0xb0, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_crash_count) == 0xb4, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_kqworkloop_soft_limit) == 0xbc, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_conclave_mem_limit) == 0xc4, "24B156 psa layout");
++			_Static_assert(offsetof(struct _posix_spawnattr, psa_ports) == 0xc8, "24B156 psa layout");
++			_Static_assert(sizeof(struct _posix_spawnattr) == 0x100, "24B156 psa size (posix_spawnattr_init)");
+ 			if ((error = copyin(px_args.attrp, &px_sa, px_sa_offset)) != 0) {
+ 				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}

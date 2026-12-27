@@ -1,0 +1,15 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1325,6 +1325,12 @@
+ {
+ 	u_int32_t       flags;
+ 	kern_return_t   err;
++	int             s9_panic = 0;
++
++	/* S9+: s9_panic=1 panics here, before the root-device wait, to test the panic text in pmsg */
++	if (PE_parse_boot_argn("s9_panic", &s9_panic, sizeof(s9_panic)) && s9_panic) {
++		panic("s9_panic: forced before the root-device wait");
++	}
+ 
+ 	err = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);
+ 	if (err) {

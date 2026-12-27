@@ -1,0 +1,184 @@
+Log how workloop sync waits end (iOS 27.2.1, 24B156; m4-ios27-loc1, loc2).
+
+locationd dies ~10 times a boot in _dispatch_lane_serial_drain: the item it pops is a dispatch_sync waiter's on-stack
+context whose thread has already left the wait, so its first word (the flags) holds a later frame's saved registers
+and the drain calls through them (pc 0, or a data address). The same boots abort with "Unexpected error from kevent"
+(fflags 0x28, ENOENT: a SYNC_END/SYNC_WAKE for a waiter knote that is gone). One-core boots of 25 Nov show the same
+crash, so it isn't cross-core ordering. This logs, per wait, who ended it and how:
+- s9wl wait-end: each end of a SYNC_WAIT in locationd, with the waker's op (0 attach, 1 touch, 2 drop), pid and tid;
+  in any process, a wait that ends AWAKENED with no recorded waker or by a delete is marked ODD.
+- s9wl prewoken / prepost: a SYNC_WAIT that returned at once because its knote was already woken, and the SYNC_WAKE
+  that created a knote before its waiter got there (locationd).
+- s9wl drop: a SYNC_END that deletes another thread's SYNC_WAIT knote (locationd).
+- s9wl ident: a SYNC_WAIT whose ident (the waiter's port name from its TSD) does not name the calling thread.
+- s9kev: also ENOENT for workloop sync events.
+struct uthread gains uu_s9_wlwake (the waker, set in filt_wlupdate before the wakeup, cleared before each wait).
+
+--- a/bsd/sys/user.h
++++ b/bsd/sys/user.h
+@@ -377,6 +377,9 @@
+ 
+ 	struct os_reason *uu_exit_reason;
+ 
++	/* S9+: who woke this thread's last workloop sync wait: op << 56 | waker pid << 32 | waker tid (kern_event.c). */
++	uint64_t uu_s9_wlwake;
++
+ #if CONFIG_DEBUG_SYSCALL_REJECTION
+ 	uint64_t        syscall_rejection_flags;  /* flags for syscall rejection behavior */
+ 	uint64_t        *syscall_rejection_mask;  /* mach_trap_count + nsysent bits */
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -2054,7 +2054,56 @@
+ #define FILT_WLATTACH 0
+ #define FILT_WLTOUCH  1
+ #define FILT_WLDROP   2
++
++/*
++ * S9+ (m4-ios27-loc1/loc2: locationd's dispatch_sync crash loop): a waiter leaves dispatch_sync while its on-stack
++ * sync context is still queued, so the drainer later calls through whatever the stack holds there, or wakes a knote
++ * that is gone (libdispatch "Unexpected error from kevent", ENOENT). Log how workloop sync waits end:
++ * - s9wl wait-end: every end of a SYNC_WAIT in locationd, with who woke it (op, pid, tid); any process whose wait
++ *   ends AWAKENED with no recorded waker, or by a delete (op 2), is logged too.
++ * - s9wl prewoken: a SYNC_WAIT that found its knote already woken, so it returned without blocking.
++ * - s9wl drop/prepost: a SYNC_END that deletes another thread's knote, and a SYNC_WAKE that creates one.
++ * - s9wl ident: a SYNC_WAIT whose ident (the waiter's thread port name, from its TSD) is not the calling thread.
++ */
++static uint32_t s9_wl_logs;
+ 
++static bool
++s9_wl_log_ok(uint32_t limit)
++{
++	return os_atomic_inc(&s9_wl_logs, relaxed) <= limit;
++}
++
++static bool
++s9_wl_watched(void)
++{
++	return strcmp(proc_best_name(current_proc()), "locationd") == 0;
++}
++
++static uint64_t
++s9_wl_tid_of(thread_t th)
++{
++	return th ? thread_tid(th) : 0;
++}
++
++/* Called before filt_wllock: does kn's ident (a thread port name) name the current thread? */
++static void
++s9_wl_check_ident(struct knote *kn, struct kevent_qos_s *kev, int op)
++{
++	if (op == FILT_WLDROP || (kev->fflags & (NOTE_WL_SYNC_WAIT | NOTE_WL_SYNC_WAKE)) != NOTE_WL_SYNC_WAIT) {
++		return;
++	}
++	mach_port_name_t name = ipc_entry_name_mask((mach_port_name_t)kn->kn_id);
++	thread_t th = port_name_to_thread(name, PORT_INTRANS_THREAD_IN_CURRENT_TASK);
++	if (th != current_thread() && s9_wl_log_ok(600)) {
++		printf("s9wl ident: pid %d %s tid %llu op %d ident 0x%llx names tid %llu flags 0x%x fflags 0x%x\n",
++		    proc_getpid(current_proc()), proc_best_name(current_proc()), thread_tid(current_thread()), op,
++		    (unsigned long long)kn->kn_id, s9_wl_tid_of(th), kev->flags, kev->fflags);
++	}
++	if (th != THREAD_NULL) {
++		thread_deallocate(th);
++	}
++}
++
+ __result_use_check
+ static int
+ filt_wlupdate(struct kqworkloop *kqwl, struct knote *kn,
+@@ -2072,6 +2121,8 @@
+ 	uint64_t udata = 0;
+ 	struct turnstile *ts = TURNSTILE_NULL;
+ 
++	s9_wl_check_ident(kn, kev, op);
++
+ 	filt_wllock(kqwl);
+ 
+ again:
+@@ -2171,6 +2222,13 @@
+ 				needs_wake = (kn->kn_thread != THREAD_NULL);
+ 			}
+ 		} else if (op == FILT_WLDROP) {
++			if ((kn->kn_sfflags & NOTE_WL_SYNC_WAIT) && kn->kn_thread != current_thread() && s9_wl_watched() &&
++			    s9_wl_log_ok(600)) {
++				/* S9+: a SYNC_END of another thread's knote (sfflags 0x4 alone: it was never woken). */
++				printf("s9wl drop: pid %d tid %llu ident 0x%llx sfflags 0x%x waiter tid %llu fflags 0x%x\n",
++				    proc_getpid(current_proc()), thread_tid(current_thread()), (unsigned long long)kn->kn_id,
++				    kn->kn_sfflags, s9_wl_tid_of(kn->kn_thread), kev->fflags);
++			}
+ 			if ((kn->kn_sfflags & (NOTE_WL_SYNC_WAIT | NOTE_WL_SYNC_WAKE)) ==
+ 			    NOTE_WL_SYNC_WAIT) {
+ 				/*
+@@ -2267,6 +2325,9 @@
+ 	}
+ 
+ 	if (needs_wake && ts) {
++		/* S9+: record the waker in the waiter's uthread; filt_wlwait_continue() reports it. */
++		get_bsdthread_info(kn->kn_thread)->uu_s9_wlwake = ((uint64_t)(op & 0xff) << 56) |
++		    ((uint64_t)(proc_getpid(current_proc()) & 0xfffff) << 32) | (uint32_t)thread_tid(current_thread());
+ 		waitq_wakeup64_thread(&ts->ts_waitq, knote_filt_wev64(kn),
+ 		    kn->kn_thread, THREAD_AWAKENED);
+ 		if (op == FILT_WLATTACH || op == FILT_WLTOUCH) {
+@@ -2499,6 +2560,11 @@
+ 	}
+ 	if (command == NOTE_WL_SYNC_WAIT) {
+ 		return kevent_register_wait_prepare(kn, kev, result);
++	}
++	if (command == NOTE_WL_SYNC_WAKE && s9_wl_watched() && s9_wl_log_ok(600)) {
++		/* S9+: a SYNC_WAKE (or SYNC_FAKE) that found no knote and created one, pre-woken. */
++		printf("s9wl prepost: pid %d tid %llu ident 0x%llx fflags 0x%x\n", proc_getpid(current_proc()),
++		    thread_tid(current_thread()), (unsigned long long)kn->kn_id, kev->fflags);
+ 	}
+ 	/* Just attaching the thread request successfully will fire it */
+ 	if (command == NOTE_WL_THREAD_REQUEST) {
+@@ -2537,6 +2603,16 @@
+ 		panic("Unexpected wait result: %d", wr);
+ 	}
+ 
++	uint64_t s9_w = current_uthread()->uu_s9_wlwake;
++	bool s9_odd = (wr == THREAD_AWAKENED) && (s9_w == 0 || (s9_w >> 56) == FILT_WLDROP);
++	if ((s9_odd || s9_wl_watched()) && s9_wl_log_ok(s9_odd ? 700 : 500)) {
++		/* S9+: by op (0 attach, 1 touch: a SYNC_WAKE, 2 drop: a SYNC_END that deleted the knote) of pid/tid. */
++		printf("s9wl wait-end: pid %d %s tid %llu ident 0x%llx wr %d by op %llu pid %llu tid %llu%s\n",
++		    proc_getpid(current_proc()), proc_best_name(current_proc()), thread_tid(current_thread()),
++		    (unsigned long long)cont_args->kev.ident, wr, s9_w >> 56, (s9_w >> 32) & 0xfffff, s9_w & 0xffffffffull,
++		    s9_odd ? " ODD" : "");
++	}
++
+ 	kevent_register_wait_return(cont_args);
+ }
+ 
+@@ -2585,6 +2661,7 @@
+ 	}
+ 
+ 	thread_set_pending_block_hint(get_machthread(uth), kThreadWaitWorkloopSyncWait);
++	uth->uu_s9_wlwake = 0;  /* S9+: set by the waker in filt_wlupdate() */
+ 	waitq_assert_wait64(&ts->ts_waitq, knote_filt_wev64(kn),
+ 	    THREAD_ABORTSAFE, TIMEOUT_WAIT_FOREVER);
+ 
+@@ -2743,6 +2820,12 @@
+ 	}
+ 	if (command == NOTE_WL_SYNC_WAIT && !(kn->kn_sfflags & NOTE_WL_SYNC_WAKE)) {
+ 		return kevent_register_wait_prepare(kn, kev, result);
++	}
++	if (command == NOTE_WL_SYNC_WAIT && s9_wl_watched() && s9_wl_log_ok(600)) {
++		/* S9+: this SYNC_WAIT returns at once: its knote was already woken (a pre-posted SYNC_WAKE or SYNC_FAKE). */
++		printf("s9wl prewoken: pid %d tid %llu ident 0x%llx sfflags 0x%x knote thread %llu last %llx\n",
++		    proc_getpid(current_proc()), thread_tid(current_thread()), (unsigned long long)kn->kn_id, kn->kn_sfflags,
++		    s9_wl_tid_of(kn->kn_thread), current_uthread()->uu_s9_wlwake);
+ 	}
+ 	/* Just touching the thread request successfully will fire it */
+ 	if (command == NOTE_WL_THREAD_REQUEST) {
+@@ -7584,8 +7667,12 @@
+ {
+ 	static uint32_t s9_kev_errors;
+ 
+-	if (__probable(!(kevp->flags & EV_ERROR) || kevp->data == 0 || kevp->data == ENOENT)) {
++	if (__probable(!(kevp->flags & EV_ERROR) || kevp->data == 0)) {
+ 		return;
++	}
++	if (kevp->data == ENOENT && !(kevp->filter == EVFILT_WORKLOOP &&
++	    (kevp->fflags & (NOTE_WL_SYNC_WAIT | NOTE_WL_SYNC_WAKE)))) {
++		return;  /* S9+: ENOENT only for workloop sync events (a waker that found no waiter's knote) */
+ 	}
+ 	uint32_t n = os_atomic_inc(&s9_kev_errors, relaxed);
+ 	if (n <= 48 || (n & (n - 1)) == 0) {

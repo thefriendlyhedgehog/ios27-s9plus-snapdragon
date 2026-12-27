@@ -1,0 +1,68 @@
+S9+ milestone 3: why exec of the restore ramdisk's /sbin/launchd found no image activator (ENOEXEC).
+Logs each decmpfs decompressor registration, why decmpfs takes a file for uncompressed when that's
+unexpected (not a local file system, no flags, UF_COMPRESSED without its header), and on ENOEXEC the
+bytes exec read, the file's flags (UF_COMPRESSED is 0x20), size and file system. Diagnostic only.
+
+diff --git a/bsd/kern/decmpfs.c b/bsd/kern/decmpfs.c
+index 4c4b204..f3925a9 100644
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -819,6 +819,7 @@ decmpfs_file_is_compressed(vnode_t vp, decmpfs_cnode *cp)
+ 
+ 	if (!is_local_fs) {
+ 		/* compression only supported on local filesystems */
++		printf("s9decmpfs: not a local file system (mnt_flag 0x%llx)\n", (unsigned long long)mp->mnt_flag);
+ 		ret = FILE_IS_NOT_COMPRESSED;
+ 		goto done;
+ 	}
+@@ -832,6 +833,7 @@ decmpfs_file_is_compressed(vnode_t vp, decmpfs_cnode *cp)
+ 	error = vnode_getattr(vp, &va_fetch, decmpfs_ctx);
+ 	if (error) {
+ 		/* failed to get the bsd flags so the file is not compressed */
++		printf("s9decmpfs: getattr va_flags: %d\n", error);
+ 		ret = FILE_IS_NOT_COMPRESSED;
+ 		goto done;
+ 	}
+@@ -843,6 +845,7 @@ decmpfs_file_is_compressed(vnode_t vp, decmpfs_cnode *cp)
+ 		}
+ 		if (error) {
+ 			/* failed to get the xattr so the file is not compressed */
++			printf("s9decmpfs: UF_COMPRESSED but no header: %d\n", error);
+ 			ret = FILE_IS_NOT_COMPRESSED;
+ 			goto done;
+ 		}
+@@ -1096,6 +1099,9 @@ register_decmpfs_decompressor(uint32_t compression_type, const decmpfs_registrat
+ 	int locked = 0;
+ 	char resourceName[80];
+ 
++	/* S9+: which compression types get a decompressor */
++	printf("s9decmpfs: register type %u (%s)\n", compression_type, registration_valid(registration) ? "valid" : "invalid");
++
+ 	if ((compression_type >= CMP_MAX) || !registration_valid(registration)) {
+ 		ret = EINVAL;
+ 		goto out;
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index e9c7160..c9a96c7 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -3106,6 +3106,20 @@ encapsulated_binary:
+ 
+ 	if (error == -1) {
+ 		error = ENOEXEC;
++		/* S9+: why no image activator took it: the bytes read, and whether the file is compressed */
++		if (imgp->ip_vp != NULLVP) {
++			struct vnode_attr s9va;
++			mount_t s9mp = vnode_mount(imgp->ip_vp);
++			const uint8_t *s9d = (const uint8_t *)imgp->ip_vdata;
++			VATTR_INIT(&s9va);
++			VATTR_WANTED(&s9va, va_flags);
++			VATTR_WANTED(&s9va, va_data_size);
++			int s9err = vnode_getattr(imgp->ip_vp, &s9va, imgp->ip_vfs_context);
++			printf("s9exec: %s: no activator; read %d of %d, bytes %02x%02x%02x%02x %02x%02x%02x%02x getattr %d flags 0x%x size %llu fs %s mntflag 0x%x\n",
++			    imgp->ip_strings ? imgp->ip_strings : "?", (int)PAGE_SIZE - resid, (int)PAGE_SIZE, s9d[0], s9d[1], s9d[2], s9d[3], s9d[4], s9d[5], s9d[6], s9d[7],
++			    s9err, s9va.va_flags, (unsigned long long)s9va.va_data_size,
++			    s9mp ? vfs_statfs(s9mp)->f_fstypename : "-", s9mp ? (unsigned)vfs_flags(s9mp) : 0);
++		}
+ 	} else if (error == 0) {
+ 		if (imgp->ip_flags & IMGPF_INTERPRET && ndp->ni_vp) {
+ 			AUDIT_ARG(vnpath, ndp->ni_vp, ARG_VNODE2);

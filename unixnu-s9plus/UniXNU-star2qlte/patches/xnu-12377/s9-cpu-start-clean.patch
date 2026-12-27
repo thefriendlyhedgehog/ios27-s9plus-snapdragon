@@ -1,0 +1,82 @@
+Clean the cpu data a starting core reads with its MMU off (iOS 27.2.1, 24B156; after m4-ios27-wl5 and pin1).
+
+In wl5 and pin1 no secondary core started: PSCI CPU_ON returned 0 for all seven, but none reached ArmCpu::initCPU
+(armcpu_smp_step stayed at 3), the first such boots in 46 runs. A new core's reset code walks CpuDataEntries and reads
+each entry's cpu_data (phys id, reset handler) with the MMU off, so from DRAM. cpu_start() flushes them with
+flush_dcache(), which with __ARM_COHERENT_IO__ is only a DSB, so a line still dirty in a cache leaves every core on the
+"not found" branch ("b ."). cpu_start() now cleans the whole CpuDataEntries table and every registered cpu_data to the
+point of coherency with dc civac.
+
+inner1 (2026-12-04) had no secondary core again after five good boots, so cpu_start() now also cleans the rest of what
+the reset path reads before the MMU and caches are on: ResetHandlerData (reset_vector), const_boot_args (start_cpu),
+cpu_ttep and the bootstrap page tables (common_start).
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -55,6 +55,7 @@
+ #include <vm/vm_map.h>
+ #include <pexpert/arm/protos.h>
+ #include <pexpert/device_tree.h>
++#include <pexpert/arm64/boot.h>
+ #include <sys/kdebug.h>
+ #include <arm/machine_routines.h>
+ #include <machine/atomic.h>
+@@ -939,7 +940,38 @@
+ 	}
+ }
+ #endif
++
++/* S9+: clean and invalidate [addr, addr + len) to the point of coherency by VA (64-byte lines on Kryo 385). */
++static void
++s9_clean_poc(vm_offset_t addr, size_t len)
++{
++	vm_offset_t a = addr & ~(vm_offset_t)63, end = addr + len;
++	__builtin_arm_dsb(DSB_SY);
++	for (; a < end; a += 64) {
++		asm volatile ("dc civac, %0" : : "r"(a) : "memory");
++	}
++	__builtin_arm_dsb(DSB_SY);
++}
+ 
++/*
++ * S9+: everything else a new core reads before its MMU and caches are on (osfmk/arm64/start.s): reset_vector's
++ * ResetHandlerData, start_cpu's const_boot_args (x20), common_start's cpu_ttep, and the bootstrap page tables it
++ * turns the MMU on with. The boot CPU wrote all of them with its caches on (arm_init, arm_vm_init,
++ * cpu_machine_init). Cleaning only CpuDataEntries and cpu_data still left a boot with no secondary core
++ * (m4-ios27-inner1, after five good ones).
++ */
++extern boot_args const_boot_args;
++extern uint8_t bootstrap_pagetables[];
++
++static void
++s9_clean_start_data(void)
++{
++	s9_clean_poc((vm_offset_t)&ResetHandlerData, sizeof(ResetHandlerData));
++	s9_clean_poc((vm_offset_t)&const_boot_args, sizeof(const_boot_args));
++	s9_clean_poc((vm_offset_t)&cpu_ttep, sizeof(cpu_ttep));
++	s9_clean_poc((vm_offset_t)bootstrap_pagetables, BOOTSTRAP_TABLE_SIZE);
++}
++
+ void
+ cpu_start(int cpu)
+ {
+@@ -980,6 +1012,19 @@
+ 
+ 		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
+ 		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
++		/*
++		 * S9+: with __ARM_COHERENT_IO__, flush_dcache() is only a DSB, but the new core's reset code reads
++		 * CpuDataEntries and the cpu_data of every entry it scans (phys id, reset handler) with the MMU off, so
++		 * straight from DRAM. Clean them to the point of coherency, or a dirty line leaves the core spinning on
++		 * "b ." (m4-ios27-wl5, pin1: no secondary core started).
++		 */
++		s9_clean_poc((vm_offset_t)&CpuDataEntries[0], MAX_CPUS * sizeof(cpu_data_entry_t));
++		for (int i = 0; i < MAX_CPUS; i++) {
++			if (CpuDataEntries[i].cpu_data_vaddr != NULL) {
++				s9_clean_poc((vm_offset_t)CpuDataEntries[i].cpu_data_vaddr, sizeof(cpu_data_t));
++			}
++		}
++		s9_clean_start_data();
+ #if CONFIG_SPTM
+ 		/**
+ 		 * On SPTM devices, CTRR is configured entirely by the SPTM. Due to this, this logic

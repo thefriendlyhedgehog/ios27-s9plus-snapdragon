@@ -1,0 +1,3294 @@
+diff --git a/drivers/ShengHidInput/AGENTS.md b/drivers/ShengHidInput/AGENTS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..faf0348e1856a9e44b98bcc132012a79b8444a57
+--- /dev/null
++++ b/drivers/ShengHidInput/AGENTS.md
+@@ -0,0 +1,39 @@
++# Agent instructions
++
++## Responsibility
++
++Maintain sheng touch input through IOHIDDevice.
++
++## Required reading
++
++1. Read this repository's README and [component documentation](https://unixnu.com/drivers/sheng-hid-input).
++2. Read the [component catalog](https://unixnu.com/reference/components) and selected SoC and OS profiles in UniXNU.
++3. Read the relevant implementation and its build entry point before editing.
++4. For ports, read the [porting overview](https://unixnu.com/porting/), [repository specification](https://unixnu.com/porting/device-repository), and [device-tree specification](https://unixnu.com/porting/device-tree).
++5. For kernel work, read XNU sources, the selected patch series, and [patch reference](https://unixnu.com/xnu/patch-reference).
++6. For image assembly, read [prelink](https://unixnu.com/concepts/prelink), [payload](https://unixnu.com/concepts/payload), and [UEFI firmware](https://unixnu.com/porting/uefi-firmware) pages on the UniXNU site.
++7. For migration, read the [migration guide](https://unixnu.com/porting/migration).
++
++## Component selection
++
++Search the catalog and existing implementations before adding a capability.
++Select dependencies by interface, hardware scope, OS ABI, and board inputs.
++Keep shared controller operations in their component or SoC repository.
++Keep device configuration in the device repository.
++
++Use `ShengHidInput` for the repository, catalog ID, checkout, and build references.
++Preserve source filenames, runtime classes, bundle names, exported symbols, and
++protocol identifiers recorded in the catalog.
++
++## Build and verification
++
++Run `build-sheng-hid-input.py` from the resolved build tree after kernel preparation.
++Read [building](https://unixnu.com/building) and [bring-up](https://unixnu.com/porting/bring-up).
++Run applicable existing checks and report the commands, results, source
++revisions, and required inputs. Report hardware observations separately from
++build results, with the device and OS profile.
++
++## Documentation
++
++Maintain this README and the relevant English and Chinese pages in UniXNU.
++Use concise language describing current interfaces and behavior.
+diff --git a/drivers/ShengHidInput/LICENSE b/drivers/ShengHidInput/LICENSE
+new file mode 100644
+index 0000000000000000000000000000000000000000..72878ee0579c326c58d3743c3feb9a519efd37f3
+--- /dev/null
++++ b/drivers/ShengHidInput/LICENSE
+@@ -0,0 +1,51 @@
++Copyright (c) 2026, NativeHidInput contributors. All rights reserved.
++
++SPDX-License-Identifier: BSD-2-Clause-Patent
++
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are met:
++
++1. Redistributions of source code must retain the above copyright notice,
++   this list of conditions and the following disclaimer.
++
++2. Redistributions in binary form must reproduce the above copyright notice,
++   this list of conditions and the following disclaimer in the documentation
++   and/or other materials provided with the distribution.
++
++Subject to the terms and conditions of this license, each copyright holder
++and contributor hereby grants to those receiving rights under this license
++a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++(except for failure to satisfy the conditions of this license) patent
++license to make, have made, use, offer to sell, sell, import, and otherwise
++transfer this software, where such license applies only to those patent
++claims, already acquired or hereafter acquired, licensable by such copyright
++holder or contributor that are necessarily infringed by:
++
++(a) their Contribution(s) (the licensed copyrights of copyright holders and
++    non-copyrightable additions of contributors, in source or binary form)
++    alone; or
++
++(b) combination of their Contribution(s) with the work of authorship to
++    which such Contribution(s) was added by such copyright holder or
++    contributor, if, at the time the Contribution is added, such addition
++    causes such combination to be necessarily infringed. The patent license
++    shall not apply to any other combinations which include the
++    Contribution.
++
++Except as expressly stated above, no rights or licenses from any copyright
++holder or contributor is granted under this license, whether expressly, by
++implication, estoppel or otherwise.
++
++DISCLAIMER
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
++LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++POSSIBILITY OF SUCH DAMAGE.
+diff --git a/drivers/ShengHidInput/NativeHidInput.cpp b/drivers/ShengHidInput/NativeHidInput.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0b828e39744b8f9f448b610b1f2ab80e7ce758d
+--- /dev/null
++++ b/drivers/ShengHidInput/NativeHidInput.cpp
+@@ -0,0 +1,541 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Keyboard/consumer/digitizer reports through the selected IOHIDDevice interface.
++// Source-interface compilation does not qualify a target family's binary ABI.
++#if defined(__arm64e__) && !(defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API)
++#error "The original HID ABI path is arm64 iOS 17 only; use the source API build for arm64e."
++#endif
++#if defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API
++#include <IOKit/hid/IOHIDDevice.h>
++#else
++#include "OriginalHidDeviceABI.h"
++#endif
++#include <IOKit/IOBufferMemoryDescriptor.h>
++#include <IOKit/IOWorkLoop.h>
++#include <IOKit/IOTimerEventSource.h>
++#include <libkern/c++/OSString.h>
++#include <libkern/c++/OSIterator.h>
++#include <pexpert/pexpert.h>
++#include <kern/clock.h>
++#if __has_feature(ptrauth_calls)
++#include <ptrauth.h>
++#endif
++extern "C" void native_hid_input_observed(unsigned,int);
++extern "C" void native_hid_live_checkpoint(IOService *);
++extern "C" bool native_hid_input_requested(void);
++extern "C" void native_touch_set_sink(void (*)(void *), void *) __attribute__((weak_import));
++// Optional hardware buttons fed by the board button driver: a mask of report 2 bits, sent on every change.
++extern "C" void native_buttons_set_sink(void (*)(void *, uint32_t), void *) __attribute__((weak_import));
++// Optional touch digitizer fed by the board touch probe (kits/sheng/TouchProbe.cpp): finger set published with a seqlock.
++extern "C" {
++extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
++extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
++}
++// Keyboard Application collection ensures the original generic keyboard
++// personality can match. Report 2 carries the Consumer buttons, bit 0 Menu (Home),
++// bit 1 Power, bit 2 Volume Increment, bit 3 Volume Decrement. Report 1 is an
++// ordinary boot keyboard report.
++static const unsigned char descriptor[]={
++    0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,
++    0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,
++    0x75,0x01,0x95,0x08,0x81,0x02,
++    0x75,0x08,0x95,0x01,0x81,0x03,
++    0x19,0x00,0x29,0x65,0x15,0x00,0x25,0x65,
++    0x75,0x08,0x95,0x06,0x81,0x00,
++    0x85,0x02,0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,
++    0x75,0x01,0x95,0x04,0x81,0x02,
++    0x75,0x04,0x95,0x01,0x81,0x03,0xc0
++};
++// Report 3: ten-finger Touch Screen collection (Tip Switch, Touch Valid, Contact Identifier, X, Y per finger, then Contact Count).
++// Touch Valid (0x47) is the finger confidence: IOHIDEventDriver turns a finger transducer whose value is 0 into a hand (palm), which
++// multi-finger and system edge gestures ignore, so every finger, down or lifting, sends 1.
++// Coordinates are normalised to 0..32767 on both axes by the producer.
++#define FINGER_DESC \
++    0x09,0x22,0xa1,0x02, 0x09,0x42,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x01,0x81,0x02, 0x09,0x47,0x81,0x02, 0x75,0x06,0x95,0x01,0x81,0x03, \
++    0x09,0x51,0x75,0x08,0x95,0x01,0x15,0x00,0x26,0xff,0x00,0x81,0x02, \
++    0x05,0x01,0x09,0x30,0x15,0x00,0x26,0xff,0x7f,0x75,0x10,0x95,0x01,0x81,0x02, 0x09,0x31,0x81,0x02, 0x05,0x0d, 0xc0,
++static const unsigned char touchDescriptor[]={
++    0x05,0x0d,0x09,0x04,0xa1,0x01,0x85,0x03,
++    FINGER_DESC FINGER_DESC FINGER_DESC FINGER_DESC FINGER_DESC
++    FINGER_DESC FINGER_DESC FINGER_DESC FINGER_DESC FINGER_DESC
++    0x09,0x54,0x75,0x08,0x95,0x01,0x15,0x00,0x26,0xff,0x00,0x81,0x02,0xc0
++};
++#define TOUCH_FINGERS 10
++// A motion sensor device (native_hid_sensor_allocate): one application collection with the usage pair CoreMotion looks for, three 32-bit
++// fields in thousandths (+-8,000,000: a full 32-bit range overflows IOHIDElement's fixed point), and the report interval iOS asks for (a feature, microseconds). IOHIDEventDriver takes the
++// device by its {0xff00, 0x23} collection below. Never give it {0xff0c, 3}, which that driver also takes: it is the raise-to-wake detector's
++// pair, and SpringBoard reads the samples as wake gestures and aborts (uw63, +[CMWakeGestureManager toPropertyC:]).
++extern "C" void native_sensor_set_sink(unsigned kind, void (*)(void *, const int32_t *), void *) __attribute__((weak_import));
++extern "C" void native_sensor_interval(unsigned kind, uint32_t us) __attribute__((weak_import));
++// CoreMotion orders the samples by the motion chip's own clock, which comes as a child event: vendor message {0xff15, 2}, eight bytes. Without
++// it every orientation is "stale" (@ 0). IOHIDEventDriver makes that child from a field in an {0xff00, 0x23} collection.
++#define SENSOR_CLOCK \
++    0x06,0x00,0xff,0x09,0x23,0xa1,0x00,0x06,0x15,0xff,0x09,0x02,0x15,0x00,0x26,0xff,0x00,0x75,0x08,0x95,0x08,0x82,0x02,0x01,0xc0
++#define SENSOR_DESC(usage,first) \
++    0x06,0x00,0xff,0x09,usage,0xa1,0x01,0x85,0x01,0x05,0x20, \
++    0x17,0x00,0xee,0x85,0xff,0x27,0x00,0x12,0x7a,0x00,0x55,0x0d,0x75,0x20,0x95,0x01, \
++    0x0a,first,0x04,0x81,0x02,0x0a,(first)+1,0x04,0x81,0x02,0x0a,(first)+2,0x04,0x81,0x02, \
++    0x55,0x00,0x15,0x00,0x0a,0x0e,0x03,0xb1,0x02,SENSOR_CLOCK,0xc0
++static const unsigned char sensorDescriptors[3][77]={
++    {SENSOR_DESC(0x03,0x53)},   // accelerometer, g
++    {SENSOR_DESC(0x09,0x57)},   // gyroscope, degrees per second
++    {SENSOR_DESC(0x0a,0x85)},   // compass, microtesla
++};
++// Kind 3: the orientation Apple's motion chip works out, one bit each for AppleVendorMotion's usages 0x64 (ambiguous) to 0x6a (face down)
++static const unsigned char orientationDescriptor[]={
++    0x05,0x20,0x09,0x8a,0xa1,0x01,0x85,0x01,0x06,0x0c,0xff,0x19,0x64,0x29,0x6a,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x07,0x81,0x02,
++    0x95,0x01,0x81,0x03,SENSOR_CLOCK,0xc0
++};
++// Kind 4: the ambient light sensor, by the usage pair CoreBrightness takes. IOHIDEventDriver has no light events of its own, so no report is
++// ever sent: each reading becomes an event of the family (native_hid_light_event, which the board binds: IOHIDEvent::ambientLightSensorEvent
++// with four raw channels) that goes through the driver's dispatchEvent.
++static const unsigned char lightDescriptor[]={0x06,0x00,0xff,0x09,0x04,0xa1,0x01,0x85,0x01,SENSOR_CLOCK,0xc0};
++extern "C" OSObject *native_hid_light_event(uint64_t time,uint32_t level,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t options) __attribute__((weak_import));
++// Kind 5: the raise-to-wake detector ({0xff0c, 3}). Its message is a vendor event of 26 bytes (CoreMotion's CLGestureService, message type 6),
++// which the board fills in; IOHIDEventDriver makes that event from a field in an {0xff00, 0x23} collection, as it does the sensors' clock.
++static const unsigned char wakeDescriptor[]={0x06,0x0c,0xff,0x09,0x03,0xa1,0x01,0x85,0x01,
++    0x06,0x00,0xff,0x09,0x23,0xa1,0x00,0x06,0x0c,0xff,0x09,0x04,0x15,0x00,0x26,0xff,0x00,0x75,0x08,0x95,0x1a,0x82,0x02,0x01,0xc0,0xc0};
++static const char *const sensorNames[6]={"S9 accelerometer","S9 gyroscope","S9 compass","S9 orientation","S9 ambient light","S9 wake gesture"};
++// Edge contacts (int-163). A contact that starts within ~3 mm of a panel edge carries kIOHIDDigitizerEventFromEdgeTip (0x800) in its
++// finger events' event mask for its whole life, as Apple's multitouch stack reports it (MultitouchHID). UIKit derives UITouch's edge
++// type from that bit alone (_UIEventHIDTouchEdgeTypeForHIDEvent: 0x800/0x1000/0x2000/0x40000 -> 1..4), and every screen-edge
++// recognizer of SpringBoard fails at once on edge type 0: int-162 logged edge=0 for touches starting 2 pt above the bottom edge and
++// SBHomeGesturePanGestureRecognizer / SBFluidSwitcherScreenEdgePanGestureRecognizer going 0->5, so no home or switcher gesture.
++// The original IOHIDEventDriver (IOHIDFamily-2031.120.4) never sets the bit. Its dispatchEvent (IOHIDEventService slot 198, the slot
++// 37 of IOHIDFamily's indirect calls use) is wrapped for this device's driver only, in a copy of its vtable; the wrapper adds the bit
++// to the finger children of each digitizer collection and calls the original. IOHIDEvent virtuals of that version: getType 18,
++// getIntegerValue 23, setIntegerValue 24, getFixedValue 25 (setIntegerValue/getIntegerValue at +0xc0/+0xb8 in the driver's own
++// calls); _children at +24 (IOHIDEvent.h; appendChild stores into it and free releases it). _parent is never set (appendChild only
++// stores the child, int-163 skipped every finger by comparing it), so each child is an IOHIDEvent by its class instead.
++namespace edge {
++#if defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API && !__has_feature(ptrauth_calls)
++// Source-only bring-up without pointer authentication emits ordinary digitizer reports: a copied vtable of another family's ABI is never used.
++extern "C" {volatile uint32_t native_touch_hid_multi[3];}
++extern "C" {volatile uint32_t native_touch_edge_stats[4];} // installed stays zero
++static void install(IORegistryEntry *) {}
++#else
++enum {kSlots=256,kDispatch=198,kGetType=18,kGetInteger=23,kSetInteger=24,kGetFixed=25,kContacts=256};
++enum : uint32_t {kDigitizer=11,kX=0xB0000,kY=0xB0001,kIndex=0xB0005,kMask=0xB0007,kTouch=0xB0009,kMaskTouch=2,kFromEdgeTip=0x800};
++// 48 panel pixels of 3048 x 2032 (the sweet reference uses 48 px), in the driver's normalised IOFixed coordinates.
++static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;
++#if __has_feature(ptrauth_calls)
++static void (*originalDispatch)(IOService *,OSObject *,IOOptionBits);
++#else
++static uintptr_t originalDispatch;
++#endif
++static bool fromEdge[kContacts];
++extern "C" {volatile uint32_t native_touch_edge_stats[4];}   // [0] installed, [1] contacts begun, [2] of them at an edge, [3] skipped events
++// [0] reports with two or more fingers down, [1] the most fingers down in one report, [2] tip-up entries sent for vanished fingers
++extern "C" {volatile uint32_t native_touch_hid_multi[3];}
++#if __has_feature(ptrauth_calls)
++// arm64e (iPadOS 27): an object's vtable pointer is signed with the DA key (address of the object, discriminator 0xcda1 of OSMetaClassBase),
++// each slot with the IA key (address of the slot, the discriminator of the virtual function). IOHIDFamily-2238.120.5 keeps the slot numbers
++// above; the discriminators are those of 24A446's vtables.
++enum : uint16_t {kDivDispatch=0x1134,kDivGetType=0x8758,kDivGetInteger=0x02c5,kDivSetInteger=0x130e,kDivGetFixed=0xf637,kVptrDiscriminator=0xcda1};
++static void **vtableOf(void *object) {
++    return reinterpret_cast<void **>(ptrauth_auth_data(*reinterpret_cast<void **>(object),ptrauth_key_process_independent_data,
++        ptrauth_blend_discriminator(object,kVptrDiscriminator)));
++}
++template <typename R,typename... A> static R call(void *object,unsigned slot,uint16_t diversity,A... args) {
++    void **entry=vtableOf(object)+slot;
++    void *function=ptrauth_auth_and_resign(*entry,ptrauth_key_function_pointer,ptrauth_blend_discriminator(entry,diversity),
++        ptrauth_key_function_pointer,0);
++    return reinterpret_cast<R (*)(void *,A...)>(function)(object,args...);
++}
++#else
++template <typename R,typename... A> static R call(void *object,unsigned slot,uint16_t,A... args) {
++    return reinterpret_cast<R (*)(void *,A...)>((*reinterpret_cast<uintptr_t **>(object))[slot])(object,args...);
++}
++enum : uint16_t {kDivDispatch=0,kDivGetType=0,kDivGetInteger=0,kDivSetInteger=0,kDivGetFixed=0};
++#endif
++// One finger event; true when it now carries the bit.
++static bool mark(void *child) {
++    if(call<uint32_t,IOOptionBits>(child,kGetType,kDivGetType,0)!=kDigitizer)return false;   // the scan-time vendor child
++    const uint32_t index=(uint32_t)call<int32_t,uint32_t,IOOptionBits>(child,kGetInteger,kDivGetInteger,kIndex,0);
++    if(index>=kContacts) {native_touch_edge_stats[3]=native_touch_edge_stats[3]+1;return false;}
++    const uint32_t mask=(uint32_t)call<int32_t,uint32_t,IOOptionBits>(child,kGetInteger,kDivGetInteger,kMask,0);
++    const bool touch=call<int32_t,uint32_t,IOOptionBits>(child,kGetInteger,kDivGetInteger,kTouch,0)!=0;
++    if((mask&kMaskTouch) && touch) {   // the contact begins: its position now decides
++        const int32_t x=call<int32_t,uint32_t,IOOptionBits>(child,kGetFixed,kDivGetFixed,kX,0),y=call<int32_t,uint32_t,IOOptionBits>(child,kGetFixed,kDivGetFixed,kY,0);
++        fromEdge[index]=x<kEdgeX || x>65536-kEdgeX || y<kEdgeY || y>65536-kEdgeY;
++        native_touch_edge_stats[1]=native_touch_edge_stats[1]+1;
++        if(fromEdge[index])native_touch_edge_stats[2]=native_touch_edge_stats[2]+1;
++    }
++    const bool edged=fromEdge[index];
++    if(edged)call<void,uint32_t,int32_t,IOOptionBits>(child,kSetInteger,kDivSetInteger,kMask,(int32_t)(mask|kFromEdgeTip),0);
++    if(!touch && (mask&kMaskTouch))fromEdge[index]=false;   // the lift keeps the bit; the next contact with this index starts fresh
++    return edged;
++}
++static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {
++    if(event && call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0)==kDigitizer) {
++        OSArray *children=*reinterpret_cast<OSArray **>(reinterpret_cast<uint8_t *>(event)+24);
++        if(children && OSDynamicCast(OSArray,children) && children->getCount()) {
++            // A collection (the driver's touch-screen dispatch): its mask is the union of its fingers', so it takes the bit as well.
++            bool any=false;
++            for(unsigned i=0;i<children->getCount();++i) {
++                OSObject *child=children->getObject(i);
++                if(child && child->metaCast("IOHIDEvent"))any|=mark(child);
++                else native_touch_edge_stats[3]=native_touch_edge_stats[3]+1;
++            }
++            if(any) {
++                const uint32_t mask=(uint32_t)call<int32_t,uint32_t,IOOptionBits>(event,kGetInteger,kDivGetInteger,kMask,0);
++                call<void,uint32_t,int32_t,IOOptionBits>(event,kSetInteger,kDivSetInteger,kMask,(int32_t)(mask|kFromEdgeTip),0);
++            }
++        } else if(!children) mark(event);   // one transducer dispatched on its own
++    }
++#if __has_feature(ptrauth_calls)
++    originalDispatch(self,event,options);
++#else
++    reinterpret_cast<void (*)(IOService *,OSObject *,IOOptionBits)>(originalDispatch)(self,event,options);
++#endif
++}
++// This device's own event driver gets the wrapped copy; any other driver keeps the original table.
++#if __has_feature(ptrauth_calls)
++// The copy's slots are signed for their new addresses, each with its own discriminator. Those are Apple's: the diversity of each slot's
++// authenticated fixup in 24A446's kernelcache (IOHIDEventDriver's vtable, 220 slots, IOHIDFamily-2238.120.5; ipsw kernel cpp --methods).
++// They are not searched for: a kernel pointer's PAC has about 24 bits, so among 65536 discriminators a slot often has a second one whose
++// signature for the old address is the same, and the first match found was then wrong for the copy (slot 214, 0xcca1: a PAC failure in
++// IOHIDFamily and dead touch, untagged-31ec7a92ba). Every slot is checked against the original table before the copy is used; a table that
++// is not this one (another OS build) is left alone. [0] the outcome (1 another class, 2 a slot that did not check out, 3 installed), [1]
++// the number of slots copied (0 = not installed), [2] the first slot that did not check out (kSlots: none).
++extern "C" {volatile uint32_t native_touch_edge_install[3];}
++static const uint16_t kSlotDiversity[]={
++    0x3771,0x56b7,0xbaa2,0x3607,0x2e4a,0x3a87,0x89a9,0xfffc,0xfc74,0x5635,0xbe60,0x32e5,
++    0x9209,0x4a6a,0xedc5,0x5c68,0x6a10,0x7a2a,0xaf75,0x137e,0x0655,0x43aa,0x12e9,0x4578,
++    0x4275,0xff53,0x1814,0x122e,0x13f6,0x1d35,0xacb1,0x7eb0,0x1262,0x82eb,0x164e,0x37a5,
++    0xb659,0x6c51,0xa20f,0xb3b6,0x6bcb,0x5a20,0x5062,0x00d7,0x7c85,0x8a26,0x3539,0x688b,
++    0x1e60,0x1955,0x0689,0xc256,0xa383,0xf021,0x1f0a,0xb4bb,0x8ffc,0xb5b9,0x8764,0x5d96,
++    0x80d9,0x0c9c,0x5d0a,0xcbcc,0x617d,0x848a,0x2312,0x3540,0xc257,0x3025,0x9fc2,0x5038,
++    0xc666,0x6cc3,0x550c,0xa19a,0xa51b,0x4577,0x573c,0x1a4e,0x6c3d,0xb049,0xc4b2,0xc90d,
++    0x7d59,0x4897,0x3c68,0xb085,0x4529,0x639f,0xccfb,0x55eb,0xe933,0xaec3,0x5ec5,0x5219,
++    0xc6b2,0x8a43,0x4a20,0xd9f2,0x981a,0xa27f,0xc4f9,0x6b87,0x60a1,0x7e78,0x36aa,0x86ef,
++    0x9be9,0x7318,0x93b7,0x638e,0x61a6,0x9175,0x136b,0xdb58,0x4a31,0x0988,0x5393,0xabe0,
++    0x0ad9,0x6c99,0xd52d,0xe213,0x308f,0xd78d,0x3a1d,0xa390,0x240b,0x1b89,0x8d3c,0x2652,
++    0x7f14,0x0759,0x63c4,0x800f,0x9cc2,0x02ac,0x785f,0xcc6b,0x82cd,0x808e,0x37ce,0xa4c7,
++    0xe8de,0xa343,0x4bc0,0xf8a6,0xac7f,0x7974,0xea1b,0x4b35,0x9eb4,0x595a,0x5b2b,0x699e,
++    0x2b52,0xf40e,0x0ddb,0x0f88,0x8700,0x36c3,0x058e,0xf16e,0x3a71,0xda1e,0x10b6,0x8654,
++    0x96c3,0x4cb5,0x19b8,0x6518,0x5717,0xd2bf,0x09fa,0xad91,0xd335,0x4902,0xae57,0xaad9,
++    0x5299,0xe604,0x8660,0x0189,0xc3de,0x41f6,0x5c1e,0xb54e,0xef25,0x4bdd,0xefa8,0x9835,
++    0xae71,0x67cf,0xa85e,0x7b4f,0x4abb,0xc0d0,0x1134,0x7eca,0xf128,0xc748,0xa49a,0xde1d,
++    0x90ba,0xea29,0xce88,0xc62d,0x0078,0x0dce,0x454b,0xc58b,0xe23b,0x2684,0xcca1,0xfe11,
++    0x69fc,0xaaca,0x6518,0x7547,
++};
++static constexpr unsigned kDriverSlots=sizeof(kSlotDiversity)/sizeof(kSlotDiversity[0]);
++static_assert(kDriverSlots>kDispatch && kDriverSlots<=kSlots,"the dispatch slot lies in the table");
++static void install(IORegistryEntry *driver) {
++    if(originalDispatch || !driver)return;
++    if(kSlotDiversity[kDispatch]!=kDivDispatch)return;
++    // The table fits these classes only, each checked in 24A446's kernelcache to have exactly these 220 slots with these discriminators:
++    // IOHIDEventDriver, and AppleUserHIDEventService, its subclass that drives this device (the user-space HID driver's service). Any
++    // other subclass may have slots past the table, which a copy of this size would lose.
++    const OSMetaClass *meta=driver->getMetaClass();
++    const char *name=meta?meta->getClassName():nullptr;
++    if(!name || (strcmp(name,"IOHIDEventDriver") && strcmp(name,"AppleUserHIDEventService"))) {native_touch_edge_install[0]=1;return;}
++    void **table=vtableOf(driver);
++    void **copy=static_cast<void **>(IOMalloc(kDriverSlots*sizeof(void *)));
++    if(!copy)return;
++    unsigned copied=0;
++    native_touch_edge_install[2]=kSlots;
++    for(unsigned i=0;i<kDriverSlots;++i) {
++        void *entry=table[i];
++        void *function=entry?ptrauth_strip(entry,ptrauth_key_function_pointer):nullptr;
++        if(!entry || ptrauth_sign_unauthenticated(function,ptrauth_key_function_pointer,
++               ptrauth_blend_discriminator(&table[i],kSlotDiversity[i]))!=entry) {
++            native_touch_edge_install[2]=i;copied=0;break;
++        }
++        if(i==kDispatch) {
++            originalDispatch=reinterpret_cast<void (*)(IOService *,OSObject *,IOOptionBits)>(
++                ptrauth_sign_unauthenticated(function,ptrauth_key_function_pointer,0));
++            function=ptrauth_strip(reinterpret_cast<void *>(&dispatch),ptrauth_key_function_pointer);
++        }
++        copy[i]=ptrauth_sign_unauthenticated(function,ptrauth_key_function_pointer,ptrauth_blend_discriminator(&copy[i],kSlotDiversity[i]));
++        copied=i+1;
++    }
++    native_touch_edge_install[1]=copied;
++    if(copied!=kDriverSlots || !originalDispatch) {
++        native_touch_edge_install[0]=2;originalDispatch=nullptr;IOFree(copy,kDriverSlots*sizeof(void *));return;
++    }
++    native_touch_edge_install[0]=3;
++    __asm__ volatile("dmb ish":::"memory");
++    *reinterpret_cast<void **>(driver)=ptrauth_sign_unauthenticated(copy,ptrauth_key_process_independent_data,
++        ptrauth_blend_discriminator(driver,kVptrDiscriminator));
++    native_touch_edge_stats[0]=1;
++}
++#else
++static void install(IORegistryEntry *driver) {
++    if(originalDispatch || !driver)return;
++    uintptr_t *table=*reinterpret_cast<uintptr_t **>(driver);
++    uintptr_t *copy=static_cast<uintptr_t *>(IOMalloc(kSlots*sizeof(uintptr_t)));
++    if(!copy)return;
++    memcpy(copy,table,kSlots*sizeof(uintptr_t));
++    originalDispatch=copy[kDispatch];copy[kDispatch]=(uintptr_t)&dispatch;
++    __asm__ volatile("dmb ish":::"memory");
++    *reinterpret_cast<uintptr_t **>(driver)=copy;
++    native_touch_edge_stats[0]=1;
++}
++#endif
++#endif
++}  // namespace edge
++class NativeHidInput : public IOHIDDevice {
++    OSDeclareDefaultStructors(NativeHidInput)
++    IOWorkLoop *inputLoop=nullptr;
++    IOTimerEventSource *timer=nullptr;
++    bool down=false;
++    uint8_t buttons=0;   // report 2 bits held by the hardware buttons
++    bool touchEnabled=false;
++    // The digitizer is a separate service from the keyboard: backboardd matches digitizers by primary usage page/usage
++    // (Digitizer/Touch Screen) and the Built-In flag, which a combined keyboard-first descriptor would not provide.
++    bool touchOnly=false;
++    bool eventDriverFound=false;
++    int sensor=-1;   // 0 accelerometer, 1 gyroscope, 2 compass, 3 orientation, 4 ambient light, 5 wake gesture: a motion sensor device, nothing of the below but its reports
++    static void sensorNotify(void *context,const int32_t *milli) {
++        NativeHidInput *self=static_cast<NativeHidInput *>(context);
++        if(self && self->inputLoop)self->inputLoop->runAction(&NativeHidInput::sensorAction,self,const_cast<int32_t *>(milli));
++    }
++    static IOReturn sensorAction(OSObject *owner,void *milli,void *,void *,void *) {
++        NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self || !self->hasEventDriverCached())return kIOReturnNotReady;
++#if !(defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API && !__has_feature(ptrauth_calls))
++        if(self->sensor==4) {
++            IORegistryEntry *driver=eventDriver(self,4);
++            if(!driver || !&native_hid_light_event)return kIOReturnNotReady;
++            OSObject *event=native_hid_light_event(mach_absolute_time(),(uint32_t)((*static_cast<int32_t *>(milli)+500)/1000),0,0,0,0,0);
++            if(!event)return kIOReturnNoMemory;
++            edge::call<void,OSObject *,IOOptionBits>(driver,edge::kDispatch,edge::kDivDispatch,event,0);
++            event->release();return kIOReturnSuccess;
++        }
++#endif
++        const unsigned size=self->sensor==5?26:self->sensor==3?1:12;
++        unsigned char report[1+26+8]={1};memcpy(report+1,milli,size);
++        uint64_t us;absolutetime_to_nanoseconds(mach_absolute_time(),&us);us/=1000;
++        memcpy(report+1+size,&us,8);
++        IOBufferMemoryDescriptor *buffer=IOBufferMemoryDescriptor::withBytes(report,1+size+(self->sensor==5?0:8),kIODirectionNone);
++        IOReturn result=buffer?self->submitReport(buffer):kIOReturnNoMemory;
++        OSSafeReleaseNULL(buffer);return result;
++    }
++    IOReturn submitReport(IOMemoryDescriptor *report) {
++#if defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API
++        return handleReport(report,kIOHIDReportTypeInput,0);
++#else
++        return handleReport(report,0,0);
++#endif
++    }
++    uint32_t lastSeq=0;
++    // Fingers sent as down in the previous report; a vanished identifier gets one explicit tip-up report.
++    int prevIds[TOUCH_FINGERS]={-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
++    int prevX[TOUCH_FINGERS]={},prevY[TOUCH_FINGERS]={};
++    static unsigned transformCoordinate(int value,int maximum) {
++        if(value<0)value=0;if(value>=maximum)value=maximum-1;
++        return (unsigned)((long long)value*32767/(maximum-1));
++    }
++    // One finger set to the event driver. The touch thread (kits/sheng/TouchProbe.cpp) calls touchNotify after it publishes a frame; there is no timer
++    // watching the seqlock any more (it woke the work loop every 8 ms for nothing).
++    static void touchNotify(void *context) {
++        NativeHidInput *self=static_cast<NativeHidInput *>(context);
++        if(self && self->inputLoop)self->inputLoop->runAction(&NativeHidInput::touchAction,self);
++    }
++    static IOReturn touchAction(OSObject *owner,void *,void *,void *,void *) {
++        NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return kIOReturnSuccess;
++        self->touchSend();
++        return kIOReturnSuccess;
++    }
++    void touchSend() {
++        NativeHidInput *self=this;
++        if(!self->hasEventDriverCached())return;
++        uint32_t before=native_touch_seq;
++        if((before&1) || before==self->lastSeq)return;
++        __asm__ volatile("dmb ish":::"memory");
++        unsigned count=native_touch_count;if(count>TOUCH_FINGERS)count=TOUCH_FINGERS;
++        int ids[TOUCH_FINGERS],xs[TOUCH_FINGERS],ys[TOUCH_FINGERS];
++        for(unsigned i=0;i<count;++i){ids[i]=native_touch_ids[i];xs[i]=native_touch_xs[i];ys[i]=native_touch_ys[i];}
++        __asm__ volatile("dmb ish":::"memory");
++        if(native_touch_seq!=before)return;      // torn read: retry on the next tick
++        self->lastSeq=before;
++        // Sizes follow the axis maxima of the touch core: 30480 long, 20320 short, mapped to the same 0..32767 range.
++        unsigned char report[1+TOUCH_FINGERS*6+1]={3};
++        unsigned slot=0;
++        int nextIds[TOUCH_FINGERS],nextX[TOUCH_FINGERS],nextY[TOUCH_FINGERS];
++        for(unsigned i=0;i<count && slot<TOUCH_FINGERS;++i,++slot) {
++            unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);
++            unsigned char *f=report+1+slot*6;
++            f[0]=3;f[1]=(unsigned char)(ids[i]&0xff);f[2]=(unsigned char)x;f[3]=(unsigned char)(x>>8);f[4]=(unsigned char)y;f[5]=(unsigned char)(y>>8);   // tip, valid
++            nextIds[slot]=ids[i];nextX[slot]=(int)x;nextY[slot]=(int)y;
++        }
++        const unsigned downCount=slot;
++        if(downCount>=2)edge::native_touch_hid_multi[0]=edge::native_touch_hid_multi[0]+1;
++        if(downCount>edge::native_touch_hid_multi[1])edge::native_touch_hid_multi[1]=downCount;
++        // Identifiers that were down and are gone: tip up at the last known position. They are matched by identifier, not by slot:
++        // the producer packs its fingers, so when one lifts the others move down a slot and a slot match would lift a finger still
++        // down and leave the lifted one stuck.
++        for(unsigned j=0;j<TOUCH_FINGERS;++j) {
++            const int id=self->prevIds[j];
++            if(id<0)continue;
++            bool kept=false;
++            for(unsigned i=0;i<downCount && !kept;++i)kept=(ids[i]&0xff)==(id&0xff);
++            if(kept || slot>=TOUCH_FINGERS)continue;
++            unsigned char *f=report+1+slot*6;
++            f[0]=2;f[1]=(unsigned char)(id&0xff);   // tip up, valid
++            f[2]=(unsigned char)self->prevX[j];f[3]=(unsigned char)(self->prevX[j]>>8);
++            f[4]=(unsigned char)self->prevY[j];f[5]=(unsigned char)(self->prevY[j]>>8);
++            ++slot;edge::native_touch_hid_multi[2]=edge::native_touch_hid_multi[2]+1;
++        }
++        for(unsigned j=0;j<TOUCH_FINGERS;++j) {
++            self->prevIds[j]=j<downCount?nextIds[j]:-1;
++            if(j<downCount){self->prevX[j]=nextX[j];self->prevY[j]=nextY[j];}
++        }
++        if(!slot)return;
++        report[1+TOUCH_FINGERS*6]=(unsigned char)slot;
++        IOBufferMemoryDescriptor *buffer=IOBufferMemoryDescriptor::withBytes(report,sizeof(report),kIODirectionNone);
++        IOReturn result=buffer?self->submitReport(buffer):kIOReturnNoMemory;
++        OSSafeReleaseNULL(buffer);
++        native_hid_input_observed(6,result);
++        native_touch_hid_reports=native_touch_hid_reports+1;
++    }
++    // The button driver's thread calls buttonsNotify on every change of the pressed set.
++    static void buttonsNotify(void *context,uint32_t mask) {
++        NativeHidInput *self=static_cast<NativeHidInput *>(context);
++        if(self && self->inputLoop)self->inputLoop->runAction(&NativeHidInput::buttonsAction,self,reinterpret_cast<void *>(uintptr_t(mask)));
++    }
++    static IOReturn buttonsAction(OSObject *owner,void *mask,void *,void *,void *) {
++        NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return kIOReturnSuccess;
++        self->buttons=static_cast<uint8_t>(uintptr_t(mask)&0xe);
++        if(!self->hasEventDriverCached())return kIOReturnSuccess;
++        unsigned char report[]={2,static_cast<unsigned char>((self->down?1:0)|self->buttons)};
++        IOBufferMemoryDescriptor *buffer=IOBufferMemoryDescriptor::withBytes(report,sizeof(report),kIODirectionNone);
++        IOReturn result=buffer?self->submitReport(buffer):kIOReturnNoMemory;
++        OSSafeReleaseNULL(buffer);
++        native_hid_input_observed(4,result);
++        return kIOReturnSuccess;
++    }
++    bool hasEventDriverCached() {
++        if(!eventDriverFound) {
++            IORegistryEntry *driver=eventDriver(this,4);
++            eventDriverFound=driver!=nullptr;
++            if(driver && (touchEnabled || touchOnly))edge::install(driver);
++        }
++        return eventDriverFound;
++    }
++    static bool hasEventDriver(IORegistryEntry *parent,unsigned depth) {return eventDriver(parent,depth)!=nullptr;}
++    // The IOHIDEventDriver below this device, if one has attached.
++    static IORegistryEntry *eventDriver(IORegistryEntry *parent,unsigned depth) {
++        if(!depth)return nullptr;
++        OSIterator *it=parent->getChildIterator(gIOServicePlane);if(!it)return nullptr;
++        IORegistryEntry *found=nullptr;
++        while(OSObject *child=it->getNextObject()) {
++            IORegistryEntry *entry=OSDynamicCast(IORegistryEntry,child);
++            if(!entry)continue;
++            found=entry->metaCast("IOHIDEventDriver")?entry:eventDriver(entry,depth-1);
++            if(found)break;
++        }
++        it->release();return found;
++    }
++    static void tick(OSObject *owner,IOTimerEventSource *source) {
++        NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return;
++        native_hid_live_checkpoint(self);
++        if(self->touchOnly){source->setTimeoutMS(1000);return;}
++        if(!self->down && !hasEventDriver(self,4)) {
++            native_hid_input_observed(3,0);
++            source->setTimeoutMS(1000);
++            return;
++        }
++        native_hid_input_observed(3,1);
++        if(!self->down && !native_hid_input_requested()) {source->setTimeoutMS(1000);return;}
++        unsigned char report[]={2,static_cast<unsigned char>((self->down?0:1)|self->buttons)};
++        IOBufferMemoryDescriptor *buffer=IOBufferMemoryDescriptor::withBytes(report,sizeof(report),kIODirectionNone);
++        IOReturn result=buffer?self->submitReport(buffer):kIOReturnNoMemory;
++        OSSafeReleaseNULL(buffer);
++        native_hid_input_observed(self->down?5:4,result);
++        // Always attempt release, even if down returned an error: input must
++        // never be left pressed by an ambiguous report completion.
++        if(!self->down) {self->down=true;source->setTimeoutMS(100);}
++        else {self->down=false;source->setTimeoutMS(1000);}
++    }
++public:
++    void setTouchOnly() {touchOnly=true;}
++    void setSensor(unsigned kind) {sensor=(int)kind;}
++#if defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API
++    IOReturn setReport(IOMemoryDescriptor *report,IOHIDReportType type,IOOptionBits options) override {
++        if(sensor<0)return IOHIDDevice::setReport(report,type,options);
++        unsigned char data[5]={};
++        if(type!=kIOHIDReportTypeFeature || !report || report->getLength()<5)return kIOReturnBadArgument;
++        const bool prepared=report->prepare()==kIOReturnSuccess;
++        report->readBytes(0,data,sizeof(data));
++        if(prepared)report->complete();
++        uint32_t us;memcpy(&us,data+1,4);
++        if(data[0]!=1)return kIOReturnBadArgument;
++        if(&native_sensor_interval)native_sensor_interval((unsigned)sensor,us);
++        return kIOReturnSuccess;
++    }
++#endif
++    IOWorkLoop *getWorkLoop() const override {return inputLoop;}
++    OSString *newTransportString() const override {return OSString::withCString(sensor>=0?"SPU":touchOnly?"SPI":"Virtual");}
++    OSString *newProductString() const override {return OSString::withCString(sensor>=0?sensorNames[sensor]:touchOnly?"Offline touch digitizer":"Offline HID input probe");}
++    IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
++        if(!out)return kIOReturnBadArgument;
++        if(sensor>=0) {
++            *out=sensor==5?IOBufferMemoryDescriptor::withBytes(wakeDescriptor,sizeof(wakeDescriptor),kIODirectionNone)
++                :sensor==4?IOBufferMemoryDescriptor::withBytes(lightDescriptor,sizeof(lightDescriptor),kIODirectionNone)
++                :sensor==3?IOBufferMemoryDescriptor::withBytes(orientationDescriptor,sizeof(orientationDescriptor),kIODirectionNone)
++                :IOBufferMemoryDescriptor::withBytes(sensorDescriptors[sensor],sizeof(sensorDescriptors[sensor]),kIODirectionNone);
++            return *out?kIOReturnSuccess:kIOReturnNoMemory;
++        }
++        unsigned char combined[sizeof(descriptor)+sizeof(touchDescriptor)];
++        size_t size;
++        if(touchOnly){size=sizeof(touchDescriptor);memcpy(combined,touchDescriptor,size);}
++        else{
++            size=sizeof(descriptor);memcpy(combined,descriptor,size);
++            // Default: one device, keyboard collection first, digitizer second (the arrangement whose event driver
++            // and user client attach on hardware); the separate digitizer device is the opt-in sheng-touch-split.
++            if(touchEnabled){memcpy(combined+size,touchDescriptor,sizeof(touchDescriptor));size+=sizeof(touchDescriptor);}
++        }
++        *out=IOBufferMemoryDescriptor::withBytes(combined,size,kIODirectionNone);
++        return *out?kIOReturnSuccess:kIOReturnNoMemory;
++    }
++    bool start(IOService *provider) override {
++        inputLoop=IOWorkLoop::workLoop();if(!inputLoop)return false;
++        // Request the normal generic HID event personality for this owned
++        // keyboard. This is a matching property, not a client entitlement.
++        if(!setProperty("HIDDefaultBehavior",true))return false;
++        if(sensor>=0) {
++            setProperty("Built-In",true);
++            if(!IOHIDDevice::start(provider))return false;
++            if(&native_sensor_set_sink)native_sensor_set_sink((unsigned)sensor,&NativeHidInput::sensorNotify,this);
++            return true;
++        }
++        unsigned touch=0;
++        touchEnabled=PE_parse_boot_argn("sheng-touch-hid",&touch,sizeof(touch)) && touch==1;
++        // DigitizerCollectionDispatch: IOHIDEventDriver (setDigitizerProperties) reads it up the service plane and then sends each
++        // report's fingers as one digitizer collection with a child per finger. Without it a touch screen gets one event per finger,
++        // and backboardd takes each as the whole touch set, so no two fingers are ever down together for UIKit (no pinch, no
++        // multi-finger or system gestures).
++        if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);}
++        if(!IOHIDDevice::start(provider))return false;
++        timer=IOTimerEventSource::timerEventSource(this,tick);
++        if(!timer || inputLoop->addEventSource(timer)!=kIOReturnSuccess) {
++            OSSafeReleaseNULL(timer);IOHIDDevice::stop(provider);return false;
++        }
++        if(touchOnly||touchEnabled) {
++            if(&native_touch_set_sink)native_touch_set_sink(&NativeHidInput::touchNotify,this);
++        }
++        if(!touchOnly && &native_buttons_set_sink)native_buttons_set_sink(&NativeHidInput::buttonsNotify,this);
++        setProperty("OfflineInputProbe",true);
++        native_hid_input_observed(2,0);
++        timer->setTimeoutMS(1000);return true;
++    }
++    void stop(IOService *provider) override {
++        if(sensor>=0) {
++            if(&native_sensor_set_sink)native_sensor_set_sink((unsigned)sensor,nullptr,nullptr);
++            IOHIDDevice::stop(provider);return;
++        }
++        if((touchOnly||touchEnabled) && &native_touch_set_sink)native_touch_set_sink(nullptr,nullptr);
++        if(!touchOnly && &native_buttons_set_sink)native_buttons_set_sink(nullptr,nullptr);
++        if(timer){timer->cancelTimeout();inputLoop->removeEventSource(timer);OSSafeReleaseNULL(timer);}
++        IOHIDDevice::stop(provider);
++    }
++    void free() override {OSSafeReleaseNULL(inputLoop);IOHIDDevice::free();}
++};
++OSDefineMetaClassAndStructors(NativeHidInput,IOHIDDevice)
++extern "C" IOService *native_hid_input_allocate(void) {return new NativeHidInput;}
++extern "C" IOService *native_hid_touch_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setTouchOnly();return device;}
++extern "C" IOService *native_hid_sensor_allocate(unsigned kind) {
++    if(kind>5)return nullptr;
++    NativeHidInput *device=new NativeHidInput;if(device)device->setSensor(kind);return device;
++}
+diff --git a/drivers/ShengHidInput/README.md b/drivers/ShengHidInput/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f79ab5cda4c1ff78605c9222257329e1af32867
+--- /dev/null
++++ b/drivers/ShengHidInput/README.md
+@@ -0,0 +1,15 @@
++# ShengHidInput
++
++sheng touch input through IOHIDDevice.
++
++used by the sheng touch path.
++
++Build and interface details: [documentation](https://unixnu.com/drivers/sheng-hid-input). Component sources and dependencies: [catalog](https://unixnu.com/reference/components).
++
++The legacy builder is limited to arm64 iOS 17 / IOHIDFamily 2031.120.4.
++For arm64e source-interface compilation, use UniXNU's
++`scripts/build-sheng-source-drivers.py`. It selects `IOHIDDevice.h`, uses the
++report-type enum and omits the legacy virtual-table edge-event patch.
++The generated report distinguishes compilation from family linking and device
++qualification; HID startup and edge gestures remain pending.
++See the [migration procedure](https://unixnu.com/porting/migration#source-drivers).
+diff --git a/package/build.sh b/package/build.sh
+index 425022e7ab6f5c9611450685134d6cd7f14fd8e6..9a8df16c7a2b514d40f67a8cd327a7ab530b76e2 100755
+--- a/package/build.sh
++++ b/package/build.sh
+@@ -46,9 +46,14 @@ if [ ! -f "$EDK2/MdePkg/Library/BaseFdtLib/libfdt/libfdt/fdt.c" ] || [ ! -d "$ED
+ fi
+ 
+ # BaseTools host utilities (GenFw, GenFv, ...), built once from source.
+-if [ ! -x "$EDK2/BaseTools/Source/C/bin/GenFw" ]; then
++# VfrCompile's makefile lets two parallel jobs generate VfrLexer.cpp at once, and now and then one compiles the other's half-written
++# file ("redefinition of 'act2'"). One job after a failure finishes what is left; both tools are checked, since either can be missing.
++if [ ! -x "$EDK2/BaseTools/Source/C/bin/GenFw" ] || [ ! -x "$EDK2/BaseTools/Source/C/bin/VfrCompile" ]; then
+   echo "== building BaseTools C utilities"
+-  make -C "$EDK2/BaseTools/Source/C" -j"$JOBS" >/dev/null
++  make -C "$EDK2/BaseTools/Source/C" -j"$JOBS" >/dev/null || {
++    echo "== BaseTools: again with one job"
++    make -C "$EDK2/BaseTools/Source/C" -j1 >/dev/null
++  }
+ fi
+ 
+ export WORKSPACE=$BUILD_DIR
+diff --git a/patches/mesa/mesa-log-syslog-on-apple.patch b/patches/mesa/mesa-log-syslog-on-apple.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfe810df5dfbb764fce22dad6543023fc7749776
+--- /dev/null
++++ b/patches/mesa/mesa-log-syslog-on-apple.patch
+@@ -0,0 +1,16 @@
++diff --git a/src/util/log.c b/src/util/log.c
++index b594a8f..e64a668 100644
++--- a/src/util/log.c
+++++ b/src/util/log.c
++@@ -128,6 +128,11 @@ mesa_log_init_once(void)
++       /* stderr from windows applications without console is not usually
++        * visible, so communicate with the debugger instead */
++       mesa_log_control |= MESA_LOG_CONTROL_WINDBG;
+++#endif
+++#if DETECT_OS_APPLE
+++      /* A daemon's stderr goes nowhere on iOS (backboardd's Turnip), but
+++       * syslog() reaches the unified log: a lost device names its cause there */
+++      mesa_log_control |= MESA_LOG_CONTROL_SYSLOG;
++ #endif
++    }
++ 
+diff --git a/patches/mesa/turnip-darwin-bo-check.patch b/patches/mesa/turnip-darwin-bo-check.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..75c19dd532ec1fbf2c5752cc3aa2b05afd7b20ab
+--- /dev/null
++++ b/patches/mesa/turnip-darwin-bo-check.patch
+@@ -0,0 +1,167 @@
++Turnip on Darwin: report GPU addresses below the clients' window, and zero a freed BO's slot before it can be reused.
++
++S9+ iOS 27 (m4-ios27-g5p, g5r): backboardd's IBs called GPU addresses with the high word 0 (CP_INDIRECT_BUFFER 0x014c8000 while
++0x1_014c8000 is a mapped BO), and the GPU faulted. tu_cs_emit_ib, the submission, the draw states, BO creation and BO release now send
++the whole BO record to the kernel's log (tu_darwin_report_bo, note kind 9) when they meet such an address, and darwin_bo_init reports a
++slot that is still in use. darwin_bo_finish zeroed the slot after the BO had already entered the reuse cache, so another thread could
++reuse the handle in between and have its live BO wiped; the slot is now zeroed first.
++diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
++--- a/src/freedreno/vulkan/tu_knl_darwin.cc
+++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
++@@ -298,6 +298,51 @@
++    note.count = count;
++    memcpy(note.words, words, count * sizeof(uint32_t));
++    return dw_call(NativeAdrenoMethodNote, &note, sizeof(note), NULL, 0) == KERN_SUCCESS;
+++}
+++
+++/* S9+ iOS 27 (m4-ios27-g5p, g5r; turnip-darwin-bo-check.patch): backboardd's IBs called GPU addresses with the high word 0, below the
+++ * clients' 4 GiB window (CP_INDIRECT_BUFFER 0x014c8000 while 0x1_014c8000 is a mapped BO), so the GPU faulted. These reports go to the
+++ * kernel's Turnip trace (note kind 9, logged as "tu bo" lines), at most 24 a process, each as two notes:
+++ *   [tag | n << 16, address lo, hi, a, then the BO record's 26 words]
+++ *   [tag + 0x10 | n << 16, record pointer lo, hi, b, the thread, iova read again lo, hi, whether the device's slot for the record's
+++ *    gem_handle is this record, then 11 words of the slot before and 11 of the slot after (when they are in the same node)]
+++ * Tags: 0x300 tu_cs_emit_ib (a: offset, b: size), 0x301 a submission's IB (a: offset, b: size), 0x302 a BO freed with such an iova,
+++ * 0x303 a BO made with one, 0x304 darwin_bo_init found its slot in use (the record is the old one), 0x305 a draw state (a: group). */
+++extern "C" __attribute__((visibility("default"))) void
+++tu_darwin_report_bo(struct tu_device *dev, uint32_t tag, const struct tu_bo *bo, uint64_t iova, uint32_t a, uint32_t b)
+++{
+++   static uint32_t reports;
+++   const uint32_t n = p_atomic_inc_return(&reports);
+++   if (n > 24)
+++      return;
+++   static_assert(sizeof(struct tu_bo) == 26 * sizeof(uint32_t), "the record fills the note");
+++   uint32_t w[30] = {};
+++   w[0] = tag | n << 16;
+++   w[1] = (uint32_t)iova;
+++   w[2] = (uint32_t)(iova >> 32);
+++   w[3] = a;
+++   if (bo)
+++      memcpy(&w[4], bo, sizeof(*bo));
+++   tu_darwin_note(9, w, 30);
+++   uint32_t v[30] = {};
+++   v[0] = (tag + 0x10) | n << 16;
+++   v[1] = (uint32_t)(uintptr_t)bo;
+++   v[2] = (uint32_t)((uintptr_t)bo >> 32);
+++   v[3] = b;
+++   v[4] = pthread_mach_thread_np(pthread_self());
+++   if (bo) {
+++      const uint64_t again = p_atomic_read(&bo->iova);
+++      v[5] = (uint32_t)again;
+++      v[6] = (uint32_t)(again >> 32);
+++      const uint32_t handle = bo->gem_handle;
+++      v[7] = handle && dev ? (tu_device_lookup_bo(dev, handle) == bo ? 1 : 2) : 0;
+++      /* util_sparse_array nodes of 512 (tu_device.cc): neighbours inside the node only */
+++      if (handle && dev && handle % 512 && tu_device_lookup_bo(dev, handle - 1) + 1 == bo)
+++         memcpy(&v[8], (const char *)bo - 44, 44);
+++      if (handle && dev && (handle + 1) % 512 && tu_device_lookup_bo(dev, handle + 1) == bo + 1)
+++         memcpy(&v[19], bo + 1, 44);
+++   }
+++   tu_darwin_note(9, v, 30);
++ }
++ 
++ extern "C" __attribute__((visibility("default"))) const char *tu_darwin_frame_build_id(void);
++@@ -942,6 +987,10 @@
++    uint32_t gem_handle = (uint32_t)handle;
++    struct tu_bo *bo = tu_device_lookup_bo(dev, gem_handle);
++    assert(bo && bo->gem_handle == 0);
+++   if (unlikely(bo->gem_handle || bo->refcnt))   /* turnip-darwin-bo-check.patch: the slot is still someone's */
+++      tu_darwin_report_bo(dev, 0x304, bo, iova, (uint32_t)handle, (uint32_t)(handle >> 32));
+++   if (TU_DARWIN_LOW_ADDRESS(iova))
+++      tu_darwin_report_bo(dev, 0x303, NULL, iova, (uint32_t)handle, reused);
++ 
++    name = tu_debug_bos_add(dev, size, name);
++ 
++@@ -1137,6 +1186,16 @@
++       TU_RMV(bo_unmap, dev, bo);
++    TU_RMV(bo_destroy, dev, bo);
++ 
+++   /* turnip-darwin-bo-check.patch: the record is taken and the slot zeroed before the BO can be reused. The slot used to be zeroed
+++    * after retire->lock was released, when a BO whose fence had completed was already in the reuse cache: another thread's
+++    * darwin_bo_init could take its handle (the same slot) in between, and the late memset wiped that live BO (iova 0). */
+++   if (TU_DARWIN_LOW_ADDRESS(bo->iova))
+++      tu_darwin_report_bo(dev, 0x302, bo, bo->iova, 0, 0);
+++   struct darwin_retired_bo record = {bo->darwin_handle, bo->iova, bo->darwin_alloc_size ? bo->darwin_alloc_size : bo->size, bo->map,
+++                                      bo->darwin_token, 0, bo->darwin_alloc_size != 0, bo->darwin_read_only};
+++   /* The BO structs live in a sparse array: zero the entry to mark it free. */
+++   memset(bo, 0, sizeof(*bo));
+++
++    struct darwin_retire_state *retire = (struct darwin_retire_state *)dev->darwin_retire;
++    pthread_mutex_lock(&retire->lock);
++    darwin_reap_locked(dev, retire);
++@@ -1158,8 +1217,8 @@
++       uint32_t fence = dw.last_fence;
++       pthread_mutex_unlock(&dw.lock);
++       unsigned slot = (retire->head + retire->count) % retire->capacity;
++-      retire->entries[slot] = {bo->darwin_handle, bo->iova, bo->darwin_alloc_size ? bo->darwin_alloc_size : bo->size, bo->map,
++-                               bo->darwin_token, fence, bo->darwin_alloc_size != 0, bo->darwin_read_only};
+++      record.fence = fence;
+++      retire->entries[slot] = record;
++       ++retire->count;
++       ++retire->enqueued;
++       darwin_reap_locked(dev, retire);
++@@ -1170,9 +1229,6 @@
++    }
++    pthread_mutex_unlock(&retire->lock);
++ 
++-   /* The BO structs live in a sparse array: zero the entry to mark it free. */
++-   memset(bo, 0, sizeof(*bo));
++-
++    u_rwlock_rdunlock(&dev->dma_bo_lock);
++ }
++ 
++@@ -1210,6 +1266,8 @@
++          .iova = entries[i].bo->iova + entries[i].offset,
++          .bytes = entries[i].size,
++       };
+++      if (TU_DARWIN_LOW_ADDRESS(cmds[i].iova))   /* turnip-darwin-bo-check.patch */
+++         tu_darwin_report_bo(device, 0x301, entries[i].bo, cmds[i].iova, entries[i].offset, entries[i].size);
++    }
++ }
++ 
++diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
++--- a/src/freedreno/vulkan/tu_cs.h
+++++ b/src/freedreno/vulkan/tu_cs.h
++@@ -373,6 +373,14 @@
++    tu_cs_emit_pkt4(cs, reg, 1);
++    tu_cs_emit(cs, value);
++ }
+++
+++#ifdef TU_HAS_DARWIN
+++/* S9+ (turnip-darwin-bo-check.patch): a GPU address below the NativeAdreno clients' window (4 GiB) about to be emitted. The BO
+++ * record (bo may be NULL) and its neighbours go to the kernel's log as notes; see tu_knl_darwin.cc. */
+++extern "C" void tu_darwin_report_bo(struct tu_device *dev, uint32_t tag, const struct tu_bo *bo, uint64_t iova, uint32_t a,
+++                                    uint32_t b);
+++#define TU_DARWIN_LOW_ADDRESS(iova) unlikely((uint64_t)(iova) < (UINT64_C(1) << 32))
+++#endif
++ 
++ /**
++  * Emit a CP_INDIRECT_BUFFER command packet.
++@@ -385,8 +393,13 @@
++    assert(entry->size % sizeof(uint32_t) == 0);
++    assert(entry->offset % sizeof(uint32_t) == 0);
++ 
+++   const uint64_t iova = entry->bo->iova + entry->offset;
+++#ifdef TU_HAS_DARWIN
+++   if (TU_DARWIN_LOW_ADDRESS(iova))
+++      tu_darwin_report_bo(cs->device, 0x300, entry->bo, iova, entry->offset, entry->size);
+++#endif
++    tu_cs_emit_pkt7(cs, CP_INDIRECT_BUFFER, 3);
++-   tu_cs_emit_qw(cs, entry->bo->iova + entry->offset);
+++   tu_cs_emit_qw(cs, iova);
++    tu_cs_emit(cs, entry->size / sizeof(uint32_t));
++ }
++ 
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
++@@ -1179,6 +1179,10 @@
++ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
++ {
++    uint32_t enable_mask;
+++#ifdef TU_HAS_DARWIN
+++   if (state.size && TU_DARWIN_LOW_ADDRESS(state.iova))   /* turnip-darwin-bo-check.patch */
+++      tu_darwin_report_bo(cs->device, 0x305, NULL, state.iova, id, state.size);
+++#endif
++    switch (id) {
++    case TU_DRAW_STATE_VS:
++    case TU_DRAW_STATE_FS:
+diff --git a/patches/mesa/turnip-darwin-cs-refused.patch b/patches/mesa/turnip-darwin-cs-refused.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..0421ad87202666ed8a34ead1d07849a927a888bf
+--- /dev/null
++++ b/patches/mesa/turnip-darwin-cs-refused.patch
+@@ -0,0 +1,187 @@
++Turnip on Darwin: a refused command-stream BO loses the device instead of writing through NULL.
++
++The NativeAdreno driver refuses every allocation on a process table it lost to a GPU fault (UniXNU NativeAdrenoVm::fail). tu_cs_reserve
++ignores tu_cs_reserve_space's result (its TODO), so a command buffer begun on such a table wrote its first packet through NULL: S9+
++iOS 27 m4-ios27-g5z, backboardd SIGSEGV in tu_init_hw under tu_BeginCommandBuffer (nmb_render_encoder_new). Now a refused BO calls
++vk_device_set_lost, which the Metal bridge reports like any lost device, and the stream's later writes (and sub-streams and
++allocations whose callers ignore the result) go to a static scratch buffer that is never submitted. tu_cs_reset clears the state.
++diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
++index 47e1939..7c57444 100644
++--- a/src/freedreno/vulkan/tu_cs.cc
+++++ b/src/freedreno/vulkan/tu_cs.cc
++@@ -98,9 +98,46 @@ tu_cs_finish(struct tu_cs *cs)
++    free(cs->read_write.bos);
++ }
++ 
+++/* S9+ (turnip-darwin-cs-refused.patch): the NativeAdreno driver refuses every allocation on a process table it lost to a GPU fault
+++ * (UniXNU NativeAdrenoVm::fail). tu_cs_reserve ignores tu_cs_reserve_space's result, so a command buffer begun on such a table
+++ * wrote its first packet through NULL (m4-ios27-g5z: backboardd SIGSEGV in tu_init_hw under tu_BeginCommandBuffer). Now a refused
+++ * BO loses the device, which the Metal bridge reports (the process ends and is restarted as for any lost device), and the stream's
+++ * further writes go to this buffer, whose contents nobody reads: a lost device submits nothing. */
+++static constexpr uint32_t TU_CS_LOST_SINK_DWORDS = 1u << 18;
+++alignas(64) static uint32_t tu_cs_lost_sink[TU_CS_LOST_SINK_DWORDS];
+++static struct tu_bo tu_cs_lost_bo;
+++
+++/* Room for \a dwords more in the scratch buffer from cs->cur, starting over at its beginning when it is full. */
+++static void
+++tu_cs_lost_room(struct tu_cs *cs, uint32_t dwords)
+++{
+++   if (dwords > TU_CS_LOST_SINK_DWORDS) {
+++      mesa_loge("%s: %u dwords after a refused BO, more than the scratch buffer holds", cs->name ? cs->name : "cs", dwords);
+++      abort();
+++   }
+++   if (!cs->cur || cs->cur < tu_cs_lost_sink || cs->cur > tu_cs_lost_sink + TU_CS_LOST_SINK_DWORDS ||
+++       (uint32_t) (tu_cs_lost_sink + TU_CS_LOST_SINK_DWORDS - cs->cur) < dwords)
+++      cs->cur = tu_cs_lost_sink;
+++   cs->start = cs->cur;
+++   cs->end = tu_cs_lost_sink + TU_CS_LOST_SINK_DWORDS;
+++   cs->reserved_end = cs->cur + dwords;
+++}
+++
+++static void
+++tu_cs_refused(struct tu_cs *cs, uint32_t dwords, VkResult result)
+++{
+++   if (!cs->lost && cs->device && !vk_device_is_lost_no_report(&cs->device->vk))
+++      vk_device_set_lost(&cs->device->vk, "%s: a command-stream BO was refused (%s); the stream is discarded",
+++                         cs->name ? cs->name : "cs", vk_Result_to_str(result));
+++   cs->lost = true;
+++   tu_cs_lost_room(cs, dwords);
+++}
+++
++ static struct tu_bo *
++ tu_cs_current_bo(const struct tu_cs *cs)
++ {
+++   if (unlikely(cs->lost) && !cs->refcount_bo && !(cs->writeable ? cs->read_write.bo_count : cs->read_only.bo_count))
+++      return &tu_cs_lost_bo;
++    if (cs->refcount_bo) {
++       return cs->refcount_bo;
++    } else {
++@@ -117,6 +154,8 @@ tu_cs_current_bo(const struct tu_cs *cs)
++ static uint32_t
++ tu_cs_get_offset(const struct tu_cs *cs)
++ {
+++   if (unlikely(cs->lost))
+++      return 0;
++    const struct tu_bo_array *bos = cs->writeable ? &cs->read_write : &cs->read_only;
++    return (cs->refcount_bo || bos->bo_count != 0) ? cs->start - (uint32_t *) tu_cs_current_bo(cs)->map : 0;
++ }
++@@ -130,6 +169,8 @@ tu_cs_get_cur_iova(const struct tu_cs *cs)
++ {
++    if (cs->mode == TU_CS_MODE_EXTERNAL)
++       return cs->external_iova + ((char *) cs->cur - (char *) cs->start);
+++   if (unlikely(cs->lost))
+++      return 0;
++    return tu_cs_current_bo(cs)->iova + ((char *) cs->cur - (char *) tu_cs_current_bo(cs)->map);
++ }
++ 
++@@ -225,6 +266,12 @@ tu_cs_add_entry(struct tu_cs *cs)
++    /* entries are only for TU_CS_MODE_GROW */
++    assert(cs->mode == TU_CS_MODE_GROW);
++ 
+++   /* a lost stream's packets are in the scratch buffer: no entry */
+++   if (unlikely(cs->lost)) {
+++      cs->start = cs->cur;
+++      return;
+++   }
+++
++    /* disallow empty entry */
++    assert(!tu_cs_is_empty(cs));
++ 
++@@ -256,6 +303,9 @@ tu_cs_add_entries(struct tu_cs *cs, struct tu_cs *target)
++    assert(cs->mode == TU_CS_MODE_GROW);
++    assert(target->mode == TU_CS_MODE_GROW);
++ 
+++   if (unlikely(cs->lost || target->lost))
+++      return VK_ERROR_DEVICE_LOST;
+++
++    if (!tu_cs_is_empty(cs))
++       tu_cs_add_entry(cs);
++ 
++@@ -344,8 +394,15 @@ tu_cs_begin_sub_stream_aligned(struct tu_cs *cs, uint32_t count,
++       result = tu_cs_reserve_space(cs, count * size + (size - tu_cs_get_offset(cs)) % size);
++       cs->start += (size - tu_cs_get_offset(cs)) % size;
++    }
++-   if (result != VK_SUCCESS)
++-      return result;
+++   if (result != VK_SUCCESS || unlikely(cs->lost)) {
+++      /* Most callers ignore the result: they get a sub-stream over scratch memory, never submitted. */
+++      if (!cs->lost)
+++         tu_cs_refused(cs, count * size, result);
+++      cs->cur = cs->start;
+++      tu_cs_init_external(sub_cs, cs->device, cs->cur, cs->reserved_end, 0, cs->writeable);
+++      tu_cs_begin(sub_cs);
+++      return result != VK_SUCCESS ? result : VK_ERROR_DEVICE_LOST;
+++   }
++ 
++    cs->cur = cs->start;
++ 
++@@ -385,8 +442,16 @@ tu_cs_alloc(struct tu_cs *cs,
++    /* TODO: smarter way to deal with alignment? */
++ 
++    VkResult result = tu_cs_reserve_space(cs, count * size + (size-1));
++-   if (result != VK_SUCCESS)
++-      return result;
+++   if (result != VK_SUCCESS || unlikely(cs->lost)) {
+++      /* Callers that ignore the result (tu_cs_draw_state) write into scratch memory, never submitted. */
+++      if (!cs->lost)
+++         tu_cs_refused(cs, count * size + (size - 1), result);
+++      memory->map = cs->cur;
+++      memory->iova = 0;
+++      memory->writeable = cs->writeable;
+++      cs->start = cs->cur = cs->cur + count * size;
+++      return result != VK_SUCCESS ? result : VK_ERROR_DEVICE_LOST;
+++   }
++ 
++    struct tu_bo *bo = tu_cs_current_bo(cs);
++    size_t offset = align(tu_cs_get_offset(cs), size);
++@@ -436,6 +501,11 @@ tu_cs_end_sub_stream(struct tu_cs *cs, struct tu_cs *sub_cs)
++ VkResult
++ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
++ {
+++   if (unlikely(cs->lost)) {
+++      tu_cs_lost_room(cs, reserved_size);
+++      return VK_ERROR_DEVICE_LOST;
+++   }
+++
++    if (tu_cs_get_space(cs) < reserved_size) {
++       if (cs->mode == TU_CS_MODE_EXTERNAL) {
++          UNREACHABLE("cannot grow external buffer");
++@@ -461,8 +531,10 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
++       /* switch to a new BO */
++       uint32_t new_size = MAX2(cs->next_bo_size, reserved_size);
++       VkResult result = tu_cs_add_bo(cs, new_size);
++-      if (result != VK_SUCCESS)
+++      if (result != VK_SUCCESS) {
+++         tu_cs_refused(cs, reserved_size, result);
++          return result;
+++      }
++ 
++       if (cs->cond_stack_depth) {
++          cs->reserved_end = cs->cur + reserved_size;
++@@ -510,6 +582,11 @@ tu_cs_reset(struct tu_cs *cs)
++       return;
++    }
++ 
+++   if (unlikely(cs->lost)) {
+++      cs->lost = false;
+++      cs->start = cs->cur = cs->reserved_end = cs->end = NULL;
+++   }
+++
++    for (uint32_t i = 0; i + 1 < cs->read_only.bo_count; ++i) {
++       TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
++       tu_bo_finish(cs->device, cs->read_only.bos[i]);
++diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
++index 5a0b1a0..2f9bdae 100644
++--- a/src/freedreno/vulkan/tu_cs.h
+++++ b/src/freedreno/vulkan/tu_cs.h
++@@ -115,6 +115,10 @@ struct tu_cs
++ 
++    uint32_t breadcrumb_emit_after;
++ 
+++   /* A BO this stream needed was refused (turnip-darwin-cs-refused.patch): the device is lost and the stream's writes go to a scratch
+++    * buffer that is never submitted, so its recording runs to the end instead of writing through NULL. Cleared by tu_cs_reset. */
+++   bool lost;
+++
++    tu_pkt *pkt;
++ 
++    tu_crb crb(uint32_t nregs);
+diff --git a/patches/mesa/turnip-darwin-log-device-lost.patch b/patches/mesa/turnip-darwin-log-device-lost.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..e153953484e2bb50255250ec34ff0a1d443d6576
+--- /dev/null
++++ b/patches/mesa/turnip-darwin-log-device-lost.patch
+@@ -0,0 +1,22 @@
++Turnip on Darwin: log the reason of every lost device at once (mesa_loge), beside vk_device_set_lost.
++
++The S9+ iOS 27 render server lost its device under load (metal2vulkan's submission_error: a submission answered VK_ERROR_DEVICE_LOST),
++and vk_device_set_lost's message went only to the instance's debug messengers, which the Metal bridge never received. Every call in
++tu_knl_darwin.cc passes a literal format, so the reason is prefixed and logged through mesa_log (syslog on Apple,
++mesa-log-syslog-on-apple.patch), with the kernel's status where the call has one.
++diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
++--- a/src/freedreno/vulkan/tu_knl_darwin.cc
+++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
++@@ -34,6 +34,12 @@
++ #include "tu_knl.h"
++ #include "tu_queue.h"
++ #include "tu_rmv.h"
+++
+++/* Every lost device logs its reason at once (S9+ iOS 27, m4-ios27-g5g..g5i): vk_device_set_lost's message goes to the instance's debug
+++ * messengers, and the Metal bridge's never received it, so backboardd's losses (a failed submission) had no cause in the log. */
+++#undef vk_device_set_lost
+++#define vk_device_set_lost(dev, ...) \
+++   (mesa_loge("darwin: device lost: " __VA_ARGS__), _vk_device_set_lost(dev, __FILE__, __LINE__, __VA_ARGS__))
++ 
++ /* 'NTNL': first word of a tunnelled call, as served by the driver (NativeAdrenoPublish.cpp). */
++ #define DW_TUNNEL_MAGIC 0x4e544e4cu
+diff --git a/patches/mesa/turnip-darwin-unmap-refused.patch b/patches/mesa/turnip-darwin-unmap-refused.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..3558c77cf429bd75881169220e2eab86fdb65e29
+--- /dev/null
++++ b/patches/mesa/turnip-darwin-unmap-refused.patch
+@@ -0,0 +1,25 @@
++Turnip on Darwin: a refused CPU unmap of a BO is not a lost device.
++
++The NativeAdreno driver removes a BO's user mappings itself (dropViews, "forced unmaps") so no page is freed under a live mapping. When
++it has, Turnip's later IOConnectUnmapMemory64 is refused (S9+ iOS 27, m4-ios27-g5j: 0x35 in chronod, seven lost devices). The
++mapping is gone either way: log the first refusals and go on to hand the lease and the BO back.
++diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
++--- a/src/freedreno/vulkan/tu_knl_darwin.cc
+++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
++@@ -600,8 +600,14 @@
++    if (*token) {
++       if (*mapping) {
++          kern_return_t kr = IOConnectUnmapMemory64(dw.conn, *token, mach_task_self(), (mach_vm_address_t)(uintptr_t)*mapping);
++-         if (kr != KERN_SUCCESS)
++-            return retire->failure = vk_device_set_lost(&dev->vk, "deferred CPU unmap failed: 0x%x", kr);
+++         /* The driver tears a BO's user mappings down itself (NativeAdrenoPublish.cpp dropViews, its "forced unmaps"), so that no page is
+++          * freed under a live mapping: by the time this runs the mapping may be gone, and the unmap is refused (S9+ iOS 27 chronod,
+++          * m4-ios27-g5j: 0x35, seven lost devices). Nothing is left to undo then; the lease and the BO are still handed back below. */
+++         if (kr != KERN_SUCCESS) {
+++            static uint32_t refused;
+++            if (p_atomic_inc_return(&refused) <= 4)
+++               mesa_logw("darwin: CPU unmap refused (0x%x): the driver already removed the mapping; going on", kr);
+++         }
++          *mapping = NULL;
++       }
++       NativeAdrenoAbiBoCpuUnmap undo = {.handle = handle, .token = *token};
+diff --git a/patches/mesa/turnip-draw-outputs.patch b/patches/mesa/turnip-draw-outputs.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..10e01187ab357da24d1bca27bc0de3f70126dd4e
+--- /dev/null
++++ b/patches/mesa/turnip-draw-outputs.patch
+@@ -0,0 +1,120 @@
++Turnip: the per-draw records say where each draw's colour goes (diagnostic, with turnip-draw-times.patch).
++
++turnip-fs-mrt-count.patch makes a fill that writes one target of Core Animation's three run ~6x faster in a stand-alone test, but
++Core Animation's own slow fills didn't speed up. To see why, each timed draw record (tu_draw_rec, now 48 bytes) also holds the
++FRAG_RESULT_DATAn locations its fragment shader writes, the blend state's attachment count and colour write enables, the pass's
++colour attachment count, whether the blend draw state came from the pipeline, the colour attachment location map, and what
++tu6_emit_blend put in the bound blend draw state: the SP/RB_PS_MRT_CNTL count, the count before the cap and the cap. The last is
++found through a direct-mapped table of notes keyed by the draw state's address (tu_blend_note_lookup), written by tu6_emit_blend
++for pipeline and dynamic blend state alike.
++
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-17 13:49:12
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-17 13:49:31
++@@ -4221,9 +4221,15 @@
++    uint8_t blend;            /* bit 0 blend enabled on attachment 0, bits 4-7 its write mask */
++    uint32_t misc;            /* fs colour outputs | highest GPR << 8 | max waves << 16 */
++    uint32_t gpu_ns;          /* GPU time over all bins; 0 until it ran */
++-   uint32_t pad;
+++   /* turnip-draw-outputs.patch: where the draw's colour goes */
+++   uint8_t out_mask;         /* the FRAG_RESULT_DATAn locations its fragment shader writes */
+++   uint8_t att_count;        /* the blend state's attachment count */
+++   uint8_t write_enables;    /* its colour write enables */
+++   uint8_t rp_colors;        /* the pass's colour attachments | blend from the pipeline << 7 */
+++   uint32_t cal_map;         /* attachment i's location in bits 4i-4i+3, 0xf unused */
+++   uint32_t mrt_note;        /* the bound blend draw state's tu_blend_note_lookup */
++ };
++-static_assert(sizeof(struct tu_draw_rec) == 40, "draw record");
+++static_assert(sizeof(struct tu_draw_rec) == 48, "draw record");
++ struct tu_draw_pass {
++    uint64_t ns;              /* os_time_get_nano() at its first draw */
++    uint32_t slot, pass_seq;  /* pass_seq: its tu_pass_rec, 0 if the pass never reached tu_cmd_render */
++@@ -4231,7 +4237,7 @@
++    uint32_t pad;
++    struct tu_draw_rec d[TU_DRAW_TIMED];
++ };
++-static_assert(sizeof(struct tu_draw_pass) == 24 + 40 * TU_DRAW_TIMED, "draw pass record");
+++static_assert(sizeof(struct tu_draw_pass) == 24 + 48 * TU_DRAW_TIMED, "draw pass record");
++ static struct tu_draw_pass tu_draw_ring[TU_DRAW_SLOTS];
++ static uint32_t tu_draw_seq;
++ static struct tu_device *tu_draw_ts_dev;
++@@ -4316,7 +4322,20 @@
++       for (unsigned j = 0; j < fs->variant->outputs_count; j++)
++          outputs += fs->variant->outputs[j].slot >= FRAG_RESULT_DATA0;
++       d->misc = outputs | (uint32_t) (uint8_t) info->max_reg << 8 | (uint32_t) (uint16_t) info->max_waves << 16;
+++      for (unsigned j = 0; j < fs->variant->outputs_count; j++) {
+++         const unsigned slot = fs->variant->outputs[j].slot;
+++         if (slot >= FRAG_RESULT_DATA0 && slot < FRAG_RESULT_DATA0 + 8)
+++            d->out_mask |= 1u << (slot - FRAG_RESULT_DATA0);
+++      }
++    }
+++   d->att_count = dyn->cb.attachment_count;
+++   d->write_enables = dyn->cb.color_write_enables;
+++   d->rp_colors = (uint8_t) MIN2(cmd->state.vk_rp.color_attachment_count, 127u) |
+++                  ((cmd->state.pipeline_draw_states & (1u << TU_DYNAMIC_STATE_BLEND)) ? 0x80 : 0);
+++   d->cal_map = 0;
+++   for (unsigned i = 0; i < 8; i++)
+++      d->cal_map |= (uint32_t) MIN2(dyn->cal.color_map[i], 0xfu) << (4 * i);
+++   d->mrt_note = tu_blend_note_lookup(cmd->state.dynamic_state[TU_DYNAMIC_STATE_BLEND].iova);
++    p->timed = (uint16_t) rp->drawcall_count;
++ }
++ 
++--- a/src/freedreno/vulkan/tu_pipeline.cc	2026-12-17 13:49:12
+++++ b/src/freedreno/vulkan/tu_pipeline.cc	2026-12-17 13:49:31
++@@ -3340,6 +3340,26 @@
++    unsigned num_rts = alpha_to_coverage_enable ?
++       MAX2(cb->attachment_count, 1) : cb->attachment_count;
++    return 8 + 5 * num_rts;
+++}
+++
+++/* Each blend draw state's MRT count, by the draw state's address, for the per-draw records (tu_draw_note): an entry is the
+++ * address << 16 | the note, written whole so a reader never sees half of one. Direct-mapped; a lost entry reads ~0u. */
+++#define TU_BLEND_NOTES 16384
+++static uint64_t tu_blend_notes[TU_BLEND_NOTES];
+++
+++static void
+++tu_blend_note(uint64_t iova, uint32_t note)
+++{
+++   p_atomic_set(&tu_blend_notes[(iova >> 3) % TU_BLEND_NOTES], iova << 16 | (note & 0xffff));
+++}
+++
+++uint32_t
+++tu_blend_note_lookup(uint64_t iova)
+++{
+++   if (!iova)
+++      return ~0u;
+++   const uint64_t e = p_atomic_read(&tu_blend_notes[(iova >> 3) % TU_BLEND_NOTES]);
+++   return (e >> 16) == (iova & 0xffffffffffffull) ? (uint32_t) (e & 0xffff) : ~0u;
++ }
++ 
++ template <chip CHIP>
++@@ -3353,6 +3373,7 @@
++                uint32_t sample_mask,
++                uint32_t fs_mrts)
++ {
+++   const uint64_t note_iova = tu_cs_get_cur_iova(cs);
++    bool rop_reads_dst = cb->logic_op_enable && tu_logic_op_reads_dst((VkLogicOp)cb->logic_op);
++    enum a3xx_rop_code rop = tu6_rop((VkLogicOp)cb->logic_op);
++    if (cs->device->physical_device->instance->drirc.misc.emulate_alpha_to_coverage)
++@@ -3467,7 +3488,10 @@
++       }
++    }
++    /* Only the targets the fragment shader writes (tu_fs_mrt_count); alpha to coverage reads target 0's alpha. */
+++   const unsigned uncapped_rts = num_remapped_rts;
++    num_remapped_rts = MIN2(num_remapped_rts, MAX2(fs_mrts, alpha_to_coverage_enable ? 1u : 0u));
+++   tu_blend_note(note_iova, MIN2(num_remapped_rts, 15u) | MIN2(uncapped_rts, 15u) << 4 | MIN2(fs_mrts, 15u) << 8 |
+++                               (alpha_to_coverage_enable ? 1u : 0u) << 12);
++    tu_cs_emit_regs(cs, A6XX_SP_PS_MRT_CNTL(.mrt = num_remapped_rts));
++    tu_cs_emit_regs(cs, A6XX_RB_PS_MRT_CNTL(.mrt = num_remapped_rts));
++ }
++--- a/src/freedreno/vulkan/tu_pipeline.h	2026-12-17 13:49:12
+++++ b/src/freedreno/vulkan/tu_pipeline.h	2026-12-17 13:49:31
++@@ -342,4 +342,9 @@
++                           const struct tu_render_pass *pass,
++                           const struct tu_subpass *subpass);
++ 
+++/* What tu6_emit_blend put in the blend draw state that starts at iova (turnip-draw-outputs.patch): the SP/RB_PS_MRT_CNTL count |
+++ * the count before the fragment shader cap << 4 | the cap (0xf not known) << 8 | alpha to coverage << 12; ~0u if not noted. */
+++uint32_t
+++tu_blend_note_lookup(uint64_t iova);
+++
++ #endif /* TU_PIPELINE_H */
+diff --git a/patches/mesa/turnip-draw-times.patch b/patches/mesa/turnip-draw-times.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fb9084b1fc034391aaf7313ec15963fe9c4166a
+--- /dev/null
++++ b/patches/mesa/turnip-draw-times.patch
+@@ -0,0 +1,271 @@
++Turnip draw times: the GPU time of each of the first 31 draws of a pass of a million pixels or more, with its viewport and shader.
++
++On the S9+ the first full-screen pass of a Settings frame takes ~9.8 ms with one 5-instruction draw and ~21.4 ms with 11-15 (UniXNU-s9plus
++passes2), far below the GPU's fill rate. To find the costly draw, with SHENG_DIAG each such draw is bracketed in the draw stream by a
++wait for idle and a read of the always-on counter (tu_CmdWriteTimestamp2's non-top-of-pipe path), and the CP adds the difference to the
++draw's word (CP_MEM_TO_MEM, as the occlusion query adds across bins), so the word is the draw's time over every bin and the binning
++pass. tu_draw_ring_read hands the plugin each timed pass (linked to its tu_pass_rec by seq) with each draw's time, viewport 0,
++scissor 0, vertex count, fragment shader (hash, instructions, texture fetches, colour outputs, GPRs, waves) and attachment 0's blend.
++The idles serialise the timed draws: those passes run slower than normal. Without SHENG_DIAG nothing changes.
++
++--- a/src/freedreno/vulkan/tu_cmd_buffer.h	2026-12-17 11:41:27
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.h	2026-12-17 11:42:04
++@@ -335,6 +335,7 @@
++    uint32_t fs_hash;   /* its tu_hash32 */
++    uint32_t verts;
++    uint8_t fs_outputs; /* the most colour outputs (FRAG_RESULT_DATAn) one of its fragment shaders writes */
+++   uint32_t draw_slot; /* its slot in the per-draw timing ring (tu_draw_ring_read), 0 when its draws aren't timed */
++ 
++    /* A calculated "draw cost" value for renderpass, which tries to
++     * estimate the bandwidth-per-sample of all the draws according
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-17 11:41:27
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-17 11:42:04
++@@ -4199,8 +4199,197 @@
++    tu_cs_emit_pkt7(cs, CP_EVENT_WRITE, 1);
++    tu_cs_emit(cs, ZPASS_DONE);
++ }
+++
+++/* The GPU time of each of the first TU_DRAW_TIMED draws of a pass of a million pixels or more (SHENG_DIAG only), for
+++ * tu_draw_ring_read: around each such draw the draw stream waits for the GPU to idle and reads the always-on counter before and
+++ * after it (as tu_CmdWriteTimestamp2 does for a non-top-of-pipe stage), and the CP adds the difference to the draw's word
+++ * (CP_MEM_TO_MEM, as the occlusion query adds across bins). The draw stream runs once in sysmem and once per bin (plus the
+++ * binning pass) in GMEM, so a word is the draw's time over all of them. The idles serialise the draws, so a draw's figure is its
+++ * time alone; the pass's own begin and end (tu_pass_rec) include the waits. With each draw: its viewport and scissor 0, vertices,
+++ * fragment shader and attachment 0's blend. */
+++#define TU_DRAW_TIMED 31
+++#define TU_DRAW_SLOTS 256
+++#define TU_DRAW_SLOT_BYTES 272   /* before, after, then one word a draw */
+++struct tu_draw_rec {
+++   int16_t vx, vy, vw, vh;   /* viewport 0, pixels */
+++   int16_t sx, sy;           /* scissor 0 */
+++   uint16_t sw, sh;
+++   uint32_t verts;           /* the draw's vertex or index count */
+++   uint32_t fs_hash;         /* tu_hash32 of its fragment shader, as tu_pass_rec's */
+++   uint16_t fs_instrs;
+++   uint8_t fs_tex;
+++   uint8_t blend;            /* bit 0 blend enabled on attachment 0, bits 4-7 its write mask */
+++   uint32_t misc;            /* fs colour outputs | highest GPR << 8 | max waves << 16 */
+++   uint32_t gpu_ns;          /* GPU time over all bins; 0 until it ran */
+++   uint32_t pad;
+++};
+++static_assert(sizeof(struct tu_draw_rec) == 40, "draw record");
+++struct tu_draw_pass {
+++   uint64_t ns;              /* os_time_get_nano() at its first draw */
+++   uint32_t slot, pass_seq;  /* pass_seq: its tu_pass_rec, 0 if the pass never reached tu_cmd_render */
+++   uint16_t timed, draws;
+++   uint32_t pad;
+++   struct tu_draw_rec d[TU_DRAW_TIMED];
+++};
+++static_assert(sizeof(struct tu_draw_pass) == 24 + 40 * TU_DRAW_TIMED, "draw pass record");
+++static struct tu_draw_pass tu_draw_ring[TU_DRAW_SLOTS];
+++static uint32_t tu_draw_seq;
+++static struct tu_device *tu_draw_ts_dev;
+++static struct tu_bo *tu_draw_ts_bo;
++ 
+++/* A new slot for the pass cmd is recording, its words cleared; 0 when cmd's device has no buffer (only the first device that
+++ * times a draw gets one). */
++ static uint32_t
+++tu_draw_slot_new(struct tu_cmd_buffer *cmd)
+++{
+++   struct tu_device *dev = cmd->device;
+++   if (!p_atomic_read(&tu_draw_ts_bo)) {
+++      simple_mtx_lock(&tu_pass_ts_lock);
+++      if (!tu_draw_ts_bo && !tu_draw_ts_dev) {
+++         tu_draw_ts_dev = dev;
+++         struct tu_bo *bo = NULL;
+++         if (tu_bo_init_new(dev, NULL, &bo, TU_DRAW_SLOTS * TU_DRAW_SLOT_BYTES, TU_BO_ALLOC_INTERNAL_RESOURCE,
+++                            "draw timestamps") == VK_SUCCESS) {
+++            if (tu_bo_map(dev, bo, NULL) == VK_SUCCESS) {
+++               memset(bo->map, 0, TU_DRAW_SLOTS * TU_DRAW_SLOT_BYTES);
+++               p_atomic_set(&tu_draw_ts_bo, bo);
+++            } else {
+++               tu_bo_finish(dev, bo);
+++            }
+++         }
+++      }
+++      simple_mtx_unlock(&tu_pass_ts_lock);
+++   }
+++   struct tu_bo *bo = p_atomic_read(&tu_draw_ts_bo);
+++   if (!bo || tu_draw_ts_dev != dev)
+++      return 0;
+++   const uint32_t slot = p_atomic_inc_return(&tu_draw_seq);
+++   struct tu_draw_pass *p = &tu_draw_ring[slot % TU_DRAW_SLOTS];
+++   memset(p, 0, sizeof(*p));
+++   p->ns = tu_trace_clock_ns();
+++   p->slot = slot;
+++   memset((char *) bo->map + (slot % TU_DRAW_SLOTS) * TU_DRAW_SLOT_BYTES, 0, TU_DRAW_SLOT_BYTES);
+++   return slot;
+++}
+++
+++static uint64_t
+++tu_draw_slot_iova(uint32_t slot)
+++{
+++   return tu_draw_ts_bo->iova + (uint64_t) (slot % TU_DRAW_SLOTS) * TU_DRAW_SLOT_BYTES;
+++}
+++
+++/* Called by tu6_draw_common after it counted the draw: takes a slot at a big pass's first draw and notes the draw. */
+++static void
+++tu_draw_note(struct tu_cmd_buffer *cmd, uint32_t draw_count)
+++{
+++   struct tu_render_pass_state *rp = &cmd->state.rp;
+++   if (rp->drawcall_count == 1) {
+++      const VkExtent2D extent = cmd->state.render_areas[0].extent;
+++      rp->draw_slot = (uint64_t) extent.width * extent.height >= 1000000 ? tu_draw_slot_new(cmd) : 0;
+++   }
+++   if (!rp->draw_slot || rp->drawcall_count > TU_DRAW_TIMED)
+++      return;
+++   struct tu_draw_pass *p = &tu_draw_ring[rp->draw_slot % TU_DRAW_SLOTS];
+++   if (p->slot != rp->draw_slot)
+++      return;
+++   struct tu_draw_rec *d = &p->d[rp->drawcall_count - 1];
+++   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+++   const VkViewport *vp = &dyn->vp.viewports[0];
+++   const VkRect2D *sc = &dyn->vp.scissors[0];
+++   d->vx = (int16_t) CLAMP(vp->x, -32768.0f, 32767.0f);
+++   d->vy = (int16_t) CLAMP(vp->y, -32768.0f, 32767.0f);
+++   d->vw = (int16_t) CLAMP(vp->width, -32768.0f, 32767.0f);
+++   d->vh = (int16_t) CLAMP(vp->height, -32768.0f, 32767.0f);
+++   d->sx = (int16_t) CLAMP(sc->offset.x, -32768, 32767);
+++   d->sy = (int16_t) CLAMP(sc->offset.y, -32768, 32767);
+++   d->sw = (uint16_t) MIN2(sc->extent.width, 0xffffu);
+++   d->sh = (uint16_t) MIN2(sc->extent.height, 0xffffu);
+++   d->verts = draw_count;
+++   d->blend = (dyn->cb.attachments[0].blend_enable ? 1 : 0) | (uint8_t) ((dyn->cb.attachments[0].write_mask & 0xf) << 4);
+++   const struct tu_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+++   if (fs && fs->variant) {
+++      const struct ir3_info *info = &fs->variant->info;
+++      d->fs_hash = tu_hash32(fs->variant->blake3_str);
+++      d->fs_instrs = (uint16_t) MIN2(info->instrs_count, 0xffffu);
+++      d->fs_tex = (uint8_t) MIN2(info->instrs_per_cat[5], 0xffu);
+++      uint8_t outputs = 0;
+++      for (unsigned j = 0; j < fs->variant->outputs_count; j++)
+++         outputs += fs->variant->outputs[j].slot >= FRAG_RESULT_DATA0;
+++      d->misc = outputs | (uint32_t) (uint8_t) info->max_reg << 8 | (uint32_t) (uint16_t) info->max_waves << 16;
+++   }
+++   p->timed = (uint16_t) rp->drawcall_count;
+++}
+++
+++/* Wait for idle, then the always-on counter into iova (tu_CmdWriteTimestamp2's non-top-of-pipe path). */
+++template <chip CHIP>
+++static void
+++tu_draw_stamp(struct tu_cs *cs, uint64_t iova)
+++{
+++   tu_cs_emit_wfi(cs);
+++   tu_cs_emit_pkt7(cs, CP_REG_TO_MEM, 3);
+++   tu_cs_emit(cs, CP_REG_TO_MEM_0_REG(__CP_ALWAYS_ON_COUNTER<CHIP>({}).reg) | CP_REG_TO_MEM_0_CNT(2) | CP_REG_TO_MEM_0_64B);
+++   tu_cs_emit_qw(cs, iova);
+++}
+++
+++/* Around the draw packet of tu_CmdDraw and tu_CmdDrawIndexed (after tu6_draw_common). */
+++template <chip CHIP>
+++static void
+++tu_draw_time_before(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+++{
+++   const uint32_t slot = cmd->state.rp.draw_slot;
+++   if (slot && cmd->state.rp.drawcall_count <= TU_DRAW_TIMED)
+++      tu_draw_stamp<CHIP>(cs, tu_draw_slot_iova(slot));
+++}
+++
+++template <chip CHIP>
+++static void
+++tu_draw_time_after(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+++{
+++   const uint32_t slot = cmd->state.rp.draw_slot;
+++   const uint32_t i = cmd->state.rp.drawcall_count - 1;
+++   if (!slot || i >= TU_DRAW_TIMED)
+++      return;
+++   const uint64_t base = tu_draw_slot_iova(slot), acc = base + 16 + 8 * i;
+++   tu_draw_stamp<CHIP>(cs, base + 8);
+++   /* acc (dst) = acc (srcA) + after (srcB) - before (srcC) */
+++   tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 9);
+++   tu_cs_emit(cs, CP_MEM_TO_MEM_0_WAIT_FOR_MEM_WRITES | CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C);
+++   tu_cs_emit_qw(cs, acc);
+++   tu_cs_emit_qw(cs, acc);
+++   tu_cs_emit_qw(cs, base + 8);
+++   tu_cs_emit_qw(cs, base);
+++   tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+++}
+++
+++/* Copies up to max timed passes with a slot of from or more (oldest first, those that reached tu_cmd_render) and returns how
+++ * many; *newest is the newest slot handed out. A draw's gpu_ns is its time so far: read a pass once it has run. */
+++extern "C" __attribute__((visibility("default"))) uint32_t tu_draw_ring_read(uint32_t from, struct tu_draw_pass *out, uint32_t max,
+++                                                                            uint32_t *newest);
+++extern "C" __attribute__((visibility("default"))) uint32_t
+++tu_draw_ring_read(uint32_t from, struct tu_draw_pass *out, uint32_t max, uint32_t *newest)
+++{
+++   const uint32_t last = p_atomic_read(&tu_draw_seq);
+++   *newest = last;
+++   struct tu_bo *bo = p_atomic_read(&tu_draw_ts_bo);
+++   uint32_t first = from ? from : 1;
+++   if (!bo || first > last)
+++      return 0;
+++   if (last - first >= TU_DRAW_SLOTS)
+++      first = last - (TU_DRAW_SLOTS - 1);
+++   uint32_t n = 0;
+++   for (uint32_t s = first; s <= last && n < max; s++) {
+++      struct tu_draw_pass p = tu_draw_ring[s % TU_DRAW_SLOTS];
+++      if (p.slot != s || !p.pass_seq)
+++         continue;
+++      const volatile uint64_t *words = (const volatile uint64_t *) ((char *) bo->map + (s % TU_DRAW_SLOTS) * TU_DRAW_SLOT_BYTES);
+++      for (unsigned i = 0; i < p.timed && i < TU_DRAW_TIMED; i++)
+++         p.d[i].gpu_ns = (uint32_t) MIN2(tu_device_ticks_to_ns(tu_draw_ts_dev, words[2 + i]), 0xffffffffull);
+++      out[n++] = p;
+++   }
+++   return n;
+++}
+++
+++static uint32_t
++ tu_note_pass(struct tu_cmd_buffer *cmd, bool sysmem, unsigned slot, uint64_t kpx)
++ {
++    struct tu_pass_rec rec = {};
++@@ -4249,6 +4438,13 @@
++    const uint32_t seq = p_atomic_inc_return(&tu_pass_seq);
++    rec.seq = seq;
++    tu_pass_ring[seq % 512] = rec;
+++   if (cmd->state.rp.draw_slot) {
+++      struct tu_draw_pass *p = &tu_draw_ring[cmd->state.rp.draw_slot % TU_DRAW_SLOTS];
+++      if (p->slot == cmd->state.rp.draw_slot) {
+++         p->draws = rec.draws;
+++         p_atomic_set(&p->pass_seq, seq);
+++      }
+++   }
++    /* The GMEM swap trace (tu_swap_trace_on): the first 3000 passes and the first 1000 passes of 3000 px or wider, in order, each with
++     * its attachments (event 44: index, mode, image, format, swap, mutability, tile mode, load | store << 1 | unpadded << 2, samples,
++     * RB_MRT_BUF_INFO), so frames of both render modes line up with the screenshots. */
++@@ -8680,6 +8876,7 @@
++             outputs += fs->variant->outputs[j].slot >= FRAG_RESULT_DATA0;
++          rp->fs_outputs = MAX2(rp->fs_outputs, outputs);
++       }
+++      tu_draw_note(cmd, draw_count);
++    }
++ 
++    rp->drawcall_bandwidth_per_sample_sum +=
++@@ -9120,10 +9317,12 @@
++ 
++    tu6_draw_common<CHIP>(cmd, cs, false, vertexCount);
++ 
+++   tu_draw_time_before<CHIP>(cmd, cs);
++    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 3);
++    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
++    tu_cs_emit(cs, instanceCount);
++    tu_cs_emit(cs, vertexCount);
+++   tu_draw_time_after<CHIP>(cmd, cs);
++ 
++    trace_end_draw(&cmd->rp_trace, cs);
++ }
++@@ -9194,6 +9393,7 @@
++ 
++    tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
++ 
+++   tu_draw_time_before<CHIP>(cmd, cs);
++    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
++    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
++    tu_cs_emit(cs, instanceCount);
++@@ -9201,6 +9401,7 @@
++    tu_cs_emit(cs, firstIndex);
++    tu_cs_emit_qw(cs, cmd->state.index_va);
++    tu_cs_emit(cs, cmd->state.max_index_count);
+++   tu_draw_time_after<CHIP>(cmd, cs);
++ 
++    trace_end_draw(&cmd->rp_trace, cs);
++ }
+diff --git a/patches/mesa/turnip-fs-mrt-count-gpl.patch b/patches/mesa/turnip-fs-mrt-count-gpl.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ae31b306486409c9b8068f5d902c3a6a3d1984c
+--- /dev/null
++++ b/patches/mesa/turnip-fs-mrt-count-gpl.patch
+@@ -0,0 +1,28 @@
++Turnip: the MRT cap reaches pipelines linked from graphics pipeline libraries (A6XX).
++
++turnip-fs-mrt-count.patch caps SP/RB_PS_MRT_CNTL at the targets the fragment shader writes, but a fragment output interface
++library emits the blend draw state without the shader (no cap) and then marks the blend state as emitted (remove), so the
++pipeline it is linked into doesn't emit it again and keeps the library's. Core Animation's pipelines are linked that way
++(metal2vulkan's four libraries); turnip-draw-outputs.patch showed its slow fills writing location 0 with the library's count of 3
++(UniXNU-s9plus m4-ios27-outs1). A blend state made without the fragment shader is now kept, so the link emits it with the cap.
++
++--- a/src/freedreno/vulkan/tu_pipeline.cc	2026-12-17 14:11:13
+++++ b/src/freedreno/vulkan/tu_pipeline.cc	2026-12-17 14:11:13
++@@ -4187,6 +4187,17 @@
++    for (unsigned i = 0; i < ARRAY_SIZE(tu_rb_depth_cntl_state); i++)
++       BITSET_SET(keep, tu_rb_depth_cntl_state[i]);
++ 
+++   /* A blend draw state made without the fragment shader (a fragment output interface library) has no MRT cap
+++    * (tu_fs_mrt_count). Keep its state, so that the pipeline the library is linked into, which has the shader, emits it
+++    * again with the cap instead of taking the library's: Core Animation's pipelines are linked from such libraries
+++    * (metal2vulkan), and its one-target fills ran with all three targets on.
+++    */
+++   if (CHIP == A6XX && !(pipeline->shaders[MESA_SHADER_FRAGMENT] &&
+++                         pipeline->shaders[MESA_SHADER_FRAGMENT]->variant)) {
+++      for (unsigned i = 0; i < ARRAY_SIZE(tu_blend_state); i++)
+++         BITSET_SET(keep, tu_blend_state[i]);
+++   }
+++
++    /* Remove state which has been emitted and we no longer need to set when
++     * binding the pipeline by making it "dynamic".
++     */
+diff --git a/patches/mesa/turnip-fs-mrt-count.patch b/patches/mesa/turnip-fs-mrt-count.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..33b2280f8416a8a104b76fe3f32a29cebff27081
+--- /dev/null
++++ b/patches/mesa/turnip-fs-mrt-count.patch
+@@ -0,0 +1,98 @@
++Turnip: only the render targets the fragment shader writes count in SP/RB_PS_MRT_CNTL (A6XX).
++
++The RB handles every one of the PS_MRT_CNTL targets for each fragment, written or not. iOS's Core Animation binds a BGRA8, an
++RGBA16F and an R32F target to its full-screen passes and its fill shaders write only the first; on the A630 (S9+) such a fill runs at
++~1.6 Gpx/s against ~10 Gpx/s with one target (UniXNU-s9plus experiments/fill: s9fill, fill2-fill4; a write mask of 0 on the
++unused targets doesn't help, a subpass with only target 0 does), and the Settings frame's first pass is ~21 ms of such fills.
++tu6_emit_blend now caps the count at one past the highest FRAG_RESULT_DATAn the fragment shader writes (tu_fs_mrt_count; at
++least 1 with alpha to coverage; not capped with dual-source blending, on A7XX and up, or when the shader isn't known), at pipeline
++build and, for dynamic blend state, again when the bound fragment shader changes. An unwritten target is undefined in Vulkan; with
++the cap it keeps its contents.
++
++--- a/src/freedreno/vulkan/tu_pipeline.cc	2026-12-17 12:54:18
+++++ b/src/freedreno/vulkan/tu_pipeline.cc	2026-12-17 12:54:31
++@@ -3303,6 +3303,28 @@
++    MESA_VK_DYNAMIC_MS_SAMPLE_MASK,
++    MESA_VK_DYNAMIC_COLOR_ATTACHMENT_MAP,
++ };
+++
+++/* The render targets a fragment shader writes: one past its highest FRAG_RESULT_DATAn location, or ~0u when that isn't known
+++ * (no shader yet, a pipeline library without it) or every target must stay on (dual-source blending, A7XX's aliased outputs).
+++ * The RB handles each of the SP/RB_PS_MRT_CNTL.mrt targets for every fragment, written or not: on the A630 a full-screen fill
+++ * that writes only target 0 of a BGRA8 + RGBA16F + R32F set (as iOS's Core Animation binds them) runs at ~1.6 Gpx/s against
+++ * ~10 with the count at 1 (UniXNU-s9plus experiments/fill, fill2-fill4). A target the shader doesn't write is undefined in
+++ * Vulkan; with the count capped it is left as it was, which is also what the comment in tu6_emit_fs_outputs says apps expect.
+++ */
+++template <chip CHIP>
+++static uint32_t
+++tu_fs_mrt_count(const struct tu_shader *fs)
+++{
+++   if (CHIP >= A7XX || !fs || !fs->variant || fs->variant->dual_src_blend)
+++      return ~0u;
+++   uint32_t count = 0;
+++   for (unsigned j = 0; j < fs->variant->outputs_count; j++) {
+++      const unsigned slot = fs->variant->outputs[j].slot;
+++      if (slot >= FRAG_RESULT_DATA0)
+++         count = MAX2(count, slot - FRAG_RESULT_DATA0 + 1);
+++   }
+++   return count;
+++}
++ 
++ template <chip CHIP>
++ static unsigned
++@@ -3312,7 +3334,8 @@
++                const struct vk_render_pass_state *rp,
++                bool alpha_to_coverage_enable,
++                bool alpha_to_one_enable,
++-               uint32_t sample_mask)
+++               uint32_t sample_mask,
+++               uint32_t fs_mrts)
++ {
++    unsigned num_rts = alpha_to_coverage_enable ?
++       MAX2(cb->attachment_count, 1) : cb->attachment_count;
++@@ -3327,7 +3350,8 @@
++                const struct vk_render_pass_state *rp,
++                bool alpha_to_coverage_enable,
++                bool alpha_to_one_enable,
++-               uint32_t sample_mask)
+++               uint32_t sample_mask,
+++               uint32_t fs_mrts)
++ {
++    bool rop_reads_dst = cb->logic_op_enable && tu_logic_op_reads_dst((VkLogicOp)cb->logic_op);
++    enum a3xx_rop_code rop = tu6_rop((VkLogicOp)cb->logic_op);
++@@ -3442,6 +3466,8 @@
++          }
++       }
++    }
+++   /* Only the targets the fragment shader writes (tu_fs_mrt_count); alpha to coverage reads target 0's alpha. */
+++   num_remapped_rts = MIN2(num_remapped_rts, MAX2(fs_mrts, alpha_to_coverage_enable ? 1u : 0u));
++    tu_cs_emit_regs(cs, A6XX_SP_PS_MRT_CNTL(.mrt = num_remapped_rts));
++    tu_cs_emit_regs(cs, A6XX_RB_PS_MRT_CNTL(.mrt = num_remapped_rts));
++ }
++@@ -4014,7 +4040,8 @@
++                    builder->graphics_state.rp,
++                    builder->graphics_state.ms->alpha_to_coverage_enable,
++                    builder->graphics_state.ms->alpha_to_one_enable,
++-                   builder->graphics_state.ms->sample_mask);
+++                   builder->graphics_state.ms->sample_mask,
+++                   tu_fs_mrt_count<CHIP>(pipeline->shaders[MESA_SHADER_FRAGMENT]));
++    if (EMIT_STATE(blend_lrz, attachments_valid))
++       tu_emit_blend_lrz(&pipeline->lrz_blend, cb,
++                         builder->graphics_state.rp);
++@@ -4261,13 +4288,14 @@
++    DRAW_STATE(depth_bias, TU_DYNAMIC_STATE_DEPTH_BIAS,
++               &cmd->vk.dynamic_graphics_state.rs);
++    DRAW_STATE_COND(blend, TU_DYNAMIC_STATE_BLEND,
++-                   cmd->state.dirty & TU_CMD_DIRTY_SUBPASS,
+++                   cmd->state.dirty & (TU_CMD_DIRTY_SUBPASS | TU_CMD_DIRTY_FS),
++                    &cmd->vk.dynamic_graphics_state.cb,
++                    &cmd->vk.dynamic_graphics_state.cal,
++                    &cmd->state.vk_rp,
++                    cmd->vk.dynamic_graphics_state.ms.alpha_to_coverage_enable,
++                    cmd->vk.dynamic_graphics_state.ms.alpha_to_one_enable,
++-                   cmd->vk.dynamic_graphics_state.ms.sample_mask);
+++                   cmd->vk.dynamic_graphics_state.ms.sample_mask,
+++                   tu_fs_mrt_count<CHIP>(cmd->state.shaders[MESA_SHADER_FRAGMENT]));
++    if (!cmd->state.pipeline_blend_lrz &&
++        (EMIT_STATE(blend_lrz) || (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS))) {
++       tu_lrz_blend_status blend_status = tu6_calc_blend_lrz(
+diff --git a/patches/mesa/turnip-gmem-drop-unwritten.patch b/patches/mesa/turnip-gmem-drop-unwritten.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..83028f4454f1b237e317ee131ea19aa5809e225e
+--- /dev/null
++++ b/patches/mesa/turnip-gmem-drop-unwritten.patch
+@@ -0,0 +1,718 @@
++From: UniXNU
++Subject: [PATCH] turnip: leave out of GMEM the colour attachments a pass never writes
++
++Core Animation binds a BGRA8 target and two scratch targets (RGBA16F, R32F) to its passes, and most passes write only
++the first; the scratch targets took 12 of every pixel's 16 bytes of GMEM (69 bins where 18 hold the pass). At the end of
++a one-subpass pass, tu_gmem_drop_unwritten renders a copy of the pass with the unwritten attachments out of GMEM, their
++clears and loads skipped (patchable CP_NOP headers), the input attachment descriptors repatched to the new tile pitch,
++and the tiling recomputed. MRT counts come from blend notes kept per pipeline (tu_blend_note). TU_GMEM_DROP_INPUTS
++(the plugin's m2v-gmemdrop=N) picks the mode: 5 (full-screen passes only) is the everyday one, 6 adds loaded, unwritten
++attachments, and 7 is 5 plus a drop decided when the pass begins from the pass's own history (tu_gmem_drop_predict), so
++a kept attachment's GMEM offset may move; a wrong guess renders that pass in sysmem.
++---
++diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
++--- a/src/freedreno/vulkan/tu_clear_blit.cc	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_clear_blit.cc	2026-12-18 10:17:30
++@@ -5270,6 +5270,9 @@
++ {
++    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++ 
+++   /* A clear writes attachments outside the draws' notes (turnip-gmem-drop-unwritten.patch). */
+++   cmd->state.rp.gmem_drop_blocked |= 1;
+++
++    for (uint32_t j = 0; j < attachmentCount; j++) {
++       if ((pAttachments[j].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) == 0)
++          continue;
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-18 10:17:30
++@@ -1411,6 +1411,12 @@
++    /* can't fit attachments into gmem */
++    if (!cmd->state.tiling->possible) {
++       cmd->state.rp.gmem_disable_reason = "Can't fit attachments into gmem";
+++      return true;
+++   }
+++
+++   /* turnip-gmem-drop-unwritten.patch, mode 7: an attachment the pass began without in GMEM was used after all. */
+++   if (cmd->state.rp.gmem_predict_failed) {
+++      cmd->state.rp.gmem_disable_reason = "GMEM drop prediction failed";
++       return true;
++    }
++ 
++@@ -2944,6 +2950,13 @@
++       tu_desc_set_type<CHIP>(dst, A6XX_TEX_2D);
++       tu_desc_set_min_line_offset<CHIP>(dst, 0);
++       tu_desc_set_tex_line_offset<CHIP>(dst, tiling->tile0.width * cpp);
+++      /* turnip-gmem-drop-unwritten.patch: tu_gmem_drop_unwritten rewrites this line offset if it changes the tiling. */
+++      if (i < ARRAY_SIZE(cmd->state.rp.gmem_drop_input_cpp) && layers == 1) {
+++         cmd->state.rp.gmem_drop_input_patched |= 1u << i;
+++         cmd->state.rp.gmem_drop_input_cpp[i] = cpp;
+++      } else {
+++         cmd->state.rp.gmem_drop_blocked |= 2;
+++      }
++       tu_desc_set_ubwc<CHIP>(dst, 0);
++       /* Note: it seems the HW implicitly calculates the array pitch, except
++        * when rendering to sysmem (i.e. in a custom resolve subpass). We only
++@@ -2969,6 +2982,8 @@
++ 
++       memcpy(&texture.map[i * FDL6_TEX_CONST_DWORDS], dst, sizeof(dst));
++    }
+++   if (gmem)
+++      cmd->state.rp.gmem_drop_inputs = texture.map;
++ 
++    struct tu_cs cs;
++    struct tu_draw_state ds = tu_cs_draw_state(&cmd->sub_cs, &cs, 9);
++@@ -4096,6 +4111,16 @@
++  * ended the pass's commands (ns of the GPU's always-on counter; 0 until it ran it), from timestamps the pass writes around itself into
++  * a slot of the first device's pass timestamp buffer (u_trace's RB_DONE_TS write, as tu_trace_record_ts emits it).
++  */
+++/* The MRT count note of the bound blend draw state (turnip-gmem-drop-unwritten.patch): the bound pipeline's own, or the table's. */
+++static uint32_t
+++tu_cmd_blend_note(const struct tu_cmd_buffer *cmd)
+++{
+++   const uint64_t iova = cmd->state.dynamic_state[TU_DYNAMIC_STATE_BLEND].iova;
+++   if (iova && iova == cmd->state.pipeline_blend_iova && cmd->state.pipeline_blend_note_plus1)
+++      return cmd->state.pipeline_blend_note_plus1 - 1;
+++   return tu_blend_note_lookup(iova);
+++}
+++
++ struct tu_pass_rec {
++    uint64_t ns;           /* os_time_get_nano() when the pass was recorded */
++    uint32_t seq;
++@@ -4119,7 +4144,7 @@
++                                                          * the fragments it drew, all draws and bins; 0 until it ran */
++    uint16_t bins;                                       /* GMEM bins (tile_count width x height); 0 in sysmem */
++    uint8_t fs_outputs;                                  /* the most colour outputs one of its fragment shaders writes */
++-   uint8_t pad;
+++   uint8_t pad;           /* tu_gmem_drop_unwritten's outcome (turnip-gmem-drop-unwritten.patch) */
++ };
++ static_assert(sizeof(struct tu_pass_rec) == 80, "pass record");
++ static struct tu_pass_rec tu_pass_ring[512];
++@@ -4335,7 +4360,7 @@
++    d->cal_map = 0;
++    for (unsigned i = 0; i < 8; i++)
++       d->cal_map |= (uint32_t) MIN2(dyn->cal.color_map[i], 0xfu) << (4 * i);
++-   d->mrt_note = tu_blend_note_lookup(cmd->state.dynamic_state[TU_DYNAMIC_STATE_BLEND].iova);
+++   d->mrt_note = tu_cmd_blend_note(cmd);
++    p->timed = (uint16_t) rp->drawcall_count;
++ }
++ 
++@@ -4443,6 +4468,7 @@
++    rec.verts = cmd->state.rp.verts;
++    rec.fs_hash = cmd->state.rp.fs_hash;
++    rec.fs_outputs = cmd->state.rp.fs_outputs;
+++   rec.pad = cmd->gmem_drop_reason;
++    if (!sysmem && cmd->state.tiling)
++       rec.bins = (uint16_t) MIN2(cmd->state.tiling->vsc.tile_count.width * cmd->state.tiling->vsc.tile_count.height, 0xffff);
++    rec.bandwidth = cmd->state.rp.drawcall_bandwidth_per_sample_sum / MAX2(cmd->state.rp.drawcall_count, 1);
++@@ -6091,6 +6117,10 @@
++    cmd->state.pipeline_draw_states = set_state_mask;
++    u_foreach_bit(i, set_state_mask)
++       cmd->state.dynamic_state[i] = pipeline->dynamic_state[i];
+++   if (set_state_mask & (1u << TU_DYNAMIC_STATE_BLEND)) {
+++      cmd->state.pipeline_blend_iova = pipeline->dynamic_state[TU_DYNAMIC_STATE_BLEND].iova;
+++      cmd->state.pipeline_blend_note_plus1 = pipeline->blend_note_plus1;
+++   }
++ 
++    if (pipeline->shaders[MESA_SHADER_FRAGMENT]->fs.has_fdm !=
++        cmd->state.has_fdm) {
++@@ -6678,6 +6708,9 @@
++    dst->sysmem_single_prim_mode |= src->sysmem_single_prim_mode;
++    dst->draw_cs_writes_to_cond_pred |= src->draw_cs_writes_to_cond_pred;
++    dst->shared_viewport |= src->shared_viewport;
+++   dst->gmem_written |= src->gmem_written;
+++   dst->gmem_inputs_read |= src->gmem_inputs_read;
+++   dst->gmem_drop_blocked |= src->gmem_drop_blocked;
++ 
++    dst->drawcall_bandwidth_per_sample_sum +=
++       src->drawcall_bandwidth_per_sample_sum;
++@@ -7145,9 +7178,20 @@
++             tu6_emit_blit_scissor(cmd, cs, 0, true);
++             emitted_scissor = true;
++          }
+++         /* turnip-gmem-drop-unwritten.patch: a colour load sits behind a CP_NOP header, as the clears below do. */
+++         const bool skippable = i < ARRAY_SIZE(cmd->state.rp.gmem_drop_load_nop) && !att->load_stencil &&
+++                                !cmd->state.pass->has_fdm;
+++         struct tu_cs_patchable_state load_region = {};
+++         if (skippable)
+++            load_region = tu_cs_patchable_start(cs, 512);
++          tu_load_gmem_attachment<CHIP>(cmd, cs, resolve_group, i, i,
++                                        per_layer_render_area,
++                                        cond_load_allowed, false);
+++         if (skippable && cs->end == load_region._end) {
+++            tu_cs_patchable_end(cs, true, &load_region);
+++            cmd->state.rp.gmem_drop_load_nop[i] = load_region.nop_header;
+++            cmd->state.rp.gmem_drop_load_skip[i] = load_region.disable_patch;
+++         }
++       }
++    }
++ 
++@@ -7184,8 +7228,18 @@
++                tu6_emit_blit_scissor(cmd, cs, 0, false);
++                emitted_scissor = true;
++             }
+++            /* turnip-gmem-drop-unwritten.patch: behind a CP_NOP header that tu_gmem_drop_unwritten can turn into a skip. */
+++            const bool skippable = i < ARRAY_SIZE(cmd->state.rp.gmem_drop_clear_nop) && !cmd->state.pass->has_fdm;
+++            struct tu_cs_patchable_state clear_region = {};
+++            if (skippable)
+++               clear_region = tu_cs_patchable_start(cs, 512);
++             tu_clear_gmem_attachment<CHIP>(cmd, cs, resolve_group,
++                                            per_layer_render_area, i);
+++            if (skippable && cs->end == clear_region._end) {
+++               tu_cs_patchable_end(cs, true, &clear_region);
+++               cmd->state.rp.gmem_drop_clear_nop[i] = clear_region.nop_header;
+++               cmd->state.rp.gmem_drop_clear_skip[i] = clear_region.disable_patch;
+++            }
++          }
++       }
++    }
++@@ -7452,7 +7506,139 @@
++    } else {
++       cmd->state.render_areas[0] = *render_area;
++       cmd->state.per_layer_render_area = false;
+++   }
+++}
+++
+++/* turnip-gmem-drop-unwritten.patch, mode 7 (TU_GMEM_DROP_INPUTS=7, the plugin's m2v-gmemdrop=7): mode 5, and a pass that
+++ * left a colour attachment alone (no draw wrote it, no clear, no input read) the last TU_GMEM_PREDICT_RUNS times it was
+++ * used begins with that attachment out of GMEM. tu_gmem_drop_unwritten can only drop an attachment at the end of a pass
+++ * when no kept attachment's GMEM offset moves, since the MRT bases, loads, clears and input descriptors recorded in
+++ * draw_cs name the offsets; deciding at vkCmdBeginRenderPass2, before anything is recorded, has no such limit. That
+++ * matters for 3d06040d, the biggest Core Animation pass, which writes its RGBA16F target but never its R32F one: dropping
+++ * the R32F re-shares GMEM and moves the RGBA16F target's offset. A wrong guess renders that pass in sysmem (correct, as the
+++ * draw_cs serves both), and the pass's history starts again. */
+++#define TU_GMEM_PREDICT_RUNS 4
+++#define TU_GMEM_PREDICT_SLOTS 512
+++struct tu_gmem_predict_slot {
+++   const struct tu_render_pass *pass;
+++   uint8_t runs[8];
+++};
+++static struct tu_gmem_predict_slot tu_gmem_predict_slots[TU_GMEM_PREDICT_SLOTS];
+++static simple_mtx_t tu_gmem_predict_lock = SIMPLE_MTX_INITIALIZER;
+++
+++static int
+++tu_gmem_drop_mode(void)
+++{
+++   static int mode = -1;
+++   if (mode < 0) {
+++      const char *e = getenv("TU_GMEM_DROP_INPUTS");
+++      mode = e ? atoi(e) : 0;
+++   }
+++   return mode;
+++}
+++
+++static struct tu_gmem_predict_slot *
+++tu_gmem_predict_slot(const struct tu_render_pass *pass)
+++{
+++   return &tu_gmem_predict_slots[(((uintptr_t) pass >> 4) * 0x9e3779b97f4a7c15ull >> 40) % TU_GMEM_PREDICT_SLOTS];
+++}
+++
+++template <chip CHIP>
+++static void
+++tu_gmem_drop_predict(struct tu_cmd_buffer *cmd, const VkSubpassBeginInfo *begin)
+++{
+++   const struct tu_render_pass *pass = cmd->state.pass;
+++   cmd->gmem_predict_pass = NULL;
+++   cmd->gmem_predict_mask = 0;
+++   if (CHIP != A6XX || tu_gmem_drop_mode() != 7 || !pass || pass->subpass_count != 1 || pass->has_fdm ||
+++       pass->attachment_count > ARRAY_SIZE(cmd->gmem_drop_attachments) || !cmd->state.framebuffer ||
+++       (uint64_t) cmd->state.framebuffer->width * cmd->state.framebuffer->height < 700ull * 1400 ||
+++       (begin && begin->contents != VK_SUBPASS_CONTENTS_INLINE))
+++      return;
+++   const struct tu_subpass *subpass = &pass->subpasses[0];
+++   if (subpass->custom_resolve || subpass->unresolve_count)
+++      return;
+++   for (unsigned i = 0; i < subpass->resolve_count; i++) {
+++      if (subpass->resolve_attachments[i].attachment != VK_ATTACHMENT_UNUSED)
+++         return;
+++   }
+++
+++   uint8_t runs[8];
+++   simple_mtx_lock(&tu_gmem_predict_lock);
+++   const struct tu_gmem_predict_slot *slot = tu_gmem_predict_slot(pass);
+++   const bool known = slot->pass == pass;
+++   memcpy(runs, slot->runs, sizeof(runs));
+++   simple_mtx_unlock(&tu_gmem_predict_lock);
+++   if (!known)
+++      return;
+++
+++   uint8_t mask = 0;
+++   for (unsigned i = 0; i < subpass->color_count; i++) {
+++      const uint32_t a = subpass->color_attachments[i].attachment;
+++      if (a >= 8)
+++         continue;
+++      const struct tu_render_pass_attachment *att = &pass->attachments[a];
+++      if (att->gmem && !att->clear_mask && !att->load_stencil && !att->store_stencil && !att->will_be_resolved &&
+++          runs[a] >= TU_GMEM_PREDICT_RUNS)
+++         mask |= 1u << a;
+++   }
+++   if (!mask)
+++      return;
+++
+++   struct tu_render_pass *copy = &cmd->gmem_drop_pass;
+++   memcpy(copy, pass, sizeof(*pass));
+++   memcpy(cmd->gmem_drop_attachments, pass->attachments, sizeof(pass->attachments[0]) * pass->attachment_count);
+++   copy->attachments = cmd->gmem_drop_attachments;
+++   u_foreach_bit (a, mask) {
+++      copy->attachments[a].gmem = false;
+++      copy->attachments[a].load = copy->attachments[a].store = false;
+++   }
+++   tu_render_pass_gmem_reconfig(copy, cmd->device->physical_device);
+++   if (copy->tile_align_w != pass->tile_align_w || copy->gmem_pixels[TU_GMEM_LAYOUT_FULL] <= pass->gmem_pixels[TU_GMEM_LAYOUT_FULL])
+++      return;
+++
+++   struct tu_framebuffer *fb = &cmd->gmem_drop_framebuffer;
+++   memcpy(fb, cmd->state.framebuffer, sizeof(*fb));
+++   fb->attachment_count = 0;
+++   tu_framebuffer_init_tiling_config(fb, cmd->device, copy);
+++
+++   cmd->gmem_predict_pass = pass;
+++   cmd->gmem_predict_mask = mask;
+++   cmd->state.pass = copy;
+++   cmd->state.subpass = copy->subpasses;
+++   cmd->state.framebuffer = fb;
+++}
+++
+++/* At the end of a pass: which colour attachments it left alone, into the pass's history, and whether a prediction failed. */
+++static void
+++tu_gmem_predict_end(struct tu_cmd_buffer *cmd)
+++{
+++   const struct tu_render_pass *pass = cmd->gmem_predict_pass ? cmd->gmem_predict_pass : cmd->state.pass;
+++   const struct tu_render_pass_state *rp = &cmd->state.rp;
+++   if (tu_gmem_drop_mode() != 7 || !pass || pass->subpass_count != 1 || pass == &cmd->dynamic_pass)
+++      return;
+++   const struct tu_subpass *subpass = &pass->subpasses[0];
+++   uint8_t used = 0xff;
+++   if (!(rp->gmem_drop_blocked & (1 | 4 | 8 | 16))) {
+++      used = (uint8_t) rp->gmem_written;
+++      for (unsigned j = 0; j < subpass->input_count; j++) {
+++         const uint32_t a = subpass->input_attachments[j].attachment;
+++         if (a < 8 && (j >= 32 || (rp->gmem_inputs_read & (1u << j))))
+++            used |= 1u << a;
+++      }
+++   }
+++   if (cmd->gmem_predict_mask & used)
+++      cmd->state.rp.gmem_predict_failed = true;
+++
+++   simple_mtx_lock(&tu_gmem_predict_lock);
+++   struct tu_gmem_predict_slot *slot = tu_gmem_predict_slot(pass);
+++   if (slot->pass != pass) {
+++      slot->pass = pass;
+++      memset(slot->runs, 0, sizeof(slot->runs));
++    }
+++   for (unsigned a = 0; a < 8; a++)
+++      slot->runs[a] = (used & (1u << a)) ? 0 : MIN2(slot->runs[a] + 1, 255);
+++   simple_mtx_unlock(&tu_gmem_predict_lock);
++ }
++ 
++ template <chip CHIP>
++@@ -7531,6 +7717,7 @@
++       }
++    }
++ 
+++   tu_gmem_drop_predict<CHIP>(cmd, pSubpassBeginInfo);
++    tu_choose_gmem_layout(cmd);
++ 
++    /* Note: because this is external, any flushes will happen before draw_cs
++@@ -8838,7 +9025,181 @@
++    }
++ }
++ 
+++/* Notes which of the subpass's colour attachments the draw could write: those whose location is below the MRT count the
+++ * bound blend draw state sets (tu_blend_note_lookup), every one of them whether the shader writes it or not, as the RB
+++ * handles them all (turnip-gmem-drop-unwritten.patch). A fragment shader that reads an input attachment, or a count not
+++ * noted, rules the pass out. */
++ template <chip CHIP>
+++static void
+++tu_note_gmem_written(struct tu_cmd_buffer *cmd)
+++{
+++   struct tu_render_pass_state *rp = &cmd->state.rp;
+++   if (CHIP != A6XX || rp->gmem_drop_blocked)
+++      return;
+++   const struct tu_subpass *subpass = cmd->state.subpass;
+++   const struct tu_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+++   const uint32_t note = tu_cmd_blend_note(cmd);
+++   /* An input attachment a draw reads is kept (tu_gmem_drop_unwritten). */
+++   if (fs && fs->fs.reads_input_attachments)
+++      rp->gmem_inputs_read |= fs->fs.input_attachments_read;
+++   if (!subpass || note == ~0u) {
+++      rp->gmem_drop_blocked |= (!subpass ? 8 : 0) | (note == ~0u ? 4 : 0);
+++      return;
+++   }
+++   const unsigned count = note & 0xf;
+++   const struct vk_color_attachment_location_state *cal = &cmd->vk.dynamic_graphics_state.cal;
+++   for (unsigned i = 0; i < subpass->color_count; i++) {
+++      const uint32_t a = subpass->color_attachments[i].attachment;
+++      if (a == VK_ATTACHMENT_UNUSED || cal->color_map[i] == MESA_VK_ATTACHMENT_UNUSED || cal->color_map[i] >= count)
+++         continue;
+++      if (a >= 64) {
+++         rp->gmem_drop_blocked |= 16;
+++         return;
+++      }
+++      rp->gmem_written |= 1ull << a;
+++   }
+++}
+++
+++/* At the end of a one-subpass render pass (vkCmdEndRenderPass2, before tu_cmd_render): leaves out of GMEM each colour
+++ * attachment that the pass neither loads, clears, stores nor resolves and that no draw could write
+++ * (tu_note_gmem_written). Core Animation's passes bind a BGRA8 target and two scratch targets, RGBA16F and R32F, loaded
+++ * and stored DontCare, and most of them write only the first; the scratch targets took 12 of every pixel's 16 bytes of
+++ * GMEM, so a 1440x2960 pass ran in 69 bins where 18 hold it. Renders a copy of the pass and framebuffer
+++ * (gmem_drop_pass, gmem_drop_framebuffer; the application's are shared) with those attachments' gmem off, its GMEM laid
+++ * out again and its tiling recomputed, when every attachment it keeps keeps its GMEM offset: the draws, loads and MRT
+++ * bases recorded in draw_cs name offsets, not the tiling, and the stores are made at the end. Not with a clear in the
+++ * pass, a fragment shader reading an input attachment (its descriptor holds the old tile pitch), resolves, FDM or A7XX.
+++ */
+++template <chip CHIP>
+++static void
+++tu_gmem_drop_unwritten(struct tu_cmd_buffer *cmd)
+++{
+++   const struct tu_render_pass *pass = cmd->state.pass;
+++   const struct tu_render_pass_state *rp = &cmd->state.rp;
+++   /* Outcome for the pass trace: 0x80 | blocked bits; 0x40 | the last colour attachment's bits (1 not in GMEM, 2 loaded,
+++    * 4 stored, 8 cleared, 16 written, 32 resolved) when nothing could be dropped; 14 dropped; else the check that failed. */
+++   uint8_t *why = &cmd->gmem_drop_reason;
+++   *why = 1;
+++   if (CHIP != A6XX || !pass)
+++      return;
+++   /* drop5 (bundle 0051): dropping in passes whose shaders read an input attachment sheared a mask in the Today view's
+++    * News widget, so by default such passes are left alone. TU_GMEM_DROP_INPUTS (the plugin's boot-arg m2v-gmemdrop=N)
+++    * narrows it down: 1 all of them drop, 3 all drop but the GMEM input descriptors keep the old pitch, 4 only full-screen
+++    * ones (700x1400 pixels or more) drop. */
+++   static int inputs_mode = -1;
+++   if (inputs_mode < 0) {
+++      const char *e = getenv("TU_GMEM_DROP_INPUTS");
+++      inputs_mode = e ? atoi(e) : 0;
+++   }
+++   const bool full_screen = cmd->state.framebuffer &&
+++      (uint64_t) cmd->state.framebuffer->width * cmd->state.framebuffer->height >= 700ull * 1400;
+++   if (rp->gmem_inputs_read && (inputs_mode == 0 || (inputs_mode >= 4 && inputs_mode <= 7 && !full_screen) ||
+++                                (inputs_mode != 1 && inputs_mode != 3 && !(inputs_mode >= 4 && inputs_mode <= 7))))
+++      ((struct tu_render_pass_state *) rp)->gmem_drop_blocked |= 2;
+++   /* Mode 5: full-screen passes only. user-gd (mode 4) drew widgets with their tops cut off in black, as 0051 did; a widget's
+++    * passes are small, and all the small passes together cost ~4 % of the GPU time, so they keep their GMEM. */
+++   if ((inputs_mode >= 5 && inputs_mode <= 7) && !full_screen)
+++      ((struct tu_render_pass_state *) rp)->gmem_drop_blocked |= 32;
+++   if (rp->gmem_drop_blocked) {
+++      *why = 0x80 | rp->gmem_drop_blocked;
+++      return;
+++   }
+++   *why = pass->subpass_count != 1 ? 2 : pass->has_fdm ? 3 : pass == &cmd->dynamic_pass ? 4 :
+++          pass->attachment_count > ARRAY_SIZE(cmd->gmem_drop_attachments) ? 5 :
+++          (cmd->state.gmem_layout >= TU_GMEM_LAYOUT_COUNT || !cmd->state.framebuffer || !cmd->state.tiling) ? 6 :
+++          cmd->state.subpass != &pass->subpasses[0] ? 7 : 0;
+++   if (*why)
+++      return;
+++   const struct tu_subpass *subpass = &pass->subpasses[0];
+++   *why = 8;
+++   if (subpass->custom_resolve || subpass->unresolve_count)
+++      return;
+++   *why = 9;
+++   for (unsigned i = 0; i < subpass->resolve_count; i++) {
+++      if (subpass->resolve_attachments[i].attachment != VK_ATTACHMENT_UNUSED)
+++         return;
+++   }
+++
+++   uint64_t drop = 0;
+++   for (unsigned i = 0; i < subpass->color_count; i++) {
+++      const uint32_t a = subpass->color_attachments[i].attachment;
+++      if (a == VK_ATTACHMENT_UNUSED || a >= 64)
+++         continue;
+++      const struct tu_render_pass_attachment *att = &pass->attachments[a];
+++      bool input = false;
+++      for (unsigned j = 0; j < subpass->input_count; j++)
+++         input |= subpass->input_attachments[j].attachment == a && (j >= 32 || (rp->gmem_inputs_read & (1u << j)));
+++      const bool clear_skippable = !att->clear_mask || (a < ARRAY_SIZE(rp->gmem_drop_clear_nop) && rp->gmem_drop_clear_nop[a]);
+++      /* Mode 6: also a colour attachment that is loaded (and maybe stored) but never written: its memory already holds
+++       * what the store would write back, so it leaves GMEM and its load is skipped. 3d06040d's R32F scratch target. */
+++      const bool loaded_ok = !att->load ||
+++         (inputs_mode == 6 && !att->clear_mask && a < ARRAY_SIZE(rp->gmem_drop_load_nop) && rp->gmem_drop_load_nop[a]);
+++      if (att->gmem && loaded_ok && (!att->store || att->load) && !att->load_stencil && !att->store_stencil &&
+++          clear_skippable && !input && !att->will_be_resolved && !(rp->gmem_written & (1ull << a)))
+++         drop |= 1ull << a;
+++      *why = 0x40 | (!att->gmem ? 1 : 0) | (att->load || att->load_stencil ? 2 : 0) |
+++             (att->store || att->store_stencil ? 4 : 0) | (att->clear_mask ? 8 : 0) |
+++             (rp->gmem_written & (1ull << a) ? 16 : 0) | (att->will_be_resolved ? 32 : 0);
+++   }
+++   if (!drop)
+++      return;
+++
+++   struct tu_render_pass *copy = &cmd->gmem_drop_pass;
+++   memcpy(copy, pass, sizeof(*pass));
+++   copy->subpasses[0] = pass->subpasses[0];
+++   memcpy(cmd->gmem_drop_attachments, pass->attachments, sizeof(pass->attachments[0]) * pass->attachment_count);
+++   copy->attachments = cmd->gmem_drop_attachments;
+++   u_foreach_bit64 (a, drop) {
+++      copy->attachments[a].gmem = false;
+++      copy->attachments[a].load = copy->attachments[a].store = false;
+++   }
+++   tu_render_pass_gmem_reconfig(copy, cmd->device->physical_device);
+++
+++   const enum tu_gmem_layout layout = cmd->state.gmem_layout;
+++   *why = copy->tile_align_w != pass->tile_align_w ? 10 : copy->gmem_pixels[layout] <= pass->gmem_pixels[layout] ? 11 : 12;
+++   if (*why != 12)
+++      return;
+++   for (unsigned a = 0; a < pass->attachment_count; a++) {
+++      const struct tu_render_pass_attachment *was = &pass->attachments[a], *now = &copy->attachments[a];
+++      if (!now->gmem)
+++         continue;
+++      if (now->gmem_offset[layout] != was->gmem_offset[layout] ||
+++          (was->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
+++           now->gmem_offset_stencil[layout] != was->gmem_offset_stencil[layout]))
+++         return;
+++   }
+++
+++   struct tu_framebuffer *fb = &cmd->gmem_drop_framebuffer;
+++   memcpy(fb, cmd->state.framebuffer, sizeof(*fb));
+++   fb->attachment_count = 0;
+++   tu_framebuffer_init_tiling_config(fb, cmd->device, copy);
+++   const struct tu_tiling_config *tiling =
+++      tu_framebuffer_get_tiling_config(fb, cmd->device, copy, layout, cmd->state.gmem_layout_divisor);
+++   *why = 13;
+++   if (!tiling->possible)
+++      return;
+++   *why = rp->gmem_inputs_read ? 15 : 14;
+++
+++   /* Commit: the input attachment descriptors take the new tile pitch, and the dropped attachments' clears are skipped. */
+++   if (rp->gmem_drop_inputs && inputs_mode != 3) {
+++      u_foreach_bit (i, rp->gmem_drop_input_patched)
+++         tu_desc_set_tex_line_offset<CHIP>(&rp->gmem_drop_inputs[i * FDL6_TEX_CONST_DWORDS],
+++                                           tiling->tile0.width * rp->gmem_drop_input_cpp[i]);
+++   }
+++   u_foreach_bit64 (a, drop) {
+++      if (pass->attachments[a].clear_mask)
+++         *rp->gmem_drop_clear_nop[a] = rp->gmem_drop_clear_skip[a];
+++      if (pass->attachments[a].load)
+++         *rp->gmem_drop_load_nop[a] = rp->gmem_drop_load_skip[a];
+++   }
+++
+++   cmd->state.pass = copy;
+++   cmd->state.subpass = &copy->subpasses[0];
+++   cmd->state.framebuffer = fb;
+++   cmd->state.tiling = tiling;
+++}
+++
+++template <chip CHIP>
++ static VkResult
++ tu6_draw_common(struct tu_cmd_buffer *cmd,
++                 struct tu_cs *cs,
++@@ -8897,6 +9258,7 @@
++       }
++       tu_draw_note(cmd, draw_count);
++    }
+++   tu_note_gmem_written<CHIP>(cmd);
++ 
++    rp->drawcall_bandwidth_per_sample_sum +=
++       cmd->state.bandwidth.color_bandwidth_per_sample;
++@@ -10291,6 +10653,14 @@
++ 
++    tu_cs_end(&cmd_buffer->draw_cs);
++    tu_cs_end(&cmd_buffer->draw_epilogue_cs);
+++   cmd_buffer->gmem_drop_reason = 0;
+++   tu_gmem_predict_end(cmd_buffer);
+++   if (cmd_buffer->gmem_predict_pass)
+++      cmd_buffer->gmem_drop_reason = cmd_buffer->state.rp.gmem_predict_failed ? 17 : 16;
+++   else if (!fdm_offsets)
+++      TU_CALLX(cmd_buffer->device, tu_gmem_drop_unwritten)(cmd_buffer);
+++   cmd_buffer->gmem_predict_pass = NULL;
+++   cmd_buffer->gmem_predict_mask = 0;
++    TU_CALLX(cmd_buffer->device, tu_cmd_render)(cmd_buffer, fdm_offsets);
++ 
++    cmd_buffer->state.cache.pending_flush_bits |=
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
++--- a/src/freedreno/vulkan/tu_cmd_buffer.h	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.h	2026-12-18 10:17:30
++@@ -336,6 +336,27 @@
++    uint32_t verts;
++    uint8_t fs_outputs; /* the most colour outputs (FRAG_RESULT_DATAn) one of its fragment shaders writes */
++    uint32_t draw_slot; /* its slot in the per-draw timing ring (tu_draw_ring_read), 0 when its draws aren't timed */
+++
+++   /* turnip-gmem-drop-unwritten.patch: the attachments a draw of the pass could write (each colour attachment whose location
+++    * is below the MRT count of the draw's blend state), and whether something in the pass rules out leaving the others out
+++    * of GMEM (a clear, a fragment shader that reads an input attachment, an MRT count not known). */
+++   uint64_t gmem_written;
+++   uint32_t gmem_inputs_read;   /* bit j: a draw's FS reads the subpass's input attachment j */
+++   uint8_t gmem_drop_blocked;   /* 1 a clear, 2 input attachment descriptors it can't repatch, 4 an un-noted MRT count, 8 no subpass, 16 attachment >= 64, 32 a small pass (mode 5) */
+++   /* The subpass's GMEM input attachment descriptors (tu_emit_input_attachments): their line offset is the tile width, so a
+++    * drop that changes the tiling rewrites it. Bit i of _patched: descriptor i was patched for GMEM, with _cpp[i]. */
+++   uint32_t *gmem_drop_inputs;
+++   uint16_t gmem_drop_input_patched;
+++   uint8_t gmem_drop_input_cpp[16];
+++   /* Per attachment below 8: the CP_NOP header in front of its GMEM clear at the subpass's start
+++    * (tu_emit_subpass_begin_gmem) and the header that skips the clear, so a dropped attachment's clear can be skipped. */
+++   uint32_t *gmem_drop_clear_nop[8];
+++   uint32_t gmem_drop_clear_skip[8];
+++   /* The same for each colour attachment's GMEM load (mode 6: a loaded, unwritten attachment leaves GMEM, its load skipped). */
+++   uint32_t *gmem_drop_load_nop[8];
+++   uint32_t gmem_drop_load_skip[8];
+++   /* Mode 7: a draw, clear or input read reached an attachment tu_gmem_drop_predict left out of GMEM; render in sysmem. */
+++   bool gmem_predict_failed;
++ 
++    /* A calculated "draw cost" value for renderpass, which tries to
++     * estimate the bandwidth-per-sample of all the draws according
++@@ -512,6 +533,9 @@
++ 
++    /* saved states to re-emit in TU_CMD_DIRTY_DRAW_STATE case */
++    struct tu_draw_state dynamic_state[TU_DYNAMIC_STATE_COUNT];
+++   /* The bound pipeline's blend draw state and its note + 1 (tu_pipeline::blend_note_plus1; turnip-gmem-drop-unwritten.patch). */
+++   uint64_t pipeline_blend_iova;
+++   uint32_t pipeline_blend_note_plus1;
++    struct tu_draw_state vertex_buffers;
++    struct tu_draw_state shader_const;
++    struct tu_draw_state desc_sets;
++@@ -715,6 +739,18 @@
++    struct tu_subpass dynamic_subpasses[2];
++    struct tu_framebuffer dynamic_framebuffer;
++ 
+++   /* A one-subpass render pass and its framebuffer with the attachments no draw wrote left out of GMEM, rendered in place
+++    * of the application's at its end (turnip-gmem-drop-unwritten.patch). */
+++   struct tu_render_pass gmem_drop_pass;
+++   struct tu_subpass gmem_drop_subpasses[1];
+++   struct tu_render_pass_attachment gmem_drop_attachments[3 * (MAX_RTS + 1) + 2];
+++   struct tu_framebuffer gmem_drop_framebuffer;
+++   uint8_t gmem_drop_reason;   /* tu_gmem_drop_unwritten's outcome for the pass trace (tu_pass_rec.pad) */
+++   /* Mode 7 (tu_gmem_drop_predict): the application's pass, when the pass began as gmem_drop_pass with the colour attachments
+++    * in gmem_predict_mask out of GMEM because the same pass had left them alone the last few times; NULL otherwise. */
+++   const struct tu_render_pass *gmem_predict_pass;
+++   uint8_t gmem_predict_mask;
+++
++    struct tu_cs cs;
++    struct tu_cs draw_cs;
++    struct tu_cs tile_store_cs;
++diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
++--- a/src/freedreno/vulkan/tu_pass.cc	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_pass.cc	2026-12-18 10:17:30
++@@ -846,6 +846,13 @@
++    }
++ }
++ 
+++void
+++tu_render_pass_gmem_reconfig(struct tu_render_pass *pass,
+++                             const struct tu_physical_device *phys_dev)
+++{
+++   tu_render_pass_gmem_config(pass, phys_dev);
+++}
+++
++ static void
++ tu_render_pass_bandwidth_config(struct tu_render_pass *pass)
++ {
++diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
++--- a/src/freedreno/vulkan/tu_pass.h	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_pass.h	2026-12-18 10:17:30
++@@ -171,6 +171,10 @@
++ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_render_pass, base, VkRenderPass,
++                                VK_OBJECT_TYPE_RENDER_PASS)
++ 
+++/* Lays out the GMEM of the attachments whose gmem is set again (turnip-gmem-drop-unwritten.patch). */
+++void tu_render_pass_gmem_reconfig(struct tu_render_pass *pass,
+++                                  const struct tu_physical_device *phys_dev);
+++
++ void tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
++                                   const VkRenderingInfo *pRenderingInfo);
++ 
++diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
++--- a/src/freedreno/vulkan/tu_pipeline.cc	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_pipeline.cc	2026-12-18 10:17:30
++@@ -2245,6 +2245,8 @@
++       u_foreach_bit (i, library->base.set_state_mask) {
++          pipeline->dynamic_state[i] = library->base.dynamic_state[i];
++       }
+++      if (library->base.set_state_mask & (1u << TU_DYNAMIC_STATE_BLEND))
+++         pipeline->blend_note_plus1 = library->base.blend_note_plus1;
++ 
++       if (contains_all_shader_state(library->state)) {
++          pipeline->program = library->base.program;
++@@ -3344,13 +3346,22 @@
++ 
++ /* Each blend draw state's MRT count, by the draw state's address, for the per-draw records (tu_draw_note): an entry is the
++  * address << 16 | the note, written whole so a reader never sees half of one. Direct-mapped; a lost entry reads ~0u. */
++-#define TU_BLEND_NOTES 16384
+++#define TU_BLEND_NOTES 65536
++ static uint64_t tu_blend_notes[TU_BLEND_NOTES];
++ 
+++/* turnip-gmem-drop-unwritten.patch: the slot is a hash of the whole address. Indexed by its low bits, the blend states of
+++ * pipelines, each at the same offset of its own buffer, shared slots and lost each other (in4: the two biggest Core Animation
+++ * passes read "un-noted"). */
+++static inline uint32_t
+++tu_blend_note_slot(uint64_t iova)
+++{
+++   return (uint32_t) (((iova >> 3) * 0x9e3779b97f4a7c15ull) >> 48) % TU_BLEND_NOTES;
+++}
+++
++ static void
++ tu_blend_note(uint64_t iova, uint32_t note)
++ {
++-   p_atomic_set(&tu_blend_notes[(iova >> 3) % TU_BLEND_NOTES], iova << 16 | (note & 0xffff));
+++   p_atomic_set(&tu_blend_notes[tu_blend_note_slot(iova)], iova << 16 | (note & 0xffff));
++ }
++ 
++ uint32_t
++@@ -3358,7 +3369,7 @@
++ {
++    if (!iova)
++       return ~0u;
++-   const uint64_t e = p_atomic_read(&tu_blend_notes[(iova >> 3) % TU_BLEND_NOTES]);
+++   const uint64_t e = p_atomic_read(&tu_blend_notes[tu_blend_note_slot(iova)]);
++    return (e >> 16) == (iova & 0xffffffffffffull) ? (uint32_t) (e & 0xffff) : ~0u;
++ }
++ 
++@@ -4668,6 +4679,12 @@
++    }
++ 
++    tu_pipeline_builder_emit_state<CHIP>(builder, *pipeline);
+++   /* turnip-gmem-drop-unwritten.patch: the pipeline keeps its blend state's note, which the table can lose later. */
+++   if ((*pipeline)->set_state_mask & (1u << TU_DYNAMIC_STATE_BLEND)) {
+++      const uint32_t n = tu_blend_note_lookup((*pipeline)->dynamic_state[TU_DYNAMIC_STATE_BLEND].iova);
+++      if (n != ~0u)
+++         (*pipeline)->blend_note_plus1 = n + 1;
+++   }
++ 
++    if ((*pipeline)->type == TU_PIPELINE_GRAPHICS_LIB) {
++       struct tu_graphics_lib_pipeline *library =
++diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
++--- a/src/freedreno/vulkan/tu_pipeline.h	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_pipeline.h	2026-12-18 10:17:30
++@@ -205,6 +205,8 @@
++     */
++    uint32_t set_state_mask;
++    struct tu_draw_state dynamic_state[TU_DYNAMIC_STATE_COUNT];
+++   /* tu_blend_note's note for dynamic_state[TU_DYNAMIC_STATE_BLEND], + 1 (0: not known) (turnip-gmem-drop-unwritten.patch) */
+++   uint32_t blend_note_plus1;
++ 
++    BITSET_DECLARE(static_state_mask, MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX);
++ 
++diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
++--- a/src/freedreno/vulkan/tu_shader.cc	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_shader.cc	2026-12-18 10:17:30
++@@ -557,6 +557,15 @@
++          idx = var->data.index * 2;
++       }
++ 
+++      shader->fs.reads_input_attachments = true;
+++      {
+++         const uint32_t first = idx / 2, count = MAX2(bind_layout->array_size, 1);
+++         if (first + count > 32)
+++            shader->fs.input_attachments_read = ~0u;
+++         else
+++            shader->fs.input_attachments_read |= BITFIELD_RANGE(first, count);
+++      }
+++
++       /* Record which input attachments are used for tracking feedback loops */
++       if (dynamic_renderpass)
++          shader->fs.dynamic_input_attachments_used |= (1u << (idx / 2));
++diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
++--- a/src/freedreno/vulkan/tu_shader.h	2026-12-18 10:17:30
+++++ b/src/freedreno/vulkan/tu_shader.h	2026-12-18 10:17:30
++@@ -107,6 +107,12 @@
++          bool has_fdm;
++ 
++          uint16_t dynamic_input_attachments_used;
+++
+++         /* It reads an input attachment through the GMEM workaround, whose descriptors hold the tile pitch of the
+++          * pass's tiling as it began (turnip-gmem-drop-unwritten.patch). */
+++         bool reads_input_attachments;
+++         /* Bit j: it reads the subpass's input attachment j (~0u: one past bit 31, or not known). */
+++         uint32_t input_attachments_read;
++ 
++          struct {
++             uint32_t status;
+diff --git a/patches/mesa/turnip-pass-samples.patch b/patches/mesa/turnip-pass-samples.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0bec7fb3adf776dfd41068d38e21375149146e0
+--- /dev/null
++++ b/patches/mesa/turnip-pass-samples.patch
+@@ -0,0 +1,158 @@
++Turnip pass telemetry: the fragments each render pass drew, its GMEM bins and its shaders' colour outputs.
++
++The host's pass ring (tu_pass_ring_read, SHENG_DIAG) gives each pass's GPU begin and end; on the S9+ a Settings frame is six
++full-screen 1440 x 2960 GMEM passes, the first a fixed ~21 ms of 5-instruction shaders (UniXNU-s9plus passes1). To tell fill rate
++from fixed cost, each pass's slot now also takes the RB's sample counter before and after the pass (A6XX: RB_SAMPLE_COUNTER_BASE and
++ZPASS_DONE, as the autotuner's samples metric writes it), and the record gains the pass's GMEM bin count and the most colour outputs
++(FRAG_RESULT_DATAn) one of its fragment shaders writes. tu_pass_rec grows from 72 to 80 bytes; the plugin's reader
++(NativeBridgeMetalFrontend.mm PassRec) changes with it.
++
++--- a/src/freedreno/vulkan/tu_cmd_buffer.h	2026-12-17 11:03:14
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.h	2026-12-17 11:03:14
++@@ -334,6 +334,7 @@
++    int8_t fs_waves, fs_regs;
++    uint32_t fs_hash;   /* its tu_hash32 */
++    uint32_t verts;
+++   uint8_t fs_outputs; /* the most colour outputs (FRAG_RESULT_DATAn) one of its fragment shaders writes */
++ 
++    /* A calculated "draw cost" value for renderpass, which tries to
++     * estimate the bandwidth-per-sample of all the draws according
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-17 11:03:14
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-17 11:04:23
++@@ -4115,8 +4115,13 @@
++    uint32_t bandwidth;                                  /* the draws' estimated bandwidth per sample (bytes), the autotuner's figure */
++    uint32_t verts;                                      /* vertices of the pass's non-indirect draws */
++    uint32_t fs_hash;                                    /* tu_hash32 of that fragment shader (the tail padding of the 72 bytes) */
+++   uint32_t samples_passed;                             /* the RB's sample counter across the pass (ZPASS_DONE before and after; A6XX):
+++                                                         * the fragments it drew, all draws and bins; 0 until it ran */
+++   uint16_t bins;                                       /* GMEM bins (tile_count width x height); 0 in sysmem */
+++   uint8_t fs_outputs;                                  /* the most colour outputs one of its fragment shaders writes */
+++   uint8_t pad;
++ };
++-static_assert(sizeof(struct tu_pass_rec) == 72, "pass record");
+++static_assert(sizeof(struct tu_pass_rec) == 80, "pass record");
++ static struct tu_pass_rec tu_pass_ring[512];
++ 
++ /* The host's diagnostics switch (SHENG_DIAG, set by the plugin from diag=1): without it no pass is stamped or kept in the ring. */
++@@ -4133,7 +4138,8 @@
++ static struct tu_bo *tu_pass_ts_bo;
++ static simple_mtx_t tu_pass_ts_lock = SIMPLE_MTX_INITIALIZER;
++ 
++-/* The GPU address of the pass timestamp slot of seq (two 64-bit words), its words cleared; 0 when cmd's device has no buffer (only
+++/* The GPU address of the pass timestamp slot of seq (four 64-bit words: begin and end timestamps, then the sample counter before and
+++ * after), its words cleared; 0 when cmd's device has no buffer (only
++  * the first device that records a pass gets one).
++  */
++ static uint64_t
++@@ -4145,9 +4151,9 @@
++       if (!tu_pass_ts_bo && !tu_pass_ts_dev) {
++          tu_pass_ts_dev = dev;
++          struct tu_bo *bo = NULL;
++-         if (tu_bo_init_new(dev, NULL, &bo, 512 * 16, TU_BO_ALLOC_INTERNAL_RESOURCE, "pass timestamps") == VK_SUCCESS) {
+++         if (tu_bo_init_new(dev, NULL, &bo, 512 * 32, TU_BO_ALLOC_INTERNAL_RESOURCE, "pass timestamps") == VK_SUCCESS) {
++             if (tu_bo_map(dev, bo, NULL) == VK_SUCCESS) {
++-               memset(bo->map, 0, 512 * 16);
+++               memset(bo->map, 0, 512 * 32);
++                p_atomic_set(&tu_pass_ts_bo, bo);
++             } else {
++                tu_bo_finish(dev, bo);
++@@ -4159,9 +4165,9 @@
++    struct tu_bo *bo = p_atomic_read(&tu_pass_ts_bo);
++    if (!bo || tu_pass_ts_dev != dev)
++       return 0;
++-   uint64_t *words = (uint64_t *) bo->map + (seq % 512) * 2;
++-   words[0] = words[1] = 0;
++-   return bo->iova + (seq % 512) * 16;
+++   uint64_t *words = (uint64_t *) bo->map + (seq % 512) * 4;
+++   words[0] = words[1] = words[2] = words[3] = 0;
+++   return bo->iova + (seq % 512) * 32;
++ }
++ 
++ template <chip CHIP>
++@@ -4181,6 +4187,19 @@
++    }
++ }
++ 
+++/* The RB's sample counter into iova (A6XX: RB_SAMPLE_COUNTER_BASE then ZPASS_DONE, as the autotuner's samples metric writes it). */
+++template <chip CHIP>
+++static void
+++tu_pass_samples(struct tu_cs *cs, uint64_t iova)
+++{
+++   if (CHIP != A6XX)
+++      return;
+++   tu_cs_emit_regs(cs, A6XX_RB_SAMPLE_COUNTER_CNTL(.copy = true));
+++   tu_cs_emit_regs(cs, A6XX_RB_SAMPLE_COUNTER_BASE(.qword = iova));
+++   tu_cs_emit_pkt7(cs, CP_EVENT_WRITE, 1);
+++   tu_cs_emit(cs, ZPASS_DONE);
+++}
+++
++ static uint32_t
++ tu_note_pass(struct tu_cmd_buffer *cmd, bool sysmem, unsigned slot, uint64_t kpx)
++ {
++@@ -4215,6 +4234,9 @@
++    rec.fs_regs = cmd->state.rp.fs_regs;
++    rec.verts = cmd->state.rp.verts;
++    rec.fs_hash = cmd->state.rp.fs_hash;
+++   rec.fs_outputs = cmd->state.rp.fs_outputs;
+++   if (!sysmem && cmd->state.tiling)
+++      rec.bins = (uint16_t) MIN2(cmd->state.tiling->vsc.tile_count.width * cmd->state.tiling->vsc.tile_count.height, 0xffff);
++    rec.bandwidth = cmd->state.rp.drawcall_bandwidth_per_sample_sum / MAX2(cmd->state.rp.drawcall_count, 1);
++    rec.ds = subpass->depth_stencil_attachment.attachment != VK_ATTACHMENT_UNUSED ? 1 : 0;
++    for (uint32_t i = 0; i < subpass->color_count; i++) {
++@@ -4271,11 +4293,13 @@
++          continue;
++       struct tu_bo *bo = p_atomic_read(&tu_pass_ts_bo);
++       if (bo) {
++-         const volatile uint64_t *words = (const volatile uint64_t *) bo->map + (s % 512) * 2;
+++         const volatile uint64_t *words = (const volatile uint64_t *) bo->map + (s % 512) * 4;
++          const uint64_t begin = words[0], end = words[1];
++          if (begin && end) {
++             rec.gpu_begin = tu_device_ticks_to_ns(tu_pass_ts_dev, begin);
++             rec.gpu_end = tu_device_ticks_to_ns(tu_pass_ts_dev, end);
+++            const uint64_t before = words[2], after = words[3];
+++            rec.samples_passed = after >= before ? (uint32_t) MIN2(after - before, 0xffffffffull) : 0;
++          }
++       }
++       out[n++] = rec;
++@@ -4328,14 +4352,18 @@
++    const bool sysmem = use_sysmem_rendering(cmd_buffer, &rp_ctx, rp_key);
++    const uint32_t seq = tu_pass_trace_on() ? tu_note_render_mode(cmd_buffer, sysmem) : 0;
++    const uint64_t stamps = seq ? tu_pass_ts_slot(cmd_buffer, seq) : 0;
++-   if (stamps)
+++   if (stamps) {
++       tu_pass_stamp<CHIP>(&cmd_buffer->cs, stamps);
+++      tu_pass_samples<CHIP>(&cmd_buffer->cs, stamps + 16);
+++   }
++    if (sysmem)
++       tu_cmd_render_sysmem<CHIP>(cmd_buffer, rp_ctx);
++    else
++       tu_cmd_render_tiles<CHIP>(cmd_buffer, rp_ctx, fdm_offsets);
++-   if (stamps)
+++   if (stamps) {
+++      tu_pass_samples<CHIP>(&cmd_buffer->cs, stamps + 24);
++       tu_pass_stamp<CHIP>(&cmd_buffer->cs, stamps + 8);
+++   }
++ }
++ 
++ static void tu_reset_render_pass(struct tu_cmd_buffer *cmd_buffer)
++@@ -6464,6 +6492,7 @@
++       dst->fs_hash = src->fs_hash;
++    }
++    dst->verts += src->verts;
+++   dst->fs_outputs = MAX2(dst->fs_outputs, src->fs_outputs);
++ }
++ 
++ void
++@@ -8645,6 +8674,12 @@
++          rp->fs_hash = tu_hash32(fs->variant->blake3_str);
++       }
++       rp->verts += draw_count;
+++      if (fs && fs->variant) {
+++         uint8_t outputs = 0;
+++         for (unsigned j = 0; j < fs->variant->outputs_count; j++)
+++            outputs += fs->variant->outputs[j].slot >= FRAG_RESULT_DATA0;
+++         rp->fs_outputs = MAX2(rp->fs_outputs, outputs);
+++      }
++    }
++ 
++    rp->drawcall_bandwidth_per_sample_sum +=
+diff --git a/patches/mesa/turnip-program-pointer.patch b/patches/mesa/turnip-program-pointer.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..9228bc02d234923e1372af4ea4ad2d97cf7bc22f
+--- /dev/null
++++ b/patches/mesa/turnip-program-pointer.patch
+@@ -0,0 +1,167 @@
++Turnip: vkCmdBindPipeline points at the pipeline's program state instead of copying it (~10 KB) into the command buffer.
++
++struct tu_program_state is ~10 KB (draw states, six stages of descriptor linkage, the stage hashes), and every graphics
++pipeline bind copied it into cmd->state.program. Core Animation binds a pipeline on most draws: on the S9+ (UniXNU-s9plus
++m4-ios27-prof59, s9prof=backboardd) that memcpy, called from tu_CmdBindPipeline, was ~12 % of the samples of
++backboardd's encode thread through Settings scrolls. cmd->state.program is now a pointer to the bound pipeline's struct,
++which Vulkan keeps alive while the command buffer records, read with tu_cmd_program(), which gives an all-zero program
++(tu_no_program) before any pipeline is bound, as the zeroed copy did.
++
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
++@@ -4868,6 +4868,8 @@
++    util_dynarray_clear(&cmd_buffer->vis_stream_bos);
++    util_dynarray_clear(&cmd_buffer->vis_stream_cs_bos);
++ }
+++
+++const struct tu_program_state tu_no_program = {};
++ 
++ const struct vk_command_buffer_ops tu_cmd_buffer_ops = {
++    .create = tu_create_cmd_buffer,
++@@ -6048,7 +6050,7 @@
++ 
++    vk_cmd_set_dynamic_graphics_state(&cmd->vk,
++                                      &gfx_pipeline->dynamic_state);
++-   cmd->state.program = pipeline->program;
+++   cmd->state.program = &pipeline->program;
++ 
++    cmd->state.load_state = pipeline->load_state;
++    cmd->state.prim_order_gmem = pipeline->prim_order.state_gmem;
++@@ -8477,7 +8479,7 @@
++    uint32_t dwords = 0;
++    const struct tu_push_constant_range *shared_consts =
++       compute ? &cmd->state.shaders[MESA_SHADER_COMPUTE]->const_state.push_consts :
++-      &cmd->state.program.shared_consts;
+++      &tu_cmd_program(cmd)->shared_consts;
++ 
++    dwords = tu6_const_size(cmd, shared_consts, compute);
++ 
++@@ -8514,7 +8516,7 @@
++          tu_get_descriptors_state(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
++       for (uint32_t type = MESA_SHADER_VERTEX; type <= MESA_SHADER_FRAGMENT; type++) {
++          const struct tu_program_descriptor_linkage *link =
++-            &cmd->state.program.link[type];
+++            &tu_cmd_program(cmd)->link[type];
++          tu6_emit_per_stage_push_consts(&cs, &link->tu_const_state,
++                                         &link->const_state,
++                                         (mesa_shader_stage) type,
++@@ -8759,7 +8761,7 @@
++ fs_params_offset(struct tu_cmd_buffer *cmd)
++ {
++    const struct tu_program_descriptor_linkage *link =
++-      &cmd->state.program.link[MESA_SHADER_FRAGMENT];
+++      &tu_cmd_program(cmd)->link[MESA_SHADER_FRAGMENT];
++    const struct ir3_const_state *const_state = &link->const_state;
++ 
++    if (const_state->num_driver_params <= IR3_DP_FS_DYNAMIC)
++@@ -8778,7 +8780,7 @@
++ fs_params_size(struct tu_cmd_buffer *cmd)
++ {
++    const struct tu_program_descriptor_linkage *link =
++-      &cmd->state.program.link[MESA_SHADER_FRAGMENT];
+++      &tu_cmd_program(cmd)->link[MESA_SHADER_FRAGMENT];
++    const struct ir3_const_state *const_state = &link->const_state;
++ 
++    return DIV_ROUND_UP(const_state->num_driver_params - IR3_DP_FS_DYNAMIC, 4);
++@@ -9207,16 +9209,16 @@
++                 /* note: draw_count is 0 for indirect */
++                 uint32_t draw_count)
++ {
++-   const struct tu_program_state *program = &cmd->state.program;
+++   const struct tu_program_state *program = tu_cmd_program(cmd);
++    struct tu_render_pass_state *rp = &cmd->state.rp;
++ 
++    trace_start_draw(
++       &cmd->rp_trace, &cmd->draw_cs, cmd, draw_count,
++-      cmd->state.program.stage_blake3[MESA_SHADER_VERTEX],
++-      cmd->state.program.stage_blake3[MESA_SHADER_TESS_CTRL],
++-      cmd->state.program.stage_blake3[MESA_SHADER_TESS_EVAL],
++-      cmd->state.program.stage_blake3[MESA_SHADER_GEOMETRY],
++-      cmd->state.program.stage_blake3[MESA_SHADER_FRAGMENT]);
+++      const_cast<char *>(program->stage_blake3[MESA_SHADER_VERTEX]),
+++      const_cast<char *>(program->stage_blake3[MESA_SHADER_TESS_CTRL]),
+++      const_cast<char *>(program->stage_blake3[MESA_SHADER_TESS_EVAL]),
+++      const_cast<char *>(program->stage_blake3[MESA_SHADER_GEOMETRY]),
+++      const_cast<char *>(program->stage_blake3[MESA_SHADER_FRAGMENT]));
++ 
++    /* Emit state first, because it's needed for bandwidth calculations */
++    uint32_t dynamic_draw_state_dirty = 0;
++@@ -9305,7 +9307,7 @@
++    }
++ 
++    if (cmd->device->physical_device->info->props.has_rt_workaround &&
++-       cmd->state.program.uses_ray_intersection) {
+++       tu_cmd_program(cmd)->uses_ray_intersection) {
++       tu_set_render_mode<CHIP>(cs, { .shader_uses_rt = true });
++    }
++ 
++@@ -9562,7 +9564,7 @@
++ vs_params_offset(struct tu_cmd_buffer *cmd)
++ {
++    const struct tu_program_descriptor_linkage *link =
++-      &cmd->state.program.link[MESA_SHADER_VERTEX];
+++      &tu_cmd_program(cmd)->link[MESA_SHADER_VERTEX];
++    const struct ir3_const_state *const_state = &link->const_state;
++ 
++    uint32_t param_offset =
++--- a/src/freedreno/vulkan/tu_cmd_buffer.h
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
++@@ -489,7 +489,11 @@
++ 
++    struct tu_shader *shaders[MESA_SHADER_STAGES];
++ 
++-   struct tu_program_state program;
+++   /* The bound graphics pipeline's program state, not a copy: the struct is ~10 KB and copying it on every
+++    * vkCmdBindPipeline was ~12 % of backboardd's encode thread on the S9+ (prof59). Read it with tu_cmd_program(),
+++    * which gives an all-zero program before any pipeline is bound. The pipeline outlives the recording.
+++    */
+++   const struct tu_program_state *program;
++ 
++    struct tu_render_pass_state rp;
++ 
++@@ -800,6 +804,14 @@
++                        VK_OBJECT_TYPE_COMMAND_BUFFER)
++ 
++ extern const struct vk_command_buffer_ops tu_cmd_buffer_ops;
+++
+++extern const struct tu_program_state tu_no_program;
+++
+++static inline const struct tu_program_state *
+++tu_cmd_program(const struct tu_cmd_buffer *cmd)
+++{
+++   return cmd->state.program ? cmd->state.program : &tu_no_program;
+++}
++ 
++ static inline uint32_t
++ tu_attachment_gmem_offset(struct tu_cmd_buffer *cmd,
++--- a/src/freedreno/vulkan/tu_pipeline.cc
+++++ b/src/freedreno/vulkan/tu_pipeline.cc
++@@ -2864,7 +2864,7 @@
++    tu_create_fdm_bin_patchpoint(cmd, cs, size, TU_FDM_NONE,
++                                 fdm_apply_viewports, state);
++    cmd->state.rp.shared_viewport |= !cmd->state.per_view_viewport &&
++-      !cmd->state.program.per_layer_viewport;
+++      !tu_cmd_program(cmd)->per_layer_viewport;
++ }
++ 
++ static const enum mesa_vk_dynamic_graphics_state tu_scissor_state[] = {
++@@ -4381,8 +4381,8 @@
++                cmd->state.dirty & (TU_CMD_DIRTY_SUBPASS | TU_CMD_DIRTY_SHADING_RATE),
++                &cmd->vk.dynamic_graphics_state.fsr,
++                cmd->state.subpass->fsr_attachment != VK_ATTACHMENT_UNUSED,
++-               cmd->state.program.writes_shading_rate,
++-               cmd->state.program.reads_shading_rate);
+++               tu_cmd_program(cmd)->writes_shading_rate,
+++               tu_cmd_program(cmd)->reads_shading_rate);
++    }
++    DRAW_STATE_COND(rast, TU_DYNAMIC_STATE_RAST,
++                    cmd->state.dirty & (TU_CMD_DIRTY_SUBPASS |
++@@ -4408,7 +4408,7 @@
++                    cmd->state.shaders[MESA_SHADER_VERTEX],
++                    cmd->state.shaders[MESA_SHADER_TESS_CTRL],
++                    cmd->state.shaders[MESA_SHADER_TESS_EVAL],
++-                   &cmd->state.program,
+++                   tu_cmd_program(cmd),
++                    cmd->vk.dynamic_graphics_state.ts.patch_control_points);
++    if (!cmd->device->physical_device->info->props.has_coherent_ubwc_flag_caches) {
++       DRAW_STATE_COND(prim_mode_sysmem,
+diff --git a/patches/mesa/turnip-shader-dump.patch b/patches/mesa/turnip-shader-dump.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..e31ceee93f34cd76288ce601d9c60c9661d360d1
+--- /dev/null
++++ b/patches/mesa/turnip-shader-dump.patch
+@@ -0,0 +1,109 @@
++Turnip: write fragment shaders to a directory (TU_SHADER_DUMP) for offline disassembly. Off unless set.
++
++diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
++--- a/src/freedreno/vulkan/tu_shader.cc	2026-12-21 19:03:18
+++++ b/src/freedreno/vulkan/tu_shader.cc	2026-12-21 19:03:18
++@@ -14,6 +14,7 @@
++ #include "vk_nir.h"
++ #include "vk_nir_convert_ycbcr.h"
++ #include "vk_pipeline.h"
+++#include "vk_shader_module.h"
++ #include "vk_util.h"
++ 
++ #include "ir3/ir3_compiler.h"
++@@ -26,7 +27,75 @@
++ #include "tu_sampler.h"
++ #include "tu_subsampled_image.h"
++ 
+++/* turnip-shader-dump.patch: with TU_SHADER_DUMP=<existing directory> each fragment shader's SPIR-V (fs-<hash>.spv, and its
+++ * specialization data in .spec) and each machine-code variant of 200 instructions or more (<tu_hash32 of the variant>.ir3 with a
+++ * .txt of its figures) are written there, for ir3_disasm on the build host. Diagnostics only: unset, nothing is written. */
+++static const char *
+++tu_shader_dump_dir(void)
+++{
+++   static const char *dir = getenv("TU_SHADER_DUMP");
+++   return dir && dir[0] ? dir : NULL;
+++}
+++
++ static void
+++tu_shader_dump_file(const char *name, const char *ext, const void *data, size_t size)
+++{
+++   char path[512];
+++   snprintf(path, sizeof(path), "%s/%s%s", tu_shader_dump_dir(), name, ext);
+++   FILE *f = fopen(path, "wbx");
+++   if (!f)
+++      return;
+++   fwrite(data, 1, size, f);
+++   fclose(f);
+++}
+++
+++static void
+++tu_shader_dump_spirv(const VkPipelineShaderStageCreateInfo *stage)
+++{
+++   const void *code = NULL;
+++   size_t size = 0;
+++   if (stage->module != VK_NULL_HANDLE) {
+++      VK_FROM_HANDLE(vk_shader_module, module, stage->module);
+++      code = module->data;
+++      size = module->size;
+++   } else {
+++      const VkShaderModuleCreateInfo *info =
+++         vk_find_struct_const(stage->pNext, SHADER_MODULE_CREATE_INFO);
+++      if (info) {
+++         code = info->pCode;
+++         size = info->codeSize;
+++      }
+++   }
+++   if (!code || !size)
+++      return;
+++   blake3_hash hash;
+++   _mesa_blake3_compute(code, size, hash);
+++   char name[32];
+++   snprintf(name, sizeof(name), "fs-%02x%02x%02x%02x", hash[0], hash[1], hash[2], hash[3]);
+++   tu_shader_dump_file(name, ".spv", code, size);
+++   const VkSpecializationInfo *spec = stage->pSpecializationInfo;
+++   if (spec && spec->dataSize)
+++      tu_shader_dump_file(name, ".spec", spec->pData, spec->dataSize);
+++}
+++
+++static void
+++tu_shader_dump_variant(const struct ir3_shader_variant *v)
+++{
+++   if (v->type != MESA_SHADER_FRAGMENT || v->info.instrs_count < 200 || !v->bin)
+++      return;
+++   char name[16], text[512];
+++   snprintf(name, sizeof(name), "%08x", tu_hash32(v->blake3_str));
+++   tu_shader_dump_file(name, ".ir3", v->bin, v->info.size);
+++   int n = snprintf(text, sizeof(text),
+++                    "instrs %u nops %u movs %u covs %u cat0-7 %u %u %u %u %u %u %u %u constlen %u full %d half %d preamble %u sy %u ss %u\n",
+++                    v->info.instrs_count, v->info.nops_count, v->info.mov_count, v->info.cov_count,
+++                    v->info.instrs_per_cat[0], v->info.instrs_per_cat[1], v->info.instrs_per_cat[2], v->info.instrs_per_cat[3],
+++                    v->info.instrs_per_cat[4], v->info.instrs_per_cat[5], v->info.instrs_per_cat[6], v->info.instrs_per_cat[7],
+++                    v->constlen, v->info.max_reg, v->info.max_half_reg, v->info.preamble_instrs_count, v->info.systall, v->info.sstall);
+++   tu_shader_dump_file(name, ".txt", text, MIN2((size_t) MAX2(n, 0), sizeof(text) - 1));
+++}
+++
+++static void
++ init_ir3_nir_options(struct ir3_shader_nir_options *options,
++                      const struct tu_shader_key *key)
++ {
++@@ -203,6 +272,9 @@
++ {
++    const nir_shader_compiler_options *nir_options =
++       ir3_get_compiler_options(dev->compiler);
+++
+++   if (stage == MESA_SHADER_FRAGMENT && tu_shader_dump_dir())
+++      tu_shader_dump_spirv(stage_info);
++ 
++    nir_shader *nir;
++    VkResult result =
++@@ -2939,6 +3011,9 @@
++    const struct ir3_shader_variant *safe_const_binning =
++       safe_const && v->type == MESA_SHADER_VERTEX ? safe_const->binning : NULL;
++ 
+++   if (v && tu_shader_dump_dir())
+++      tu_shader_dump_variant(v);
+++
++    if (v->type == MESA_SHADER_VERTEX && v->stream_output.num_outputs != 0) {
++       binning = v;
++       safe_const_binning = safe_const;
+diff --git a/patches/mesa/turnip-sysmem-many-draws.patch b/patches/mesa/turnip-sysmem-many-draws.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b44085de06063686e15482f3d0ae2dd315bb5d3
+--- /dev/null
++++ b/patches/mesa/turnip-sysmem-many-draws.patch
+@@ -0,0 +1,56 @@
++From: UniXNU
++Subject: [PATCH] turnip: render passes of many small draws over many bins in system memory
++
++TU_SYSMEM_DRAWS=N (unset: off). See tu_many_draws_sysmem.
++---
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-21 17:47:44
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-21 17:47:44
++@@ -1397,7 +1397,35 @@
++    tu_thread_render_mode = mode;
++ }
++ 
+++/* turnip-sysmem-many-draws.patch: TU_SYSMEM_DRAWS=N (the plugin's m2v-gmemdrop=8 sets 64) renders a pass of at least N draws in
+++ * system memory when it would take more than TU_SYSMEM_MIN_BINS bins, whatever TU_DEBUG(GMEM) says. Core Animation's text and
+++ * cells pass (3d06040d: 110 small draws, 51 bins) took 8.6 ms tiled and 1.6 in system memory: each bin replays the draws, and
+++ * they cover little of the picture. Passes with a transient attachment that has no memory yet stay in GMEM. */
+++#define TU_SYSMEM_MIN_BINS 32
++ static bool
+++tu_many_draws_sysmem(struct tu_cmd_buffer *cmd)
+++{
+++   static int draws = -1;
+++   int n = p_atomic_read(&draws);
+++   if (n < 0) {
+++      const char *e = getenv("TU_SYSMEM_DRAWS");
+++      n = e ? MAX2(atoi(e), 0) : 0;
+++      p_atomic_set(&draws, n);
+++   }
+++   if (!n || cmd->state.rp.drawcall_count < (uint32_t) n)
+++      return false;
+++   const VkExtent2D bins = cmd->state.tiling->vsc.tile_count;
+++   if (bins.width * bins.height <= TU_SYSMEM_MIN_BINS)
+++      return false;
+++   for (unsigned i = 0; i < cmd->state.pass->attachment_count; i++) {
+++      const struct tu_image_view *iview = cmd->state.attachments[i];
+++      if (iview && iview->image->mem && iview->image->mem->lazy && !iview->image->mem->bo)
+++         return false;
+++   }
+++   return true;
+++}
+++
+++static bool
++ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
++                      tu_autotune::rp_ctx_t *rp_ctx,
++                      tu_autotune::rp_key_opt rp_key)
++@@ -1465,6 +1493,11 @@
++       return true;
++    }
++ 
+++   if (sheng_mode != 'g' && !forced_sysmem && tu_many_draws_sysmem(cmd)) {
+++      cmd->state.rp.gmem_disable_reason = "Many draws over many bins";
+++      return true;
+++   }
+++
++    if ((TU_DEBUG(GMEM) || sheng_mode == 'g') && !forced_sysmem) {
++       cmd->state.rp.gmem_disable_reason = "TU_DEBUG(GMEM)";
++       return false;
+diff --git a/patches/xnu-12377/native-text-fixup.patch b/patches/xnu-12377/native-text-fixup.patch
+index 8917f34d484075b743b6c887abe8267ff6e06142..47af83ae3cf6af9abde43254948f54cfb6c6448b 100644
+--- a/patches/xnu-12377/native-text-fixup.patch
++++ b/patches/xnu-12377/native-text-fixup.patch
+@@ -13,7 +13,7 @@ index b5ef6a71..3d96b9ac 100644
+ + * the original bytes match, so a different file or build is left alone.
+ + */
+ +#include <pexpert/device_tree.h>
+-+#define CS_TEXT_FIXUP_MAX 32
+++#define CS_TEXT_FIXUP_MAX 64
+ +#define CS_TEXT_FIXUP_BYTES 16
+ +struct cs_text_fixup {
+ +	char            name[64];
+diff --git a/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch b/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
+index 571316a05cb0b8ccc5e3564c4600815ab3d14c77..8f931348adf71d2173a38b9334395b4709bb7a95 100644
+--- a/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
++++ b/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
+@@ -2,7 +2,7 @@ diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+ index 206fd50f..d0111c12 100644
+ --- a/iokit/Kernel/IOUserClient.cpp
+ +++ b/iokit/Kernel/IOUserClient.cpp
+-@@ -4373,6 +4373,36 @@ is_io_service_set_authorization_id(
++@@ -4373,6 +4373,40 @@ is_io_service_set_authorization_id(
+  }
+  
+  /* Routine io_service_open_ndr */
+@@ -21,6 +21,10 @@ index 206fd50f..d0111c12 100644
+ +		return false;
+ +	}
+ +	proc_selfname(name, sizeof(name));
+++	/* "*" grants every process, as a stock iPhone lets any app open its GPU's user client (S9+ iOS 27: apps' Metal was refused). */
+++	if (0 == strcmp(list->getCStringNoCopy(), "*")) {
+++		return true;
+++	}
+ +	for (const char * at = list->getCStringNoCopy(); *at;) {
+ +		size_t length = 0;
+ +		while (at[length] && at[length] != ',') {
+@@ -39,7 +43,7 @@ index 206fd50f..d0111c12 100644
+  kern_return_t
+  is_io_service_open_extended(
+  	io_object_t _service,
+-@@ -4401,7 +4431,7 @@ is_io_service_open_extended(
++@@ -4401,7 +4435,7 @@ is_io_service_open_extended(
+  	}
+  
+  #if CONFIG_MACF
+@@ -48,7 +52,7 @@ index 206fd50f..d0111c12 100644
+  		return kIOReturnNotPermitted;
+  	}
+  #endif
+-@@ -4560,7 +4590,9 @@ is_io_service_open_extended(
++@@ -4560,7 +4594,9 @@ is_io_service_open_extended(
+  				res = kIOReturnNotPrivileged;
+  			}
+  #if CONFIG_MACF
+@@ -59,7 +63,7 @@ index 206fd50f..d0111c12 100644
+  				IOLog("IOUC %s failed MACF in process %s\n",
+  				    client->getMetaClass()->getClassName(), creatorNameCStr);
+  				res = kIOReturnNotPermitted;
+-@@ -4568,6 +4600,7 @@ is_io_service_open_extended(
++@@ -4568,6 +4604,7 @@ is_io_service_open_extended(
+  #endif
+  
+  			if ((kIOReturnSuccess == res)
+diff --git a/profiles/os/ios-27.2.1-24B156 b/profiles/os/ios-27.2.1-24B156
+new file mode 120000
+index 0000000000000000000000000000000000000000..3900149c87275a58c011073651f75af07e547f92
+--- /dev/null
++++ b/profiles/os/ios-27.2.1-24B156
+@@ -0,0 +1 @@
++../../../unixnu-s9plus/UniXNU-star2qlte/profiles/os/ios-27.2.1-24B156
+\ No newline at end of file
+diff --git a/profiles/os/ios-27.2.1-24B156-ref b/profiles/os/ios-27.2.1-24B156-ref
+new file mode 120000
+index 0000000000000000000000000000000000000000..8c1e881b9ce59a51312771f902120f9b700b8aee
+--- /dev/null
++++ b/profiles/os/ios-27.2.1-24B156-ref
+@@ -0,0 +1 @@
++../../../unixnu-s9plus/UniXNU-star2qlte/profiles/os/ios-27.2.1-24B156-ref
+\ No newline at end of file
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+index f7f689f6c1dc4a9df8bc5596def8f3fac30faab9..2010b351d20bf6d48c1595463f7e1a47ce40cb46 100644
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -47,7 +47,21 @@ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
+     # runtime's keep_room and frees kept empty blocks and parked objects by time; memory census bytes, kinds by size and allocation
+     # sites; the stage trace with its diagnostics switch and latency stages; specialized links, shared constants and allocation sizes;
+     # YCbCr surface textures over their planes alone.
+-    '0040-unixnu-runtime-on-development-555b13d5.patch']]
++    '0040-unixnu-runtime-on-development-555b13d5.patch',
++    # Two switches for Settings' GPU time (2026-12-16 scroll8-12), both off unless set: env M2V_RASTER_ORDER=lean gives the
++    # rasterization-order blend flag only to pipelines that fetch (Turnip draws every flagged pipeline with FLUSH_PER_OVERLAP), and
++    # env M2V_DONT_CARE=discard hands DontCare stores to the driver as DONT_CARE (Turnip has no measured row, so they were STORE).
++    '0041-raster-order-and-dont-care-switches.patch',
++    # Half arithmetic in 16-bit registers (2026-12-16 spset1: Settings' fragment ALU is 190 M full against 28 M half a frame), off
++    # unless set: HalfChainPolicy::Relaxed, which the bridge takes from env M2V_HALF=relaxed, decorates each half operation
++    # RelaxedPrecision on a device that rounds half through its own conversion (Turnip folds that pair away).
++    '0042-relaxed-half-switch.patch',
++    # A render encoder's lowering (tens of KiB) laid in a box an ended one gave back, not a new one each pass (2026-12-18 prof60: the
++    # free of each pass's box was most of backboardd's encode thread's posix_madvise).
++    '0043-reuse-render-lowering-boxes.patch',
++    # CoreAnimation on iOS renders a landscape frame through a quarter-turned framebuffer-only texture over the portrait surface, whose
++    # rows are shorter than the texture's: refused, every landscape app stayed in portrait on screen (2026-12-23 uw64).
++    '0044-framebuffer-turned-over-the-stored-rows.patch']]
+ 
+ 
+ def git_tree(*steps):
+@@ -109,6 +123,8 @@ manifest.write_text('\n'.join([
+     # translator's crates: one optimisation unit with link-time optimisation lets them inline across crate boundaries.
+     '[profile.release]', 'panic = "unwind"', 'debug = 1', 'lto = "fat"', 'codegen-units = 1', '',
+ ]))
++# The crate versions this port was built with; --locked refuses any other (after changing the dependencies, update the kept file).
++shutil.copyfile(ROOT / 'drivers/AdrenoMetal/bridge/Cargo.lock', out / 'Cargo.lock')
+ if args.manifest_only:
+     print(manifest)
+     raise SystemExit(0)
+@@ -125,7 +141,7 @@ if ARM64E:
+ target_dir = ROOT / 'build/m2v-target'
+ log = out / ('build-%s.log' % args.target)
+ with log.open('w') as stream:
+-    result = subprocess.run(cargo + ['build', '--release', '--manifest-path', manifest, '--target', triple,
++    result = subprocess.run(cargo + ['build', '--locked', '--release', '--manifest-path', manifest, '--target', triple,
+                              '--target-dir', target_dir], env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=1800)
+ if result.returncode:
+     raise SystemExit(log.read_text()[-6000:])
+diff --git a/scripts/build-adreno-metal-plugin.py b/scripts/build-adreno-metal-plugin.py
+index d2e61c0cc0cfbd3a57992b1e78b1b8636b9cd185..7a39b7204442162164a0c7e857d2285629ed8549 100644
+--- a/scripts/build-adreno-metal-plugin.py
++++ b/scripts/build-adreno-metal-plugin.py
+@@ -89,7 +89,8 @@ prime_section = [f'-Wl,-sectcreate,__DATA,__primelist,{PRIME_LIST}'] if PRIME_LI
+ subprocess.run([*(['xcrun', 'clang++'] + base[2:]), '-std=c++17', '-fobjc-arc', '-Wno-deprecated-declarations', '-bundle',
+                 '-I', ROOT / 'drivers/Adreno740', '-I', ROOT / 'kits/AdrenoPM4', '-I', VULKAN_INCLUDE, '-I', ROOT / 'build/turnip-smoke',
+                 '-x', 'objective-c++', ROOT / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm',
+-                ROOT / 'drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', '-x', 'none', pm4, BRIDGE,
++                ROOT / 'drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm',
++                *([ROOT / 'drivers/AdrenoMetal/ControlCenterKeep.mm'] if IOS27 else []), '-x', 'none', pm4, BRIDGE,
+                 *link_extra, '-Wl,-dead_strip', *prime_section, '-lobjc', '-framework', 'Foundation', '-framework', 'Metal', '-framework', 'IOSurface',
+                 # macOS: the device class subclasses IOGPU's IOGPUMetalDevice (the SDK's private IOGPU.tbd exports it) and the
+                 # IOGPU adapter (IOGPUMetalDeviceShim.h) keeps the accelerator port with IOKit.
+diff --git a/scripts/build-turnip-darwin.py b/scripts/build-turnip-darwin.py
+index e36ab56e34a3e9d016f09ec59a0e6676fde26139..3ef8fc90b652bea727dc329becfdbb03ae514faf 100644
+--- a/scripts/build-turnip-darwin.py
++++ b/scripts/build-turnip-darwin.py
+@@ -37,6 +37,8 @@ if not shutil.which('glslangValidator'):
+     sys.exit('glslangValidator is required by the Vulkan runtime build (brew install glslang)')
+ 
+ env = {k: v for k, v in os.environ.items() if not k.startswith(('IR3_', 'FD_MESA_', 'NIR_', 'MESA_SHADER_', 'TU_'))}
++# Mesa's generators (isaspec's encode.h, the register headers) write from Python sets: a fixed hash seed gives every build the same code.
++env['PYTHONHASHSEED'] = '0'
+ env['PATH'] = str(ROOT / '.cache/mesa-tools/bin') + ':' + str(ROOT / '.cache/mesa-venv/bin') + ':' + env['PATH']
+ options = ['-Dgallium-drivers=', '-Dvulkan-drivers=freedreno', '-Dfreedreno-kmds=darwin',
+            '-Dtu-darwin-abi-dir=' + str(ROOT / 'drivers/Adreno740'), '-Dplatforms=macos', '-Dglx=disabled',
+diff --git a/scripts/bundle-ipsw-trust.py b/scripts/bundle-ipsw-trust.py
+index c762568b5fd15bba140bcf46d318f13c56d4f7da..daed03163c0b0a17e89aaa595a2d41803ba49170 100644
+--- a/scripts/bundle-ipsw-trust.py
++++ b/scripts/bundle-ipsw-trust.py
+@@ -40,6 +40,7 @@ offsets, cursor = [], header
+ for data, _ in modules:
+     offsets.append(cursor); cursor += len(data)
+ bundle = struct.pack(f'<{1 + len(modules)}I', len(modules), *offsets) + b''.join(d for d, _ in modules)
++Path(out).parent.mkdir(parents=True, exist_ok=True)   # out/trust in a fresh tree
+ Path(out).write_bytes(bundle)
+ Path(out + '.json').write_text(json.dumps({'inputs': [str(Path(p).resolve()) for p in inputs],
+     'entries': [c for _, c in modules], 'modules_sha256': [hashlib.sha256(d).hexdigest() for d, _ in modules],
+diff --git a/scripts/check-turnip-darwin-host.py b/scripts/check-turnip-darwin-host.py
+index 57d153282f45b0410870d5022870cb2d317ae74c..b215836651be92e20011216c6eb0a16442a2daa6 100644
+--- a/scripts/check-turnip-darwin-host.py
++++ b/scripts/check-turnip-darwin-host.py
+@@ -25,6 +25,9 @@ for name in ['IOKit/IOTypes.h', 'IOKit/IOReturn.h', 'IOKit/IOBufferMemoryDescrip
+     path = includes / name
+     path.parent.mkdir(parents=True, exist_ok=True)
+     path.write_text('#include "XnuMemoryFixture.h"\n')
++# NativeAdrenoUserClient.cpp's PRIO_DARWIN_GPU_* (XNU's private bsd/sys/resource_private.h; the SDK has no copy)
++(includes / 'sys').mkdir(parents=True, exist_ok=True)
++(includes / 'sys/resource_private.h').write_text("/* host-sim stub: the GPU roles (XNU bsd/sys/resource_private.h values); task_get_gpu_role is XnuMemoryFixture.h's */\n#pragma once\n#define PRIO_DARWIN_GPU_ALLOW 0x1\n#define PRIO_DARWIN_GPU_DENY 0x2\n#define PRIO_DARWIN_GPU_BACKGROUND 0x4\n#define PRIO_DARWIN_GPU_UTILITY 0x8\n")
+ 
+ objects = []
+ for stem in ['ArmSmmu4KContext', 'ArmSmmu4KProgram', 'ArmSmmu4KLive', 'ArmSmmu4KStreams', 'ArmSmmu4KMmio']:
+@@ -40,8 +43,9 @@ subprocess.run(['xcrun', 'clang++', '-std=c++23', '-O1', '-fPIC', '-I', includes
+                 '-I', ROOT / 'kits/AdrenoPM4', '-c', sim / 'host_gpu_service.cpp', '-o', service], check=True)
+ core = []
+ for name in ['NativeAdrenoMemory', 'NativeAdrenoSmmuMemory', 'NativeAdrenoVm', 'NativeAdrenoRing', 'NativeAdrenoSubmit',
+-             'NativeAdrenoUserClient', 'NativeAdrenoTimer', 'NativeAdrenoSmmuContext', 'NativeAdrenoGpuContext']:
+-    obj = out / (name + '.o')
++             'NativeAdrenoUserClient', 'NativeAdrenoTimer', 'NativeAdrenoSmmuContext', 'NativeAdrenoGpuContext',
++             'NativeAdrenoPool', 'NativeAdrenoPreempt', 'tests/HostKernelHooks']:
++    obj = out / (Path(name).name + '.o')
+     subprocess.run(['xcrun', 'clang++', '-std=c++23', '-O1', '-fPIC', '-I', includes, '-I', sim.parent, '-I', kit, '-I', smmu,
+                     '-I', ROOT / 'kits/AdrenoPM4', '-c', kit / (name + '.cpp'), '-o', obj], check=True)
+     core.append(obj)
+@@ -59,6 +63,12 @@ subprocess.run([sys.executable, ROOT / 'scripts/gen-turnip-smoke-shaders.py'], c
+ subprocess.run(['xcrun', 'clang++', '-std=c++17', '-O1', '-I', ROOT / 'drivers/AdrenoMetal', '-I', ROOT / '.cache/mesa-work/include',
+                 '-I', ROOT / 'build/turnip-smoke',
+                 sim / 'plugin_smoke.cpp', '-o', plugin_smoke], check=True)
++# --build-only (gen-turnip-replay.py, for the plugin build): the host stack and plugin_smoke, none of the controls. Some controls
++# below lag the runtime patches (the priming control expects barriers the current runtime no longer submits) and need a host
++# Metal bridge (build-adreno-metal-bridge.py --target host); they are diagnostics, not inputs of the phone's build.
++if '--build-only' in sys.argv[1:]:
++    print('built the host stack and', plugin_smoke)
++    sys.exit(0)
+ env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(shim), MESA_LOG='')
+ env.pop('TU_DARWIN_SERVICE', None)   # the default is the production transport: accelerator service, open type 0x4147, tunnel through one admitted selector
+ result = subprocess.run([str(smoke), str(library)], env=env, capture_output=True, text=True, timeout=300)
+@@ -91,9 +101,13 @@ for mode in ['normal', 'busy', 'fence-error', 'free-error', 'lease-error', 'view
+ subprocess.run([sys.executable, ROOT / 'scripts/check-turnip-pipeline-cache-host.py'], check=True)
+ # Original UI recipes additionally cover graphics-library caches, strict driver
+ # feedback and genuine UUID/empty-cache refusals. The software peer runs no shader.
+-with tempfile.TemporaryDirectory(prefix='quartzcore-driver-cache-', dir=out) as temporary:
+-    subprocess.run([sys.executable, ROOT / 'scripts/check-quartzcore-turnip-cache-host.py',
+-                    '--output', Path(temporary) / 'control'], check=True, timeout=660)
++# That control's script (named since 9055e44) isn't in the repository, so a fresh clone skips it.
++quartzcore_check = ROOT / 'scripts/check-quartzcore-turnip-cache-host.py'
++if quartzcore_check.exists():
++    with tempfile.TemporaryDirectory(prefix='quartzcore-driver-cache-', dir=out) as temporary:
++        subprocess.run([sys.executable, quartzcore_check, '--output', Path(temporary) / 'control'], check=True, timeout=660)
++else:
++    print('SKIP: QuartzCore driver-cache control (scripts/check-quartzcore-turnip-cache-host.py is not in this tree)')
+ 
+ with tempfile.TemporaryDirectory(prefix='priming-driver-cache-', dir=out) as temporary:
+     subprocess.run([sys.executable, ROOT / 'scripts/check-priming-cache-host.py',
+diff --git a/scripts/data/adreno-compiler-inputs.json b/scripts/data/adreno-compiler-inputs.json
+index 7720acdb2e00b7e48b4f7b23ba7f9ae2a14555ac..798ea7e1f679a1dccdd5c4051337574365259f84 100644
+--- a/scripts/data/adreno-compiler-inputs.json
++++ b/scripts/data/adreno-compiler-inputs.json
+@@ -61,7 +61,21 @@
+     "patches/mesa/turnip-transient-attachments-in-gmem.patch",
+     "patches/mesa/turnip-gmem-swap-trace.patch",
+     "patches/mesa/turnip-thread-render-mode.patch",
+-    "patches/mesa/turnip-gmem-memory-side-swap.patch"
++    "patches/mesa/turnip-gmem-memory-side-swap.patch",
++    "patches/mesa/mesa-log-syslog-on-apple.patch",
++    "patches/mesa/turnip-darwin-log-device-lost.patch",
++    "patches/mesa/turnip-darwin-unmap-refused.patch",
++    "patches/mesa/turnip-darwin-bo-check.patch",
++    "patches/mesa/turnip-darwin-cs-refused.patch",
++    "patches/mesa/turnip-pass-samples.patch",
++    "patches/mesa/turnip-draw-times.patch",
++    "patches/mesa/turnip-fs-mrt-count.patch",
++    "patches/mesa/turnip-draw-outputs.patch",
++    "patches/mesa/turnip-fs-mrt-count-gpl.patch",
++    "patches/mesa/turnip-gmem-drop-unwritten.patch",
++    "patches/mesa/turnip-program-pointer.patch",
++    "patches/mesa/turnip-sysmem-many-draws.patch",
++    "patches/mesa/turnip-shader-dump.patch"
+   ],
+   "integer_fma_reference": {
+     "repository": "https://github.com/ucb-bar/berkeley-softfloat-3",
+diff --git a/scripts/gen-turnip-replay.py b/scripts/gen-turnip-replay.py
+index 664915c6a57f35eb147b909a08cbaeccc5e44997..4b0beb8733b8dd4bbb862f215ff02afe0100dffe 100644
+--- a/scripts/gen-turnip-replay.py
++++ b/scripts/gen-turnip-replay.py
+@@ -21,7 +21,7 @@ HEADER = ROOT / 'build/turnip-smoke/TurnipReplay.h'
+ RD_GPUADDR, RD_BUFFER_CONTENTS, RD_CMDSTREAM_ADDR = 3, 12, 6
+ 
+ if not (HOST / 'plugin_smoke').exists():
+-    subprocess.run([sys.executable, ROOT / 'scripts/check-turnip-darwin-host.py'], check=True)
++    subprocess.run([sys.executable, ROOT / 'scripts/check-turnip-darwin-host.py', '--build-only'], check=True)
+ shutil.rmtree(OUT, ignore_errors=True)
+ OUT.mkdir(parents=True)
+ env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(HOST / 'libhostiokit.dylib'), MESA_LOG='', TU_DEBUG='nocb', FD_RD_DUMP='enable', HOSTSIM_PAGE_SIZE='4096',
+diff --git a/scripts/prepare-gpu-sources.py b/scripts/prepare-gpu-sources.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..51688ae985b9e0071be190542bdb82d45a1d4eee
+--- /dev/null
++++ b/scripts/prepare-gpu-sources.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python3
++"""Prepare the GPU sources the Turnip and Metal plugin builds read from .cache (build-turnip-darwin.py,
++build-adreno-metal-bridge.py, build-adreno-metal-plugin.py, build-air-nir-*.py): the pinned Mesa source with this tree's recorded
++patches, the Python environment Mesa's meson build runs in, its parser generators, and the pinned metal2vulkan source.
++
++    python3 scripts/prepare-gpu-sources.py
++
++  .cache/mesa-work    Mesa at scripts/data/adreno-compiler-inputs.json's commit (a shallow, blobless, sparse checkout of the
++                      pinned directories, from the pinned mirror), then each recorded patch in patches/mesa/ applied in order.
++                      build-turnip-darwin.py checks the result (mesa_patch_identity.validate_recorded_patches).
++  .cache/mesa-venv    meson, mako and the modules Mesa's generators import, at the versions this port was built with.
++  .cache/mesa-tools   bin/bison (Homebrew's bison, which must be the pinned version: macOS's own is 2.3) and bin/flex
++                      (macOS's /usr/bin/flex).
++  .cache/gpu-reference/metal2vulkan
++                      metal2vulkan at scripts/data/gpu-metal-vulkan-inputs.json's commit (shallow, blobless), unpatched:
++                      build-adreno-metal-bridge.py applies drivers/AdrenoMetal/bridge/patches itself.
++
++Each part is left alone when it is already there; delete it to make it again. glslangValidator also has to be on PATH
++(brew install glslang). Nothing here is committed: .cache is git-ignored.
++"""
++import json
++import shutil
++import subprocess
++import sys
++from pathlib import Path
++
++from mesa_patch_identity import validate_recorded_patches
++
++ROOT = Path(__file__).resolve().parents[1]
++CACHE = ROOT / '.cache'
++pins = json.loads((ROOT / 'scripts/data/adreno-compiler-inputs.json').read_text())
++mesa = pins['mesa']
++# The versions in the venv this port's Turnip was built with (2026-11-14)
++PACKAGES = ['meson==1.12.1', 'mako==1.4.3', 'markupsafe==3.0.4', 'pyyaml==6.0.3', 'ply==3.11', 'packaging==26.3']
++
++
++def git(*args, cwd=None, out=False):
++    command = ['git', *args]
++    print('+', ' '.join(command), flush=True)
++    if out:
++        return subprocess.check_output(command, cwd=cwd, text=True).strip()
++    subprocess.run(command, cwd=cwd, check=True)
++
++
++def source():
++    work = CACHE / 'mesa-work'
++    if (work / '.git').exists():
++        print(f'{work}: already there')
++        return
++    work.mkdir(parents=True)
++    git('init', '-q', cwd=work)
++    git('remote', 'add', 'origin', mesa['mirror'], cwd=work)
++    git('sparse-checkout', 'set', '--cone', *mesa['sparse_directories'], cwd=work)
++    git('fetch', '--depth', '1', '--filter=blob:none', 'origin', mesa['commit'], cwd=work)
++    git('checkout', '-q', 'FETCH_HEAD', cwd=work)
++    if git('rev-parse', 'HEAD', cwd=work, out=True) != mesa['commit'] or git('rev-parse', 'HEAD^{tree}', cwd=work, out=True) != mesa['tree']:
++        sys.exit(f'{work}: not the pinned commit {mesa["commit"]} (tree {mesa["tree"]})')
++    for patch in pins['patches']:
++        git('apply', '--whitespace=nowarn', str(ROOT / patch), cwd=work)
++    validate_recorded_patches(ROOT, work, pins)
++    print(f'{work}: Mesa {mesa["commit"][:12]} with {len(pins["patches"])} patches')
++
++
++def venv():
++    env = CACHE / 'mesa-venv'
++    if (env / 'bin/meson').exists():
++        print(f'{env}: already there')
++        return
++    subprocess.run([sys.executable, '-m', 'venv', str(env)], check=True)
++    subprocess.run([str(env / 'bin/pip'), 'install', '--quiet', *PACKAGES], check=True)
++    print(f'{env}: {" ".join(PACKAGES)}')
++
++
++def tools():
++    bin_dir = CACHE / 'mesa-tools/bin'
++    bin_dir.mkdir(parents=True, exist_ok=True)
++    brew_bison = Path('/opt/homebrew/opt/bison/bin/bison')
++    if not brew_bison.exists():
++        sys.exit('Homebrew bison is missing: brew install bison')
++    version = subprocess.check_output([str(brew_bison), '--version'], text=True).split('\n')[0].split()[-1]
++    if version != pins['bison']['version']:
++        print(f'warning: bison {version}, this port was built with {pins["bison"]["version"]}', file=sys.stderr)
++    for name, target in (('bison', brew_bison), ('flex', Path('/usr/bin/flex'))):
++        link = bin_dir / name
++        if not link.exists():
++            link.symlink_to(target)
++    print(f'{bin_dir}: bison {version}, flex')
++    if not shutil.which('glslangValidator'):
++        print('warning: glslangValidator is not on PATH (brew install glslang); build-turnip-darwin.py needs it', file=sys.stderr)
++
++
++def translator():
++    pin = json.loads((ROOT / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']
++    work = CACHE / 'gpu-reference/metal2vulkan'
++    if (work / '.git').exists():
++        print(f'{work}: already there')
++        return
++    work.mkdir(parents=True)
++    git('init', '-q', cwd=work)
++    git('remote', 'add', 'origin', pin['repository'], cwd=work)
++    git('fetch', '--depth', '1', '--filter=blob:none', 'origin', pin['commit'], cwd=work)
++    git('checkout', '-q', 'FETCH_HEAD', cwd=work)
++    if git('rev-parse', 'HEAD', cwd=work, out=True) != pin['commit']:
++        sys.exit(f'{work}: not the pinned commit {pin["commit"]}')
++    print(f'{work}: metal2vulkan {pin["commit"][:12]}')
++
++
++source()
++venv()
++tools()
++translator()

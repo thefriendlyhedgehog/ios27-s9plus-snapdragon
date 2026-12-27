@@ -1,0 +1,92 @@
+star2qlte: read an unfinished job's IBs after a CP error (native_adreno_job_ibs, native_adreno_peek_job), for the board's IB dump.
+--- a/NativeAdrenoSubmit.h	2026-11-14 19:43:31
++++ b/NativeAdrenoSubmit.h	2026-11-14 19:43:42
+@@ -169,6 +169,16 @@
+     uint64_t scratch_handles_[NativeAdrenoSubmitMaxBuffers]{};
+     uint32_t scratch_words_[NativeAdrenoSubmitMaxBuffers*4]{};
+     Job *find(uint32_t fence);
++    /* star2qlte: the job a diagnostic reads (fence 0: the oldest active one, by the fence order). */
++    const Job *pickJob(uint32_t fence) const {
++        const Job *best=nullptr;
++        for(const auto &job:jobs_) {
++            if(!job.active)continue;
++            if(fence) {if(job.fence==fence)return &job;continue;}
++            if(!best || (int32_t)(job.fence-best->fence)<0)best=&job;
++        }
++        return best;
++    }
+     Job *free();
+     IOReturn release(Job &);
+     IOReturn poison();
+@@ -183,6 +193,11 @@
+     void nextPriority(int32_t priority) {next_priority_=priority>=0 && priority<=5?priority:-1;}
+     void nextRole(int32_t role) {next_role_=role;}
+     bool lastRecoveryStranded() const {return last_stranded_;}
++    /* star2qlte: a diagnostic read of an unfinished job's buffers after a CP error. jobIbs gives the oldest active job's fence (or the
++     * job with fence `fence`), its IB count and each IB's address and dwords (at most max); peekJob reads count words at iova through
++     * that job's address space (any of its mappings, so an IB2 the IB1 names too). Both need the caller to hold off other submits. */
++    IOReturn jobIbs(uint32_t fence,uint32_t *found,uint32_t *ibs,uint64_t *iovas,uint32_t *dwords,uint32_t max);
++    IOReturn peekJob(uint32_t fence,uint64_t iova,uint32_t *out,size_t count);
+     uint32_t recoveryInfo(unsigned i) const {return i<4?recovery_info_[i]:0;}
+     uint32_t deadReason() const {return preempt_dead_?dead_reason_:0;}
+     /* The second ring and the switch between them. Both rings must be attached, their records and SMMU info pages mapped; the
+--- a/NativeAdrenoSubmit.cpp	2026-11-14 19:43:31
++++ b/NativeAdrenoSubmit.cpp	2026-11-14 19:43:42
+@@ -162,6 +162,25 @@
+     if(fence)for(auto &job:jobs_)if(job.active && job.fence==fence)return &job;
+     return nullptr;
+ }
++IOReturn NativeAdrenoSubmit::jobIbs(uint32_t fence,uint32_t *found,uint32_t *ibs,uint64_t *iovas,uint32_t *dwords,uint32_t max)
++{
++    if(!found || !ibs)return kIOReturnBadArgument;
++    const Job *job=pickJob(fence);
++    if(!job)return kIOReturnNotFound;
++    *found=job->fence;
++    uint32_t n=0;
++    for(size_t at=0;at+3<job->word_count;at+=4,++n)
++        if(n<max && iovas && dwords) {iovas[n]=(uint64_t)job->words[at+2]<<32|job->words[at+1];dwords[n]=job->words[at+3]&0xfffffu;}
++    *ibs=n;
++    return kIOReturnSuccess;
++}
++IOReturn NativeAdrenoSubmit::peekJob(uint32_t fence,uint64_t iova,uint32_t *out,size_t count)
++{
++    const Job *job=pickJob(fence);
++    if(!job)return kIOReturnNotFound;
++    const NativeAdrenoVm *space=job->vm?job->vm:vm_;
++    return space?space->peekWordsUncached(iova,out,count):kIOReturnNotReady;
++}
+ NativeAdrenoSubmit::Job *NativeAdrenoSubmit::free()
+ {
+     for(auto &job:jobs_)if(!job.active)return &job;
+--- a/NativeAdrenoPublish.cpp	2026-11-14 19:43:31
++++ b/NativeAdrenoPublish.cpp	2026-11-14 21:06:59
+@@ -1369,6 +1369,29 @@
+     if(detail)detail[2]=known?2:3;
+     IOLockUnlock(g.lock);return known;
+ }
++/* star2qlte: the diagnostic reads of NativeAdrenoSubmit::jobIbs and peekJob under the driver's lock (tried, never waited on: a wait that
++ * pauses holds it). kIOReturnBusy when the lock is taken. */
++extern "C" IOReturn native_adreno_job_ibs(uint32_t fence,uint32_t *found,uint32_t *ibs,uint64_t *iovas,uint32_t *dwords,uint32_t max,
++    bool unlocked)
++{
++    if(!g.published || !g.submit)return kIOReturnNotReady;
++    const bool held=IOLockTryLock(g.lock);
++    if(!held && !unlocked)return kIOReturnBusy;
++    const IOReturn status=g.submit->jobIbs(fence,found,ibs,iovas,dwords,max);
++    if(held)IOLockUnlock(g.lock);
++    return status;
++}
++/* unlocked: read even while the lock is taken. After a CP error the holder is a fence wait that pauses with the lock held (m4-gpu70:
++ * busy for over 30 s), and it changes neither the jobs nor the mappings while it waits. */
++extern "C" IOReturn native_adreno_peek_job(uint32_t fence,uint64_t iova,uint32_t *out,uint32_t count,bool unlocked)
++{
++    if(!g.published || !g.submit)return kIOReturnNotReady;
++    const bool held=IOLockTryLock(g.lock);
++    if(!held && !unlocked)return kIOReturnBusy;
++    const IOReturn status=g.submit->peekJob(fence,iova,out,count);
++    if(held)IOLockUnlock(g.lock);
++    return status;
++}
+ extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired)
+ {
+     return native_adreno_fences_detail(submitted,retired,nullptr);

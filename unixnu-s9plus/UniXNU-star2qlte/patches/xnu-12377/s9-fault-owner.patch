@@ -1,0 +1,46 @@
+Name the faulting thread and the thread whose stack x0 points into (iOS 27.2.1, 24B156; after m4-ios27-wl1).
+
+locationd's drain faults on a dispatch_sync waiter's on-stack context after that waiter was released. s9_fault_log() now
+adds a line with the faulting tid and TSD base, and the thread whose TSD base lies within 512 KiB above x0 (the owner of
+that stack), with its state and saved user pc/sp, so a fault can be matched to the s9wl wait-end/drop lines of its waiter.
+
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1643,6 +1643,37 @@
+ 	printf("s9fault: %d obj %#llx %#llx %#llx %#llx %#llx %#llx\n", n, obj[0], obj[1], obj[2], obj[3], obj[4], obj[5]);
+ 	printf("s9fault: %d tab %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n", n, tab[0], tab[1],
+ 	    tab[2], tab[3], tab[4], tab[5], tab[6], tab[7], tab[8], tab[9], tab[10], tab[11]);
++	/*
++	 * S9+ (s9-fault-owner.patch): who faulted, and whose stack x0 points into (the thread whose TSD base lies within
++	 * 512 KiB above x0), with that thread's state and user pc/sp. Matches a stale dispatch_sync context to its waiter's
++	 * tid in the s9wl lines.
++	 */
++	thread_t self = current_thread(), owner = THREAD_NULL;
++	uint64_t best = 0x80000;
++	task_t task = current_task();
++	task_lock(task);
++	thread_t th;
++	queue_iterate(&task->threads, th, thread_t, task_threads) {
++		uint64_t tsd = th->machine.cthread_self;
++		if (tsd > x0 && tsd - x0 < best) {
++			best = tsd - x0;
++			owner = th;
++		}
++	}
++	uint64_t otid = 0, opc = 0, osp = 0, otsd = 0;
++	int ostate = 0;
++	if (owner != THREAD_NULL) {
++		otid = thread_tid(owner);
++		ostate = owner->state;
++		otsd = owner->machine.cthread_self;
++		if (owner->machine.upcb) {
++			opc = get_saved_state_pc(owner->machine.upcb);
++			osp = get_saved_state_sp(owner->machine.upcb);
++		}
++	}
++	task_unlock(task);
++	printf("s9fault: %d tid %llu tsd %#llx; x0 is %#llx below tid %llu's tsd %#llx (state %#x upc %#llx usp %#llx)\n", n,
++	    thread_tid(self), (uint64_t)self->machine.cthread_self, owner ? best : 0, otid, otsd, ostate, opc, osp);
+ }
+ 
+ static void

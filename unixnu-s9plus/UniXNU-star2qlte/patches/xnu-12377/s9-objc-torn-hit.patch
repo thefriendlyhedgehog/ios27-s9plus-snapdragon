@@ -1,0 +1,114 @@
+S9+ 24B156: finish an Objective-C method cache hit that was read half written, instead of a crash at address 0.
+
+SpringBoard died on 2026-12-26 (run fresh6, 20 s after its start) of a jump to 0 out of objc_msgSend, called from
+-[ATXHomeScreenWidgetIdentifiable initWithProtoData:]. Its registers: x1 = x9 = the selector, x17 = 0, and x13 + 0x10 = slot 3 of a
+new 4-entry cache (x10 ^ x1 ^ x16 = the cache). libobjc's cache_t::insert writes {method, selector} with one stp (0x180408824) and
+objc_msgSend (0x188000800) reads them with one ldp, without a barrier. That is safe with FEAT_LSE2, which Apple's cores have;
+the Kryo 385 is ARMv8.2, where only each 8-byte half is single-copy atomic.
+
+handle_user_abort now asks s9_objc_torn_hit first when an EL0 instruction fetch at 0 faults. If the registers are those of such a hit
+and the entry, read again, has the same selector and a method, the thread goes on at the method. kern.s9_pac.objc_torn counts
+them; objc_torn_lost counts entries that never got a method (those crash as before). s9objc=0 turns it off.
+
+--- a/bsd/kern/s9_pac_pagein.c
++++ b/bsd/kern/s9_pac_pagein.c
+@@ -177,6 +177,10 @@
+  */
+ uint64_t s9_pac_traps;
+ SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, traps, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_pac_traps, "unrewritten words executed by the trap handler");
++/* S9+ (s9-objc-torn-hit.patch): method cache hits finished by the abort handler, and ones it had to give up on. */
++uint64_t s9_objc_torn, s9_objc_torn_lost;
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, objc_torn, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_objc_torn, "objc method cache hits read half written, finished");
++SYSCTL_QUAD(_kern_s9_pac, OID_AUTO, objc_torn_lost, CTLFLAG_RD | CTLFLAG_LOCKED, &s9_objc_torn_lost, "the same, but the entry never got its method");
+ bool s9_pac_rule(uint32_t w, uint32_t *out);
+ bool
+ s9_pac_rule(uint32_t w, uint32_t *out)
+--- a/osfmk/arm64/s9_undef_emulate.c
++++ b/osfmk/arm64/s9_undef_emulate.c
+@@ -596,4 +596,63 @@
+ 	}
+ 	return true;
+ }
++
++/*
++ * S9+ (s9-objc-torn-hit.patch): objc_msgSend jumped to 0 because it read a method cache entry half written.
++ *
++ * cache_t::insert writes an entry's method and selector with one stp, and objc_msgSend reads them with one ldp and no barrier
++ * (ldp x17, x9, [x13], #-0x10; cmp x9, x1; br x17). Apple's cores do an aligned 16-byte pair in one piece (FEAT_LSE2). The
++ * Kryo 385 is ARMv8.2: each 8-byte half is atomic, but the pair is not, so a reader can see the new selector with the old
++ * method, which in a new cache is 0.
++ *
++ * At the jump, x13 is the entry's address - 0x10, x9 and x1 are the selector, x17 is 0, and the arguments, x16 and lr are what
++ * the method expects. So read the entry again; once it has its method, go there. Every other jump to 0 crashes as before.
++ */
++extern uint64_t s9_objc_torn, s9_objc_torn_lost;
++bool s9_objc_torn_hit(arm_saved_state_t *state);
++
++bool
++s9_objc_torn_hit(arm_saved_state_t *state)
++{
++	uint64_t entry[2];      /* method, selector */
++	uint64_t sel, slot;
++	int on = 1;
++
++	if (!is_saved_state64(state) || get_saved_state_pc(state) != 0 || get_saved_state_reg(state, 17) != 0) {
++		return false;
++	}
++	sel = (uint64_t)get_saved_state_reg(state, 1);
++	slot = (uint64_t)get_saved_state_reg(state, 13) + 0x10;
++	if (sel == 0 || (uint64_t)get_saved_state_reg(state, 9) != sel || slot < 0x10 || (slot & 0xF) != 0) {
++		return false;
++	}
++	if (PE_parse_boot_argn("s9objc", &on, sizeof(on)) && on == 0) {
++		return false;
++	}
++	for (int i = 0; i < 100; i++) {
++		if (copyin((user_addr_t)slot, (char *)entry, sizeof(entry)) != 0 || entry[1] != sel) {
++			break;
++		}
++		if (entry[0] != 0) {
++			if ((entry[0] & 3) != 0) {
++				break;
++			}
++			set_user_saved_state_reg(state, 17, (register_t)entry[0]);
++			set_user_saved_state_pc(state, (register_t)entry[0]);
++			uint64_t n = os_atomic_inc(&s9_objc_torn, relaxed);
++			if (n <= 16 || (n & (n - 1)) == 0) {
++				printf("s9 objc torn #%llu: pid %d entry 0x%llx method 0x%llx after %d reads\n", n, proc_selfpid(),
++				    (unsigned long long)slot, (unsigned long long)entry[0], i + 1);
++			}
++			return true;
++		}
++	}
++	uint64_t n = os_atomic_inc(&s9_objc_torn_lost, relaxed);
++	if (n <= 16) {
++		printf("s9 objc torn: pid %d entry 0x%llx has no method for its selector; the process gets its exception\n",
++		    proc_selfpid(), (unsigned long long)slot);
++	}
++	return false;
++}
++
+ #endif /* !S9_UNDEF_EMULATE_HOST */
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -146,6 +146,8 @@
+ void sleh_synchronous(arm_context_t *, uint64_t, vm_offset_t, bool);
+ /* S9+: EL0 FJCVTZS/FCMLA/FCADD on a v8.2 core (s9_undef_emulate.c). */
+ extern bool s9_undef_emulate(arm_context_t *context);
++/* S9+: objc_msgSend jumped to 0 off a half-written method cache entry (s9_undef_emulate.c, s9-objc-torn-hit.patch). */
++extern bool s9_objc_torn_hit(arm_saved_state_t *state);
+ 
+ 
+ 
+@@ -2113,6 +2115,11 @@
+ 		thread_reset_pcs_done_faulting(thread);
+ 	}
+ 
++	if (__improbable(fault_addr == 0 && (fault_type & VM_PROT_EXECUTE) && is_vm_fault(fault_code)) &&
++	    s9_objc_torn_hit(state)) {
++		return;
++	}
++
+ #if HAS_MTE
+ 	if (is_tag_check_fault(fault_code)) {
+ 		pmap_t current_pmap = current_map()->pmap;

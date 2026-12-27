@@ -1,0 +1,92 @@
+# xnu-12377 port: in 12377 the user brk handler is handle_user_breakpoint(), and boot_progress_user_breakpoint() (zzz-boot-progress) is not in the series.
+S9+ bring-up diagnostic, default off, with s9-exec-log.patch's exec-log=1: where a user brk (SIGTRAP) happened.
+m3-data3: SpringBoard, mediaserverd and liveactivitiesd exit with signal 5 and no crash report. Logs the process,
+PC, LR, SP, x0-x3 (with the C strings they point at), the shared cache slide and the user frame chain, 24 at most.
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index e5c03b8..ec6e334 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1511,6 +1511,74 @@ find_user_brk_descriptor_by_comment(uint16_t comment)
+ 	return NULL;
+ }
+ 
++/*
++ * S9+ exec-log>=1 (bring-up): a user brk (SIGTRAP: Swift runtime failures, os_crash, __builtin_trap) leaves only
++ * "exit ... status 0x5" on the console, and with no crash reports (m3-data3: "Too many corpses") nothing says where.
++ * For the first 24: the process, PC, LR, SP, x0-x3 and the C strings they point at, the shared cache's slide, and the
++ * return addresses of the user frame-pointer chain. Unslide with the slide and look them up in the shared cache.
++ */
++#include <pexpert/pexpert.h>
++#include <vm/vm_shared_region_xnu.h>
++extern struct proc *current_proc(void);
++extern const char *proc_best_name(struct proc *);
++extern int proc_pid(struct proc *);
++
++static void
++s9_trap_log(arm_saved_state_t *state, uint32_t esr)
++{
++	static int s9_traps = 0;
++	int exec_log = 0;
++	if (!PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) || exec_log < 1 || s9_traps >= 24) {
++		return;
++	}
++	int n = ++s9_traps;
++	struct proc *p = current_proc();
++	uint64_t pc = get_saved_state_pc(state), lr = get_saved_state_lr(state), sp = get_saved_state_sp(state);
++	uint64_t fp = get_saved_state_fp(state);
++	uint32_t slide = 0;
++	vm_shared_region_t sr = vm_shared_region_get(current_task());
++	if (sr) {
++		slide = sr->sr_slide;
++		vm_shared_region_deallocate(sr);
++	}
++	printf("s9trap: %d pid %d %s brk %#x pc %#llx lr %#llx sp %#llx slide %#x\n", n, p ? proc_pid(p) : -1,
++	    p ? proc_best_name(p) : "?", ISS_BRK_COMMENT(esr), pc, lr, sp, slide);
++	for (int r = 0; r < 4; r++) {
++		uint64_t x = get_saved_state_reg(state, r);
++		char text[120];
++		size_t copied = 0;
++		text[0] = 0;
++		if (x >= 0x100000000ULL && x < 0x0000000800000000ULL &&
++		    copyinstr((user_addr_t)x, text, sizeof(text), &copied) == 0 && copied > 2) {
++			for (size_t i = 0; text[i]; i++) {
++				if (text[i] < 0x20 || text[i] > 0x7e) {
++					text[i] = '.';
++				}
++			}
++			printf("s9trap: %d x%d %#llx \"%s\"\n", n, r, x, text);
++		} else {
++			printf("s9trap: %d x%d %#llx\n", n, r, x);
++		}
++	}
++	uint64_t frames[12] = {0};
++	int count = 0;
++	for (; count < 12 && fp && !(fp & 7); count++) {
++		uint64_t pair[2];
++		if (copyin((user_addr_t)fp, pair, sizeof(pair))) {
++			break;
++		}
++		frames[count] = pair[1];
++		if (pair[0] <= fp) {
++			count++;
++			break;
++		}
++		fp = pair[0];
++	}
++	printf("s9trap: %d frames %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx (%d)\n", n,
++	    frames[0], frames[1], frames[2], frames[3], frames[4], frames[5], frames[6], frames[7], frames[8], frames[9],
++	    frames[10], frames[11], count);
++}
++
+ static void
+ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
+ {
+@@ -1518,6 +1586,8 @@ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
+ 	mach_exception_data_type_t codes[2]  = {EXC_ARM_BREAKPOINT};
+ 	mach_msg_type_number_t     numcodes  = 2;
+ 
++	s9_trap_log(state, (uint32_t)esr);
++
+ 	if (ESR_EC(esr) == ESR_EC_BRK_AARCH64) {
+ 		/*
+ 		 * Consult the trap labels we know about to decide whether userspace

@@ -1,0 +1,47 @@
+Busy cores look for cross-core signals every 500 us (star2qlte, iOS 27.2.1, 24B156; after m4-ios27-wake3).
+
+SGIs to other cores don't arrive here and s9-ipi-poll.patch only looks at interrupts, so a signal to a running core (a preemption)
+waited ~2 ms on average, up to ~20 ms (wake3's s9poll: lines). setPop() now caps a running core's timer at s9busypoll=<us>
+(default 500, 0 = off; needs s9ipipoll=). Idle cores keep their long timers.
+
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -60,6 +60,7 @@
+ #include <arm/rtclock.h>
+ 
+ #include <IOKit/IOPlatformExpert.h>
++#include <pexpert/pexpert.h>
+ #include <libkern/OSAtomic.h>
+ 
+ #include <sys/kdebug.h>
+@@ -400,6 +401,30 @@
+ 	delay_time = deadline_to_decrementer(time, current_time);
+ 	cdp->rtcPop = delay_time + current_time;
+ 
++	{
++		/*
++		 * S9+ s9-busy-poll: no SGIs from other cores here, so a running core sees their signals only at its next interrupt.
++		 * Take one at least every s9busypoll= microseconds (default 500, 0 = off); timer_intr() comes back here each time.
++		 */
++		static uint32_t s9_parsed;
++		static uint32_t s9_busy_ticks;
++		if (__improbable(os_atomic_load(&s9_parsed, acquire) == 0)) {
++			uint32_t usec = 500, poll = 0;
++			uint64_t ticks = 0;
++			PE_parse_boot_argn("s9busypoll", &usec, sizeof(usec));
++			if (PE_parse_boot_argn("s9ipipoll", &poll, sizeof(poll)) && poll != 0) {
++				nanoseconds_to_absolutetime((uint64_t)usec * NSEC_PER_USEC, &ticks);
++				os_atomic_store(&s9_busy_ticks, (uint32_t)ticks, relaxed);
++			}
++			os_atomic_store(&s9_parsed, 1, release);
++		}
++		uint32_t s9_cap = os_atomic_load(&s9_busy_ticks, relaxed);
++		if (s9_cap != 0 && delay_time > (int)s9_cap && !(current_thread()->state & TH_IDLE)) {
++			ml_set_decrementer(s9_cap);
++			return delay_time;
++		}
++	}
++
+ 	ml_set_decrementer((uint32_t) delay_time);
+ 
+ 	return delay_time;

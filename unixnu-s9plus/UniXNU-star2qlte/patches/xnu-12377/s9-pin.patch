@@ -1,0 +1,88 @@
+Pin the threads of named processes to the boot CPU (s9pin=<name>[,<name>...]; iOS 27.2.1, 24B156; after m4-ios27-wl6).
+
+locationd's drain pops a dispatch_sync context left linked after its waiter was handed ownership. Wake timing doesn't
+change the rate (wl4 200 us polling: 8 deaths; wl5/wl6 woken-thread-first: 17), but a boot whose other cores never
+started (wl5) ran locationd 26 minutes without a death. With s9pin set, unix_syscall() binds each thread of the named
+processes to master_processor on its first syscall and yields so it moves there; the rest of the system keeps all
+cores. "s9pin:" lines count the pinned threads.
+
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -99,6 +99,12 @@
+ 	struct uthread *uthread = get_bsdthread_info(thread_act);
+ 
+ 	uthread_reset_proc_refcount(uthread);
++
++	{
++		/* S9+ s9pin=: bind the threads of the named processes to the boot CPU (sched_prim.c). */
++		extern void s9_pin_check(const char *name);
++		s9_pin_check(proc ? proc_best_name(proc) : NULL);
++	}
+ 
+ 	code = arm_get_syscall_number(state);
+ 
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -1860,6 +1860,62 @@
+ 	splx(s);
+ 
+ 	return prev;
++}
++
++/*
++ * S9+ s9pin=<name>[,<name>...]: every thread of a process with one of these names runs on the boot CPU only.
++ * unix_syscall() calls this on each syscall with the process name; the first syscall of an unbound thread binds
++ * it and yields so it moves. A test of whether locationd's dispatch_sync crash needs two cores (m4-ios27-pin1).
++ */
++static int s9_pin_state;        /* 0 not parsed yet, 1 off, 2 on */
++static char s9_pin_names[128];
++static uint32_t s9_pin_count;
++
++void s9_pin_check(const char *name);
++void
++s9_pin_check(const char *name)
++{
++	int st = os_atomic_load(&s9_pin_state, acquire);
++	if (__probable(st == 1)) {
++		return;
++	}
++	if (st == 0) {
++		char buf[sizeof(s9_pin_names)] = "";
++		if (PE_parse_boot_argn("s9pin", buf, sizeof(buf)) && buf[0] != '\0') {
++			strlcpy(s9_pin_names, buf, sizeof(s9_pin_names));
++			os_atomic_store(&s9_pin_state, 2, release);
++		} else {
++			os_atomic_store(&s9_pin_state, 1, release);
++			return;
++		}
++	}
++
++	thread_t self = current_thread();
++	if (self->bound_processor != PROCESSOR_NULL || name == NULL) {
++		return;
++	}
++	size_t len = strlen(name);
++	const char *p = s9_pin_names;
++	bool match = false;
++	while (*p != '\0' && !match) {
++		const char *e = p;
++		while (*e != '\0' && *e != ',') {
++			e++;
++		}
++		match = ((size_t)(e - p) == len && strncmp(p, name, len) == 0);
++		p = (*e == ',') ? e + 1 : e;
++	}
++	if (!match) {
++		return;
++	}
++
++	thread_bind(master_processor);
++	thread_block(THREAD_CONTINUE_NULL);
++	uint32_t n = os_atomic_inc(&s9_pin_count, relaxed);
++	if (n <= 12 || (n & 63) == 0) {
++		printf("s9pin: %u threads pinned; tid %llu of %s now on cpu %d\n", n, thread_tid(self), name,
++		    cpu_number());
++	}
+ }
+ 
+ void

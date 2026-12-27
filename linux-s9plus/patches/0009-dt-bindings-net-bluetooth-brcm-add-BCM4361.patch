@@ -1,0 +1,28 @@
+From 21dc7fc9e26d946e8d1379a2dc72ceae7b9fda53 Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Sat, 31 Oct 2026 21:47:22 -0400
+Subject: [PATCH 09/11] dt-bindings: net: bluetooth: brcm: add BCM4361
+
+The BCM4361 in Samsung's Galaxy S9 phones (ROM BCM4347B2) needs a
+compatible of its own: its patch firmware lists LE Read Transmit Power
+as supported but rejects it, and hci_bcm has to know. It uses the
+BCM4329 binding otherwise, so it takes brcm,bcm4329-bt as fallback.
+---
+ .../devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml        | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml b/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
+index 612d21123..662212ed9 100644
+--- a/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
++++ b/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
+@@ -17,6 +17,7 @@ properties:
+     oneOf:
+       - items:
+           - enum:
++              - brcm,bcm4361-bt
+               - infineon,cyw43439-bt
+           - const: brcm,bcm4329-bt
+       - enum:
+-- 
+2.56.0
+

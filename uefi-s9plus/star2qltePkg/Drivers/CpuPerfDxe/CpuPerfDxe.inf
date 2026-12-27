@@ -1,0 +1,30 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = CpuPerfDxe
+  FILE_GUID      = 4B8E2F1A-7C3D-4E59-9A60-1D2C8B7E5F34
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = CpuPerfDxeEntry
+
+[Sources]
+  CpuPerfDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  ArmSmcLib
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  DebugLib
+  IoLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Guids]
+  gEfiEventReadyToBootGuid           ## CONSUMES ## Event
+  gEfiEventExitBootServicesGuid      ## CONSUMES ## Event
+
+[Depex]
+  TRUE

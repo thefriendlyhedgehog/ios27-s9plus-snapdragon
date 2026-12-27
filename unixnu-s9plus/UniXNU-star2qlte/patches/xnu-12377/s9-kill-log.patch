@@ -1,0 +1,52 @@
+Log who sends SIGKILL, and cap the shared-region unnest message, under exec-log=2 (iOS 27.2.1, 24B156; m4-ios27-root34).
+
+root34 got launchd's daemons running, then SpringBoard, powerd, tccd, driverkitd and iconservicesagent exited "status 0x9
+reason 2:9", with nothing naming the sender. psignal_internal now prints sender, target, flavor and reason for the first
+48 SIGKILLs. The "triggered unnest of range" message (45 in root34, a third of the 64 KiB log ring) is kept for the first
+4 only.
+
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2070,6 +2070,24 @@
+ 
+ 	mask = sigmask(signum);
+ 	prop = sigprop[signum];
++
++	/* S9+ exec-log=2 (m4-ios27-root34): who sends SIGKILL. Daemons and SpringBoard died "status 0x9 reason 2:9" with no
++	 * sender in the log. The first 48. */
++	if (signum == SIGKILL) {
++		extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
++		extern const char *proc_best_name(proc_t p);
++		static int s9_kills = 0;
++		int s9_exec_log = 0;
++		if (s9_kills < 48 && PE_parse_boot_argn("exec-log", &s9_exec_log, sizeof(s9_exec_log)) && s9_exec_log >= 2) {
++			s9_kills++;
++			proc_t s9_from = current_proc();
++			printf("s9kill: %s[%d] -> %s[%d] SIGKILL, flavor %#x, reason %u:%llu, kill %d\n",
++			    s9_from ? proc_best_name(s9_from) : "?", s9_from ? proc_getpid(s9_from) : -1,
++			    p ? proc_best_name(p) : "?", p ? proc_getpid(p) : -1, flavor,
++			    signal_reason ? signal_reason->osr_namespace : 0, signal_reason ? (unsigned long long)signal_reason->osr_code : 0ULL,
++			    s9_kills);
++		}
++	}
+ 
+ #if SIGNAL_DEBUG
+ 	if (rdebug_proc && (p != PROC_NULL) && (p == rdebug_proc)) {
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -847,6 +847,15 @@
+ 		}
+ 	}
+ 
++	/* S9+ (m4-ios27-root34): 45 of these filled a third of the 64 KiB log ring; under exec-log=2 keep only the first 4. */
++	{
++		static int s9_unnest_logged = 0;
++		int s9_exec_log = 0;
++		if (PE_parse_boot_argn("exec-log", &s9_exec_log, sizeof(s9_exec_log)) && s9_exec_log >= 2 && s9_unnest_logged++ >= 4) {
++			return;
++		}
++	}
++
+ 	DTRACE_VM4(log_unnest_badness,
+ 	    vm_map_t, m,
+ 	    vm_map_offset_t, s,

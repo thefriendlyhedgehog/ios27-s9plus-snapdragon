@@ -1,0 +1,80 @@
+Log the user frame chain of the thread that wakes a locationd sync waiter (s9wlbt=<n>; iOS 27.2.1, 24B156; after pin2).
+
+pin2 bound every locationd thread to cpu 0 and it still died 12 times, so the stale dispatch_sync context is a same-core
+ordering in libdispatch, not cross-core. To see which libdispatch path hands ownership to a waiter whose context is still
+queued, the first <n> locationd SYNC_WAKE/SYNC_END wakes print the waker's pc, lr and up to seven return addresses from
+its frame-pointer chain ("s9wl wake-bt:"); unslide them with the s9fault slide and look them up in the shared cache.
+Uses the s9-wlyield.patch hooks; with s9wlyield unset it only logs.
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -56,6 +56,7 @@
+  */
+ #include <stdint.h>
+ #include <machine/atomic.h>
++#include <mach/thread_status.h> /* S9+ s9wlbt */
+ 
+ #include <sys/param.h>
+ #include <sys/systm.h>
+@@ -2115,6 +2116,8 @@
+ static uint32_t s9_wl_yield_all;
+ static uint64_t s9_wly_n, s9_wly_before, s9_wly_during, s9_wly_capped, s9_wly_busy, s9_wly_abs;
+ static uint32_t s9_wly_prints;
++/* S9+ s9wlbt=<n>: also log the waker's user frame chain for the first <n> locationd sync wakes ("s9wl wake-bt:"). */
++static uint32_t s9_wl_bt_max, s9_wl_bt_n;
+ 
+ static uint32_t
+ s9_wl_yield_cap(void)
+@@ -2124,6 +2127,9 @@
+ 		uint32_t us = 0, all = 0;
+ 		PE_parse_boot_argn("s9wlyield", &us, sizeof(us));
+ 		PE_parse_boot_argn("s9wlyall", &all, sizeof(all));
++		uint32_t bt = 0;
++		PE_parse_boot_argn("s9wlbt", &bt, sizeof(bt));
++		os_atomic_store(&s9_wl_bt_max, bt, relaxed);
+ 		os_atomic_store(&s9_wl_yield_all, all, relaxed);
+ 		os_atomic_store(&s9_wl_yield_us, us, release);
+ 		v = us;
+@@ -2135,7 +2141,8 @@
+ static void
+ s9_wl_yield_note(struct knote *kn)
+ {
+-	if (s9_wl_yield_cap() == 0 || kn->kn_thread == current_thread() ||
++	uint32_t cap = s9_wl_yield_cap();
++	if ((cap == 0 && os_atomic_load(&s9_wl_bt_max, relaxed) == 0) || kn->kn_thread == current_thread() ||
+ 	    !(os_atomic_load(&s9_wl_yield_all, relaxed) || s9_wl_watched())) {
+ 		return;
+ 	}
+@@ -2161,6 +2168,32 @@
+ 	me->uu_s9_wlwoken = THREAD_NULL;
+ 
+ 	struct uthread *ut = get_bsdthread_info(th);
++	if (os_atomic_load(&s9_wl_bt_max, relaxed) != 0 &&
++	    os_atomic_inc(&s9_wl_bt_n, relaxed) <= os_atomic_load(&s9_wl_bt_max, relaxed)) {
++		extern struct arm_saved_state *find_user_regs(thread_t);
++		struct arm_saved_state *us = find_user_regs(current_thread());
++		uint64_t pc = 0, lr = 0, fp = 0, ra[7] = {};
++		if (us != NULL) {
++			pc = get_saved_state_pc(us);
++			lr = get_saved_state_lr(us);
++			fp = get_saved_state_fp(us);
++		}
++		for (int i = 0; i < 7 && fp != 0 && (fp & 0xf) == 0; i++) {
++			uint64_t fr[2];
++			if (copyin((user_addr_t)fp, fr, sizeof(fr)) != 0) {
++				break;
++			}
++			ra[i] = fr[1];
++			fp = fr[0];
++		}
++		printf("s9wl wake-bt: pid %d tid %llu op %llu -> tid %llu: pc %#llx lr %#llx ra %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n",
++		    proc_getpid(current_proc()), thread_tid(current_thread()), ut->uu_s9_wlwake >> 56, thread_tid(th), pc, lr,
++		    ra[0], ra[1], ra[2], ra[3], ra[4], ra[5], ra[6]);
++	}
++	if (s9_wl_yield_cap() == 0) {
++		thread_deallocate(th);
++		return;
++	}
+ 	uint64_t start = mach_absolute_time(), cap_abs, step_abs, now = start;
+ 	nanoseconds_to_absolutetime((uint64_t)s9_wl_yield_cap() * NSEC_PER_USEC, &cap_abs);
+ 	nanoseconds_to_absolutetime(20 * NSEC_PER_USEC, &step_abs);

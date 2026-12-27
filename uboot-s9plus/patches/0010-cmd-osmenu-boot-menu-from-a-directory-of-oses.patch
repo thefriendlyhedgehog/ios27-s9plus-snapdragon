@@ -1,0 +1,142 @@
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+index 6cdfcbba..dabba34a 100644
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -531,6 +531,14 @@ config CMD_BOOTMENU
+ 	help
+ 	  Add an ANSI terminal boot menu command.
+ 
++config CMD_OSMENU
++	bool "osmenu"
++	depends on CMD_BOOTMENU && FS_EXT4
++	help
++	  Add "osmenu", which fills the boot menu with an entry for each
++	  operating system directory under a given path, followed by the
++	  fixed entries menu_0, menu_1, ...
++
+ config CMD_ADTIMG
+ 	bool "adtimg"
+ 	help
+diff --git a/cmd/Makefile b/cmd/Makefile
+index 7c3db81e..e5a56072 100644
+--- a/cmd/Makefile
++++ b/cmd/Makefile
+@@ -37,6 +37,7 @@ obj-$(CONFIG_CMD_BMP) += bmp.o
+ obj-$(CONFIG_CMD_BOOTCOUNT) += bootcount.o
+ obj-$(CONFIG_CMD_BOOTEFI) += bootefi.o
+ obj-$(CONFIG_CMD_BOOTMENU) += bootmenu.o
++obj-$(CONFIG_CMD_OSMENU) += osmenu.o
+ obj-$(CONFIG_CMD_BOOTSTAGE) += bootstage.o
+ obj-$(CONFIG_CMD_BOOTZ) += bootz.o
+ obj-$(CONFIG_CMD_BOOTI) += booti.o
+--- /dev/null
++++ b/cmd/osmenu.c
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Build the boot menu from a directory of operating systems: every
++ * subdirectory holding <file> becomes an entry, named after the directory,
++ * that sets ${os} to that name and runs <command>. The fixed entries menu_0,
++ * menu_1, ... follow, since bootmenu wants bootmenu_0, bootmenu_1, ... with
++ * no gaps. If the directory can't be read the menu has only the fixed
++ * entries.
++ */
++
++#include <command.h>
++#include <env.h>
++#include <fs.h>
++#include <malloc.h>
++#include <sort.h>
++#include <vsprintf.h>
++#include <linux/string.h>
++
++#define OSMENU_MAX	16
++#define OSMENU_NAME	64
++
++static int name_compar(const void *a, const void *b)
++{
++	return strcmp(a, b);
++}
++
++/* Subdirectories of <dir> on <ifname> <dev>, sorted, up to OSMENU_MAX */
++static int osmenu_list(const char *ifname, const char *dev, const char *dir,
++		       char names[][OSMENU_NAME])
++{
++	struct fs_dir_stream *dirs;
++	struct fs_dirent *dent;
++	int n = 0;
++
++	if (fs_set_blk_dev(ifname, dev, FS_TYPE_ANY))
++		return 0;
++	dirs = fs_opendir(dir);
++	if (!dirs)
++		return 0;
++	while (n < OSMENU_MAX && (dent = fs_readdir(dirs))) {
++		if (dent->type != FS_DT_DIR || dent->name[0] == '.' ||
++		    strlen(dent->name) >= OSMENU_NAME || strchr(dent->name, '='))
++			continue;
++		strcpy(names[n++], dent->name);
++	}
++	fs_closedir(dirs);
++	qsort(names, n, OSMENU_NAME, name_compar);
++
++	return n;
++}
++
++static int do_osmenu(struct cmd_tbl *cmdtp, int flag, int argc,
++		     char *const argv[])
++{
++	char names[OSMENU_MAX][OSMENU_NAME], path[256], var[32], entry[512];
++	const char *ifname, *dev, *dir, *file, *cmd, *fixed;
++	int n, i, m = 0;
++
++	if (argc != 6)
++		return CMD_RET_USAGE;
++	ifname = argv[1];
++	dev = argv[2];
++	dir = argv[3];
++	file = argv[4];
++	cmd = argv[5];
++
++	n = osmenu_list(ifname, dev, dir, names);
++	for (i = 0; i < n; i++) {
++		snprintf(path, sizeof(path), "%s/%s/%s", dir, names[i], file);
++		if (fs_set_blk_dev(ifname, dev, FS_TYPE_ANY) || !fs_exists(path))
++			continue;
++		snprintf(var, sizeof(var), "bootmenu_%d", m++);
++		snprintf(entry, sizeof(entry), "%s=setenv os %s; %s",
++			 names[i], names[i], cmd);
++		env_set(var, entry);
++	}
++
++	for (i = 0; ; i++) {
++		char *copy;
++
++		snprintf(var, sizeof(var), "menu_%d", i);
++		fixed = env_get(var);
++		if (!fixed)
++			break;
++		copy = strdup(fixed);
++		if (!copy)
++			return CMD_RET_FAILURE;
++		snprintf(var, sizeof(var), "bootmenu_%d", m++);
++		env_set(var, copy);
++		free(copy);
++	}
++
++	/* Drop entries left over from a longer menu */
++	for (;; m++) {
++		snprintf(var, sizeof(var), "bootmenu_%d", m);
++		if (!env_get(var))
++			break;
++		env_set(var, NULL);
++	}
++
++	return CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(osmenu, 6, 0, do_osmenu,
++	   "build the boot menu from a directory of operating systems",
++	   "<interface> <dev[:part]> <dir> <file> <command>\n"
++	   "    - bootmenu entry per subdirectory of <dir> holding <file>,\n"
++	   "      running 'setenv os <name>; <command>', then menu_0, menu_1, ...");

@@ -1,0 +1,76 @@
+Don't let iOS 27's inner-lane DISCOVER wake a blocked dispatch_sync waiter (on by default, s9wlinner=0 for stock; iOS 27.2.1, 24B156; after bt1).
+
+24B156's libdispatch is newer than any published xnu. _dispatch_lane_push_waiter now saves, in the waiter's context
+(0x70/0x78), the dq_state and address of an inner lane that another thread holds in uncontended sync, and
+_dispatch_event_loop_wait_for_ownership sends SYNC_WAKE | DISCOVER_OWNER | IGNORE_ESTALE | 0x200 (fflags 0x388) for
+that lane's owner, to push priority onto it. xnu-12377 has no 0x200. The ident is the owner's thread port, so when
+the owner is blocked in a SYNC_WAIT on the same workloop, the touch hits that knote and the SYNC_WAKE wakes it as if it
+had been handed the queue: it returns from dispatch_sync with its context still queued (bt1: every locationd death
+followed such a wake from wait_for_ownership). That knote is now left alone (no wake, no flags, no owner
+change). On by default since inner2 and inner3 (0 locationd deaths each, against 2-17 before); s9wlinner=0 turns it
+off. Other DISCOVERs are unchanged; s9-wl-discover-nowake.patch stopped them all and hung boot (disc1).
+Prints "s9wl inner-discover:" for the first 400 such touches, with or without s9wlinner.
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -2223,7 +2223,47 @@
+ 		printf("s9wly: %llu yields: ran before %llu, during %llu, capped %llu, waker busy %llu, waited %llu us total\n",
+ 		    n, os_atomic_load(&s9_wly_before, relaxed), os_atomic_load(&s9_wly_during, relaxed),
+ 		    os_atomic_load(&s9_wly_capped, relaxed), os_atomic_load(&s9_wly_busy, relaxed), ns / NSEC_PER_USEC);
++	}
++}
++
++/*
++ * S9+: iOS 27's libdispatch (24B156) sends a DISCOVER that this xnu-12377 doesn't know. When a dispatch_sync waiter
++ * is pushed onto an inner lane that another thread holds in uncontended sync, _dispatch_lane_push_waiter saves the
++ * lane's dq_state and its address in the waiter's context (new fields at 0x70/0x78), and
++ * _dispatch_event_loop_wait_for_ownership then sends SYNC_WAKE | DISCOVER_OWNER | IGNORE_ESTALE | 0x200 (fflags
++ * 0x388) for the lane's owner, to push the waiter's priority onto it. The ident is the owner's thread port. When that
++ * owner is itself blocked in a SYNC_WAIT on the same workloop, the touch lands on its knote, and this kernel takes the
++ * SYNC_WAKE as a handoff and wakes it: the owner returns from dispatch_sync with its context still queued on the
++ * lane, and a drainer later pops it (the locationd crash loop, m4-ios27-wl3 and bt1).
++ * By default (s9wlinner=0 turns it off) such a blocked, not yet woken SYNC_WAIT knote is left alone (no wake, no flags, no owner change). Every
++ * other DISCOVER, including the 0x188 one for the workloop's own owner, works as before. s9-wl-discover-nowake.patch
++ * stopped all DISCOVER wakes and hung boot (m4-ios27-disc1).
++ */
++#define S9_NOTE_WL_INNER_DISCOVER 0x00000200
++static uint32_t s9_wl_inner = UINT32_MAX;       /* parsed on first use */
++static uint32_t s9_wl_inner_logs;
++
++static bool
++s9_wl_inner_discover_skip(struct knote *kn, struct kevent_qos_s *kev)
++{
++	if (!(kev->fflags & S9_NOTE_WL_INNER_DISCOVER) || !(kev->fflags & NOTE_WL_SYNC_WAKE) ||
++	    kn->kn_thread == THREAD_NULL ||
++	    (kn->kn_sfflags & (NOTE_WL_SYNC_WAIT | NOTE_WL_SYNC_WAKE)) != NOTE_WL_SYNC_WAIT) {
++		return false;
++	}
++	uint32_t on = os_atomic_load(&s9_wl_inner, relaxed);
++	if (on == UINT32_MAX) {
++		on = 1;
++		PE_parse_boot_argn("s9wlinner", &on, sizeof(on));
++		os_atomic_store(&s9_wl_inner, on, relaxed);
++	}
++	if (os_atomic_inc(&s9_wl_inner_logs, relaxed) <= 400) {
++		printf("s9wl inner-discover: pid %d %s tid %llu ident 0x%llx -> waiter tid %llu fflags 0x%x sfflags 0x%x: %s\n",
++		    proc_getpid(current_proc()), proc_best_name(current_proc()), thread_tid(current_thread()),
++		    (unsigned long long)kn->kn_id, s9_wl_tid_of(kn->kn_thread), kev->fflags, kn->kn_sfflags,
++		    on ? "left waiting" : "woken (stock)");
+ 	}
++	return on != 0;
+ }
+ 
+ __result_use_check
+@@ -2333,6 +2373,12 @@
+ 		}
+ 
+ 		if (op == FILT_WLTOUCH) {
++			if (s9_wl_inner_discover_skip(kn, kev)) {
++				/* S9+: an inner-lane DISCOVER for an owner blocked in SYNC_WAIT here: leave it waiting. */
++				new_owner = cur_owner;
++				action = KQWL_UTQ_NONE;
++				goto out;
++			}
+ 			/*
+ 			 * Save off any additional fflags/data we just accepted
+ 			 * But only keep the last round of "update" bits we acted on which helps

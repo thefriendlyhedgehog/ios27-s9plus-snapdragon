@@ -1,0 +1,44 @@
+star2qlte: the GPU fault check: a log of the GPU ranges clients gave up (native_adreno_unmap_log) and the table base of a job's address space (native_adreno_job_ttbr0).
+--- a/NativeAdrenoUserClient.cpp	2026-11-11 08:09:09
++++ b/NativeAdrenoUserClient.cpp	2026-12-07 08:51:17
+@@ -343,6 +343,8 @@
+     reply->iova=request->iova;
+     return kIOReturnSuccess;
+ }
++/* star2qlte: see freeBo. Rows: iova lo, hi, bytes, pid, ms since boot (19.2 MHz timebase), fence issued, retired, sequence. */
++extern "C" {volatile uint32_t native_adreno_unmap_log[64][8];volatile uint32_t native_adreno_unmap_log_count;uint64_t mach_absolute_time(void);}
+ static void noteFreeRefused(bool imported,uint64_t handle,IOReturn status)
+ {
+     if(!imported)return;
+@@ -365,6 +367,14 @@
+         const IOReturn unmap=vm_->unmap(entry->mapped);
+         native_adreno_trace_stage=4;
+         if(unmap) {noteFreeRefused(entry->imported,entry->handle,unmap);return unmap;}
++        /* star2qlte (the GPU fault check): the newest 64 GPU ranges given up, with who gave them up, when (ms) and the fences then. */
++        {
++            uint32_t issued=0,retired=0;(void)submit_->fenceProgress(&issued,&retired);
++            const uint32_t n=native_adreno_unmap_log_count;volatile uint32_t *row=native_adreno_unmap_log[n&63];
++            row[0]=uint32_t(entry->iova);row[1]=uint32_t(entry->iova>>32);row[2]=uint32_t(entry->memory.bytes());
++            row[3]=uint32_t(proc_selfpid());row[4]=uint32_t(mach_absolute_time()/19200);row[5]=issued;row[6]=retired;row[7]=n+1;
++            native_adreno_unmap_log_count=n+1;
++        }
+         entry->mapped_state=false;entry->mapped=0;entry->iova=0;
+     }
+     const size_t bytes=entry->memory.bytes();
+--- a/NativeAdrenoPublish.cpp	2026-12-07 08:50:58
++++ b/NativeAdrenoPublish.cpp	2026-12-07 08:51:17
+@@ -1480,6 +1480,14 @@
+     if(vm->leafPhysical(target,&leaf)) {out[8]=leaf;out[9]=ml_phys_read_word(vm_offset_t(leaf))|uint64_t(ml_phys_read_word(vm_offset_t(leaf+4)))<<32;}
+     for(AGXDeviceUserClient *c:gPageConns)if(c && c->pageCheck(vm,target,out)) {out[10]=out[10]+1;break;}
+     return kIOReturnSuccess;
++}
++/* star2qlte (the GPU fault check): the table base (TTBR0 with its ASID) of the address space of the job of that fence (0: the oldest
++ * active job), to compare with the bank's at the fault; 0 when there is none. */
++extern "C" uint64_t native_adreno_job_ttbr0(uint32_t fence)
++{
++    if(!g.published || !g.submit)return 0;
++    const NativeAdrenoVm *vm=g.submit->jobVm(fence);
++    return vm?vm->ttbr0():0;
+ }
+ extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired)
+ {

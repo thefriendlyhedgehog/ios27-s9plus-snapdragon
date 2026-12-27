@@ -1,0 +1,81 @@
+# s9-gpu-grant-map (2026-12-16, icon5): a GPU-granted process may map its connection's memory through the sandbox's kernel MIG filter
+# (iconservicesagent's Turnip BO map was refused, so Settings' icons fell back to software and half didn't draw).
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4411,6 +4411,25 @@
+ 	return false;
+ }
+ 
++/*
++ * s9-gpu-grant-map (S9+ iOS 27, icon5): a granted process opens the GPU's user client, but its sandbox's kernel MIG filter then refuses
++ * io_connect_map_memory_into_task ("deny(1) syscall-mig 115"), so Turnip's BO map fails (VK_ERROR_MEMORY_MAP_FAILED), the Metal device
++ * goes, and iconservicesagent's CoreImage falls back to a software context that can't draw half of Settings' icons. ipc_kobject_server
++ * asks this, for the map and unmap routines only, whether the connection's service (or a provider above it) grants the caller.
++ */
++extern "C" bool
++native_sandbox_grant_connect(io_object_t object)
++{
++	IOUserClient * client = OSDynamicCast(IOUserClient, object);
++	IOService * service = client ? client->getProvider() : NULL;
++	for (unsigned depth = 0; service && depth < 4; ++depth, service = service->getProvider()) {
++		if (service->getProperty("NativeSandboxGrantProcess")) {
++			return native_sandbox_grant(service);
++		}
++	}
++	return false;
++}
++
+ kern_return_t
+ is_io_service_open_extended(
+ 	io_object_t _service,
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -445,7 +445,29 @@
+ 	return ipc_kmsg_alloc(sizeof(mig_reply_error_t), 0, 0, flags);
+ }
+ 
++#if CONFIG_MACF
+ /*
++ * s9-gpu-grant-map: io_connect_map_memory_into_task (2863) and io_connect_unmap_memory_from_task (2864) on a connection whose service grants
++ * the caller its user client (IOUserClient.cpp's native_sandbox_grant_connect) pass the sandbox's kernel MIG filter, as the open did.
++ */
++extern bool native_sandbox_grant_connect(io_object_t object);
++static bool
++native_kobj_grant(ipc_port_t port, int msgh_id)
++{
++	if ((msgh_id != 2863 && msgh_id != 2864) || !IP_VALID(port)) {
++		return false;
++	}
++	io_object_t object = iokit_lookup_connect_port(port);
++	if (object == NULL) {
++		return false;
++	}
++	bool granted = native_sandbox_grant_connect(object);
++	iokit_remove_reference(object);
++	return granted;
++}
++#endif /* CONFIG_MACF */
++
++/*
+  *	Routine:	ipc_kobject_server_internal
+  *	Purpose:
+  *		Handle a message sent to the kernel.
+@@ -456,7 +478,7 @@
+  */
+ static kern_return_t
+ ipc_kobject_server_internal(
+-	__unused ipc_port_t port,
++	ipc_port_t          port,
+ 	ipc_kmsg_t          request,
+ 	ipc_kmsg_t          *replyp)
+ {
+@@ -565,7 +587,8 @@
+ 	/* Check kobject mig filter mask, if exists. */
+ 	if (filter_mask != NULL &&
+ 	    (idx == KOBJ_IDX_NOT_SET || !bitstr_test(filter_mask, idx)) &&
+-	    mac_task_kobj_msg_evaluate != NULL) {
++	    mac_task_kobj_msg_evaluate != NULL &&
++	    !native_kobj_grant(port, request_msgh_id)) {
+ 		/* No index registered by Sandbox, or not in filter mask: evaluate policy. */
+ 		kern_return_t kr = mac_task_kobj_msg_evaluate(curproc,
+ 		    request_msgh_id, idx);

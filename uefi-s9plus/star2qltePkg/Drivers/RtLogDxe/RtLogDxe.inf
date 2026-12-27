@@ -1,0 +1,45 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = RtLogDxe
+  FILE_GUID      = 9E3D6A21-5C48-4F0B-B7E2-1A8C4D60F935
+  MODULE_TYPE    = DXE_RUNTIME_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = RtLogDxeEntry
+
+[Sources]
+  RtLogDxe.c
+  RtMark.h
+  RtWatchdog.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  DebugLib
+  DxeServicesTableLib
+  IoLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiRuntimeLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gEfiMemoryAttributesTableGuid      ## SOMETIMES_CONSUMES ## SystemTable
+  gEfiEventExitBootServicesGuid      ## CONSUMES ## Event
+  gEfiEventVirtualAddressChangeGuid  ## CONSUMES ## Event
+  gEfiEventReadyToBootGuid           ## CONSUMES ## Event
+  gEfiStatusCodeDataTypeDebugGuid    ## SOMETIMES_CONSUMES
+
+[Protocols]
+  gEfiCpuArchProtocolGuid            ## CONSUMES
+  gEfiLoadedImageProtocolGuid        ## CONSUMES
+  gEfiMemoryAttributeProtocolGuid    ## SOMETIMES_CONSUMES
+  gEfiRscHandlerProtocolGuid         ## SOMETIMES_CONSUMES
+
+[Depex]
+  gEfiCpuArchProtocolGuid

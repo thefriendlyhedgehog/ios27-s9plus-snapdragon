@@ -1,0 +1,20 @@
+diff --git a/osfmk/mach/dyld_kernel_fixups.h b/osfmk/mach/dyld_kernel_fixups.h
+--- a/osfmk/mach/dyld_kernel_fixups.h
++++ b/osfmk/mach/dyld_kernel_fixups.h
+@@ -129,11 +129,11 @@
+ 			slidValue = sign_pointer(fixupLoc->fixup64, fixupLoc, slidValue);
+ 		}
+ #else
+-		if (fixupLoc->fixup64.isAuth) {
+-			dyldLogFunc("Unexpected authenticated fixup\n");
+-			*stop = 1;
+-			return;
+-		}
++		/*
++		 * s9: Apple's arm64e kexts in a fileset kernelcache on this plain arm64 kernel
++		 * (unixnu-s9plus/docs/ios26-27.md). Their authenticated pointers are stored plain:
++		 * the prelink rewrote every PAC instruction in their text, so nothing authenticates.
++		 */
+ #endif // HAS_APPLE_PAC
+ 		fixupLoc->raw64 = slidValue;
+ 		break;

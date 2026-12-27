@@ -1,0 +1,19 @@
+S9+ milestone 3: mockfs is the last static vfsconf entry, and kexts (APFS) register in slots after
+it, so vfs_mountroot tries mockfs first and mockfs takes any device: the restore ramdisk (md0) was
+served as one file. mockfs now declines a root device that starts with an APFS container, and
+vfs_mountroot goes on to APFS.
+
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -134,6 +134,11 @@
+ 	rvalue = buf_meta_bread(rvp, 0, 4096, vfs_context_ucred(ctx), &header_buf);
+ 	if (!rvalue) {
+ 		memcpy(&header, (void *)buf_dataptr(header_buf), sizeof(header));
++		/* S9+: an APFS container (NXSB at byte 32) is APFS's to mount: decline it, quietly (EINVAL) */
++		if (!memcmp((char *)buf_dataptr(header_buf) + 32, "NXSB", 4)) {
++			printf("s9mockfs: root device is an APFS container; leaving it to the next file system\n");
++			rvalue = EINVAL;
++		}
+ 	}
+ 	if (header_buf) {
+ 		buf_brelse(header_buf);

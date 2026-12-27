@@ -1,0 +1,617 @@
+S9+ diagnostic, off by default: s9prof=<process name> samples, at each interrupt a core takes while running that process
+(and at a 1 ms local timer such a core arms, s9profms=), the interrupted user PC (or its kernel entry site) and the user stack's
+return addresses (a frame-pointer walk that can't fault), and every 5 s prints each busy thread's name and CPU share, the 32 most
+sampled PCs with their regions, and the 24 most sampled stacks (cpu7: backboardd at one full core while Settings scrolls near
+20 frames/s).
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index b138a59..178337d 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3196,6 +3196,12 @@ sleh_irq(arm_saved_state_t *state)
+ 
+ 	entropy_collect();
+ 
++	{
++		/* S9+ s9prof (kern/thread.c): a sample when this core was running the profiled process */
++		extern void s9_prof_irq(arm_saved_state_t *state, int user);
++		s9_prof_irq(state, PSR64_IS_USER(get_saved_state_cpsr(state)));
++	}
++
+ 	{
+ 		/* S9+ (m4-ios27-root62): pick up a cross-core signal whose SGI never arrived (see s9_ipi_poll_ticks). */
+ 		extern uint64_t s9_ipi_poll_ticks;
+@@ -3264,6 +3270,12 @@ sleh_fiq(arm_saved_state_t *state)
+ 
+ 	sleh_interrupt_handler_prologue(state, type);
+ 
++	{
++		/* S9+ s9prof (kern/thread.c): a sample when this core was running the profiled process */
++		extern void s9_prof_irq(arm_saved_state_t *state, int user);
++		s9_prof_irq(state, PSR64_IS_USER(get_saved_state_cpsr(state)));
++	}
++
+ #if APPLEVIRTUALPLATFORM
+ 	uint64_t iar = __builtin_arm_rsr64("ICC_IAR0_EL1");
+ #endif
+diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -4718,6 +4718,8 @@
+ s9_cputop_start(void)
+ {
+ 	thread_t thread;
++	extern void s9_prof_start(void);
++	s9_prof_start();
+ 	if (!PE_parse_boot_argn("s9cputop", &s9_cputop_interval, sizeof(s9_cputop_interval)) || !s9_cputop_interval) {
+ 		return;
+ 	}
+@@ -4728,3 +4730,569 @@
+ 		thread_deallocate(thread);
+ 	}
+ }
++
++/*
++ * S9+ s9prof=<process name> (2026-12-18, cpu7: backboardd ran at 100-117 % of a core through every Settings scroll while the
++ * whole phone used about 2 of its 8 cores, so Settings' ~20 frames/s ceiling is in it). Off without it.
++ * Each interrupt a core takes while it runs one of that process's threads (osfmk/arm64/sleh.c: sleh_irq, sleh_fiq) records the
++ * interrupted user PC and LR, or, when the thread was in the kernel, the PC and LR it entered the kernel from (its svc or fault
++ * site; counted apart as "k"). Cross-core interrupts never arrive here, so these are each core's own interrupts (its timers,
++ * devices, the idle poll), which fall anywhere in the code; prof1/prof2 sampled the saved user state from a thread instead, which
++ * kept the PC of the last kernel entry and so over-counted page-faulting code. A per-CPU ring takes the samples; a kernel thread
++ * empties it every 20 ms and every 5 s prints: a header (samples, how many in the kernel, ring drops, the shared cache's slide),
++ * each thread that used at least 1 % of a CPU (name, share, samples), and the 32 most sampled PCs with their LR, thread, k flag and
++ * the region the PC lies in (start, size, file offset), so the Mac can tell the shared cache from the GPU plugin and Turnip.
++ * The first process of that name is followed; a restart is picked up.
++ *
++ * prof60: each sample also keeps the user stack's return addresses (up to S9_PROF_DEPTH frames, walked through the frame
++ * pointers from the user state: the interrupted one, or the thread's saved one while it is in the kernel). The walk can't fault:
++ * each frame record's address is translated with mmu_uvtop (AT S1E0R, the current thread's map) and read through the physical
++ * map, and the walk stops at anything not in managed memory, misaligned, or not moving up the stack. Every 5 s the 24 most
++ * sampled stacks are printed (`s9prof: stack n N tid T[ k] pc lr fr ...`), so a hot leaf (posix_madvise, memmove) can be
++ * traced to the code that calls it.
++ */
++#define S9_PROF_PCS     2048
++#define S9_PROF_THREADS 128
++#define S9_PROF_RING    512
++#define S9_PROF_CPUS    8
++#define S9_PROF_DEPTH   12
++#define S9_PROF_STACKS  4096
++struct s9_prof_pc {
++	uint64_t pc;
++	uint64_t lr;
++	uint64_t tid;           /* bit 63: in the kernel */
++	uint32_t count;
++};
++struct s9_prof_thr {
++	uint64_t tid;
++	uint64_t total;
++	uint64_t delta;
++	uint32_t samples;
++	uint32_t seen;
++	char     name[24];
++};
++struct s9_prof_sample {
++	uint64_t pc;
++	uint64_t lr;
++	uint64_t tid;
++	uint64_t fr[S9_PROF_DEPTH];
++};
++struct s9_prof_stack {
++	uint64_t key;
++	uint64_t pc;
++	uint64_t lr;
++	uint64_t tid;
++	uint64_t fr[S9_PROF_DEPTH];
++	uint32_t count;
++};
++struct s9_prof_ring {
++	uint32_t head;
++	uint32_t tail;
++	uint32_t dropped;
++	struct s9_prof_sample s[S9_PROF_RING];
++};
++/* every sample of every thread by 64 bytes of code, for the busiest thread's whole profile (prof9: 32 PCs held 7 % of it) */
++#define S9_PROF_BINS    16384
++struct s9_prof_bin {
++	uint64_t pc;
++	uint32_t tid;
++	uint32_t count;
++};
++static struct s9_prof_bin *s9_prof_bins;
++static char s9_prof_name[32];
++static struct s9_prof_pc *s9_prof_pcs;
++static struct s9_prof_thr *s9_prof_thr;
++static struct s9_prof_ring *s9_prof_rings;
++static struct s9_prof_stack *s9_prof_stacks;
++static uint32_t s9_prof_stacks_lost;
++static task_t s9_prof_target;   /* compared, never followed, in interrupt context */
++/*
++ * prof58: a core that runs the process may take few interrupts of its own (the encode thread got ~200 samples in 45 s while it
++ * used ~60 % of a CPU), so a core found running it arms a local timer every s9profms milliseconds (default 1), which re-arms
++ * itself from its callout while that core still runs the process: each tick is an interrupt, so a sample.
++ */
++#include <kern/timer_call.h>
++static timer_call_data_t s9_prof_tc[S9_PROF_CPUS];
++static uint8_t s9_prof_tc_armed[S9_PROF_CPUS];
++static uint64_t s9_prof_tick_abs;
++static uint32_t s9_prof_kernel; /* s9profk=1 */
++extern kern_return_t mach_vm_region(vm_map_t map, mach_vm_offset_ut *address_u, mach_vm_size_ut *size_u,
++    vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t *count, mach_port_t *object_name);
++
++static void
++s9_prof_tick(timer_call_param_t param0, __unused timer_call_param_t param1)
++{
++	uintptr_t cpu = (uintptr_t)param0;
++	task_t target = os_atomic_load(&s9_prof_target, relaxed);
++	if (target != TASK_NULL && get_threadtask(current_thread()) == target) {
++		timer_call_enter(&s9_prof_tc[cpu], mach_absolute_time() + s9_prof_tick_abs, TIMER_CALL_LOCAL | TIMER_CALL_SYS_CRITICAL);
++	} else {
++		s9_prof_tc_armed[cpu] = 0;
++	}
++}
++
++extern pmap_paddr_t mmu_uvtop(vm_offset_t va);
++extern boolean_t pmap_valid_address(pmap_paddr_t addr);
++extern vm_map_address_t phystokv(pmap_paddr_t pa);
++
++/* read the 16-byte frame record {next fp, return address} at user address va without faulting; 0 if it can't */
++static int
++s9_prof_frame(uint64_t va, uint64_t out[2])
++{
++	if (va == 0 || (va & 0xf) || (va >> 47)) {
++		return 0;
++	}
++	pmap_paddr_t pa = mmu_uvtop((vm_offset_t)va);
++	if (pa == 0 || !pmap_valid_address(pa)) {
++		return 0;
++	}
++	const volatile uint64_t *p = (const volatile uint64_t *)phystokv(pa);
++	out[0] = p[0];
++	out[1] = p[1];
++	return 1;
++}
++
++void s9_prof_irq(arm_saved_state_t *state, int user);
++void
++s9_prof_irq(arm_saved_state_t *state, int user)
++{
++	task_t target = os_atomic_load(&s9_prof_target, relaxed);
++	if (target == TASK_NULL) {
++		return;
++	}
++	thread_t th = current_thread();
++	if (get_threadtask(th) != target) {
++		return;
++	}
++	arm_saved_state_t *from = user ? state : th->machine.upcb;
++	if (target == kernel_task) {
++		/* s9prof=kernel_task: a kernel thread has no user state; the idle threads say nothing */
++		if (th->state & TH_IDLE) {
++			return;
++		}
++		from = state;
++	}
++	if (!from) {
++		return;
++	}
++	int cpu = cpu_number() % S9_PROF_CPUS;
++	if (s9_prof_tick_abs && !s9_prof_tc_armed[cpu]) {
++		s9_prof_tc_armed[cpu] = 1;
++		timer_call_enter(&s9_prof_tc[cpu], mach_absolute_time() + s9_prof_tick_abs, TIMER_CALL_LOCAL | TIMER_CALL_SYS_CRITICAL);
++	}
++	struct s9_prof_ring *r = &s9_prof_rings[cpu];
++	uint32_t h = r->head;
++	if (h - os_atomic_load(&r->tail, acquire) >= S9_PROF_RING) {
++		r->dropped++;
++		return;
++	}
++	struct s9_prof_sample *e = &r->s[h % S9_PROF_RING];
++	e->pc = get_saved_state_pc(from);
++	e->lr = get_saved_state_lr(from);
++	e->tid = thread_tid(th) | (user ? 0 : (1ULL << 63));
++	uint64_t fp = get_saved_state_fp(from);
++	int n = 0;
++	if (!user && s9_prof_kernel) {
++		/* s9profk=1: where the kernel was, in place of the user stack: its PC, LR and frame-pointer chain on this thread's stack */
++		uint64_t low = (uint64_t)th->kernel_stack, k = get_saved_state_fp(state);
++		e->fr[n++] = get_saved_state_pc(state);
++		e->fr[n++] = get_saved_state_lr(state) | 0xffff800000000000ULL;
++		while (n < S9_PROF_DEPTH && low && k >= low && k + 16 <= low + kernel_stack_size && !(k & 7)) {
++			const uint64_t *f = (const uint64_t *)k;
++			e->fr[n++] = f[1] | 0xffff800000000000ULL;
++			if (f[0] <= k) {
++				break;
++			}
++			k = f[0];
++		}
++		fp = 0;
++	}
++	while (n < S9_PROF_DEPTH) {
++		uint64_t f[2];
++		fp &= ~(1ULL << 60);    /* Swift async frame bit */
++		if (!s9_prof_frame(fp, f)) {
++			break;
++		}
++		e->fr[n++] = f[1] & 0x0000ffffffffffffULL;
++		if (f[0] <= fp) {
++			break;
++		}
++		fp = f[0];
++	}
++	while (n < S9_PROF_DEPTH) {
++		e->fr[n++] = 0;
++	}
++	os_atomic_store(&r->head, h + 1, release);
++}
++
++static task_t
++s9_prof_find(int *pid)
++{
++	task_t task, found = TASK_NULL;
++	lck_mtx_lock(&tasks_threads_lock);
++	queue_iterate(&tasks, task, task_t, tasks) {
++		void *bsd = get_bsdtask_info(task);
++		if (bsd && task->active && strncmp(proc_name_address(bsd), s9_prof_name, sizeof(s9_prof_name)) == 0) {
++			task_reference(task);
++			found = task;
++			*pid = task_pid(task);
++			break;
++		}
++	}
++	lck_mtx_unlock(&tasks_threads_lock);
++	return found;
++}
++
++static void
++s9_prof_region(vm_map_t map, uint64_t pc, uint64_t *start, uint64_t *size, uint64_t *offset)
++{
++	mach_vm_offset_t address = pc;
++	mach_vm_size_t length = 0;
++	mach_vm_offset_ut address_u;
++	mach_vm_size_ut length_u;
++	vm_region_basic_info_data_64_t info = {};
++	mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++	mach_port_t name = MACH_PORT_NULL;
++	*start = *size = *offset = 0;
++	memcpy(&address_u, &address, sizeof(address));
++	memcpy(&length_u, &length, sizeof(length));
++	if (!map || mach_vm_region(map, &address_u, &length_u, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count,
++	    &name) != KERN_SUCCESS) {
++		return;
++	}
++	memcpy(&address, &address_u, sizeof(address));
++	memcpy(&length, &length_u, sizeof(length));
++	if (address <= pc && pc < address + length) {
++		*start = address;
++		*size = length;
++		*offset = info.offset;
++	}
++}
++
++/* empty every CPU's ring into the PC table */
++static void
++s9_prof_drain(uint32_t *samples, uint32_t *kernel, uint32_t *lost, uint32_t nthr)
++{
++	for (int cpu = 0; cpu < S9_PROF_CPUS; cpu++) {
++		struct s9_prof_ring *r = &s9_prof_rings[cpu];
++		uint32_t head = os_atomic_load(&r->head, acquire);
++		for (uint32_t t = r->tail; t != head; t++) {
++			struct s9_prof_sample *e = &r->s[t % S9_PROF_RING];
++			uint64_t pc = e->pc, lr = e->lr, tid = e->tid;
++			(*samples)++;
++			if (tid >> 63) {
++				(*kernel)++;
++			}
++			uint32_t h = (uint32_t)((((pc >> 2) ^ tid) * 0x9e3779b97f4a7c15ULL) >> 40) % S9_PROF_PCS;
++			int placed = 0;
++			for (uint32_t i = 0; i < 32; i++) {
++				struct s9_prof_pc *p = &s9_prof_pcs[(h + i) % S9_PROF_PCS];
++				if (!p->count) {
++					p->pc = pc;
++					p->lr = lr;
++					p->tid = tid;
++					p->count = 1;
++					placed = 1;
++					break;
++				}
++				if (p->pc == pc && p->tid == tid) {
++					p->count++;
++					p->lr = lr;
++					placed = 1;
++					break;
++				}
++			}
++			if (!placed) {
++				(*lost)++;
++			}
++			uint64_t bin = pc & ~63ULL;
++			uint32_t bh = (uint32_t)((((bin >> 6) ^ (tid << 20)) * 0x9e3779b97f4a7c15ULL) >> 40) % S9_PROF_BINS;
++			for (uint32_t i = 0; i < 64; i++) {
++				struct s9_prof_bin *b = &s9_prof_bins[(bh + i) % S9_PROF_BINS];
++				if (!b->count || (b->pc == bin && b->tid == (uint32_t)tid)) {
++					b->pc = bin;
++					b->tid = (uint32_t)tid;
++					b->count++;
++					break;
++				}
++			}
++			uint64_t key = pc * 0x9e3779b97f4a7c15ULL ^ lr ^ tid;
++			for (int f = 0; f < S9_PROF_DEPTH; f++) {
++				key = (key ^ e->fr[f]) * 0x100000001b3ULL;
++			}
++			uint32_t sh = (uint32_t)(key >> 40) % S9_PROF_STACKS;
++			placed = 0;
++			for (uint32_t i = 0; i < 64; i++) {
++				struct s9_prof_stack *st = &s9_prof_stacks[(sh + i) % S9_PROF_STACKS];
++				if (!st->count) {
++					st->key = key;
++					st->pc = pc;
++					st->lr = lr;
++					st->tid = tid;
++					memcpy(st->fr, e->fr, sizeof(st->fr));
++					st->count = 1;
++					placed = 1;
++					break;
++				}
++				if (st->key == key && st->pc == pc && st->tid == tid) {
++					st->count++;
++					placed = 1;
++					break;
++				}
++			}
++			if (!placed) {
++				s9_prof_stacks_lost++;
++			}
++			uint64_t plain = tid & ~(1ULL << 63);
++			for (uint32_t i = 0; i < nthr; i++) {
++				if (s9_prof_thr[i].tid == plain) {
++					s9_prof_thr[i].samples++;
++					break;
++				}
++			}
++		}
++		os_atomic_store(&r->tail, head, release);
++		if (r->dropped) {
++			*lost += r->dropped;
++			r->dropped = 0;
++		}
++	}
++}
++
++static void
++s9_prof_print(task_t task, int pid, uint32_t samples, uint32_t kernel, uint32_t lost, uint32_t nthr)
++{
++	uint32_t slide = 0;
++	vm_shared_region_t sr = vm_shared_region_get(task);
++	if (sr) {
++		slide = sr->sr_slide;
++		vm_shared_region_deallocate(sr);
++	}
++	uint64_t span;
++	nanoseconds_to_absolutetime(5 * NSEC_PER_SEC, &span);
++	printf("s9prof: pid %d 5 s: %u samples, %u in the kernel, %u lost, slide %#x\n", pid, samples, kernel, lost, slide);
++	uint8_t taken[S9_PROF_THREADS] = {};
++	for (int k = 0; k < 12; k++) {
++		uint32_t best = nthr;
++		for (uint32_t i = 0; i < nthr; i++) {
++			if (!taken[i] && s9_prof_thr[i].seen && (best == nthr || s9_prof_thr[i].delta > s9_prof_thr[best].delta)) {
++				best = i;
++			}
++		}
++		if (best == nthr) {
++			break;
++		}
++		taken[best] = 1;
++		uint64_t tenths = span ? s9_prof_thr[best].delta * 1000 / span : 0;
++		if (tenths < 10) {
++			break;
++		}
++		printf("s9prof: thread %llu '%s' %llu.%llu%% samples %u\n", s9_prof_thr[best].tid, s9_prof_thr[best].name,
++		    tenths / 10, tenths % 10, s9_prof_thr[best].samples);
++	}
++	vm_map_t map = get_task_map_reference(task);
++	for (int k = 0; k < 32; k++) {
++		uint32_t best = S9_PROF_PCS;
++		for (uint32_t i = 0; i < S9_PROF_PCS; i++) {
++			if (s9_prof_pcs[i].count && (best == S9_PROF_PCS || s9_prof_pcs[i].count > s9_prof_pcs[best].count)) {
++				best = i;
++			}
++		}
++		if (best == S9_PROF_PCS) {
++			break;
++		}
++		struct s9_prof_pc *e = &s9_prof_pcs[best];
++		uint64_t start, size, offset;
++		s9_prof_region(map, e->pc, &start, &size, &offset);
++		printf("s9prof: pc %#llx lr %#llx tid %llu%s n %u region %#llx+%#llx off %#llx\n", e->pc, e->lr,
++		    e->tid & ~(1ULL << 63), (e->tid >> 63) ? " k" : "", e->count, start, size, offset);
++		e->count = 0;
++	}
++	if (map) {
++		vm_map_deallocate(map);
++	}
++	uint32_t kept = 0;
++	for (uint32_t i = 0; i < S9_PROF_STACKS; i++) {
++		kept += s9_prof_stacks[i].count ? 1 : 0;
++	}
++	printf("s9prof: stacks %u distinct, %u samples lost\n", kept, s9_prof_stacks_lost);
++	for (int k = 0; k < 24; k++) {
++		uint32_t best = S9_PROF_STACKS;
++		for (uint32_t i = 0; i < S9_PROF_STACKS; i++) {
++			if (s9_prof_stacks[i].count && (best == S9_PROF_STACKS ||
++			    s9_prof_stacks[i].count > s9_prof_stacks[best].count)) {
++				best = i;
++			}
++		}
++		if (best == S9_PROF_STACKS) {
++			break;
++		}
++		struct s9_prof_stack *st = &s9_prof_stacks[best];
++		char line[400];
++		int len = snprintf(line, sizeof(line), "s9prof: stack n %u tid %llu%s pc %#llx lr %#llx fr", st->count,
++		    st->tid & ~(1ULL << 63), (st->tid >> 63) ? " k" : "", st->pc, st->lr);
++		for (int f = 0; f < S9_PROF_DEPTH && st->fr[f] && len > 0 && len < (int)sizeof(line) - 20; f++) {
++			len += snprintf(line + len, sizeof(line) - len, " %#llx", st->fr[f]);
++		}
++		printf("%s\n", line);
++		st->count = 0;
++	}
++	bzero(s9_prof_stacks, sizeof(struct s9_prof_stack) * S9_PROF_STACKS);
++	s9_prof_stacks_lost = 0;
++
++	/* the busiest thread's whole profile, when it used a quarter of a CPU or more */
++	uint32_t top = nthr;
++	for (uint32_t i = 0; i < nthr; i++) {
++		if (s9_prof_thr[i].seen && (top == nthr || s9_prof_thr[i].delta > s9_prof_thr[top].delta)) {
++			top = i;
++		}
++	}
++	if (top != nthr && s9_prof_thr[top].delta * 4 >= span) {
++		char line[256];
++		int len = 0, held = 0;
++		uint32_t lines = 0;
++		for (uint32_t i = 0; i < S9_PROF_BINS && lines < 400; i++) {
++			if (!s9_prof_bins[i].count || s9_prof_bins[i].tid != (uint32_t)s9_prof_thr[top].tid) {
++				continue;
++			}
++			if (!held) {
++				len = snprintf(line, sizeof(line), "s9prof: bins %llu", s9_prof_thr[top].tid);
++			}
++			len += snprintf(line + len, sizeof(line) - len, " %llx:%u", s9_prof_bins[i].pc >> 6, s9_prof_bins[i].count);
++			if (++held == 12) {
++				printf("%s\n", line);
++				held = 0;
++				if (!(++lines & 7)) {
++					delay_for_interval(5, NSEC_PER_MSEC);
++				}
++			}
++		}
++		if (held) {
++			printf("%s\n", line);
++		}
++	}
++	bzero(s9_prof_bins, sizeof(struct s9_prof_bin) * S9_PROF_BINS);
++}
++
++static void
++s9_prof_main(__unused void *arg, __unused wait_result_t wr)
++{
++	task_t task = TASK_NULL;
++	int pid = 0;
++	uint32_t samples = 0, kernel = 0, lost = 0, nthr = 0;
++	uint64_t window, retry, window_start = mach_absolute_time(), last_find = 0;
++	nanoseconds_to_absolutetime(5 * NSEC_PER_SEC, &window);
++	nanoseconds_to_absolutetime(NSEC_PER_SEC, &retry);
++	for (;;) {
++		assert_wait_timeout((event_t)&s9_prof_pcs, THREAD_UNINT, 20, NSEC_PER_MSEC);
++		thread_block(THREAD_CONTINUE_NULL);
++		uint64_t now = mach_absolute_time();
++		if (task != TASK_NULL && !task->active) {
++			printf("s9prof: pid %d gone\n", pid);
++			os_atomic_store(&s9_prof_target, TASK_NULL, relaxed);
++			s9_prof_drain(&samples, &kernel, &lost, 0);
++			task_deallocate(task);
++			task = TASK_NULL;
++		}
++		if (task == TASK_NULL) {
++			if (now - last_find < retry) {
++				continue;
++			}
++			last_find = now;
++			task = s9_prof_find(&pid);
++			if (task == TASK_NULL) {
++				continue;
++			}
++			printf("s9prof: following %s pid %d\n", s9_prof_name, pid);
++			bzero(s9_prof_pcs, sizeof(struct s9_prof_pc) * S9_PROF_PCS);
++			bzero(s9_prof_thr, sizeof(struct s9_prof_thr) * S9_PROF_THREADS);
++			bzero(s9_prof_stacks, sizeof(struct s9_prof_stack) * S9_PROF_STACKS);
++			s9_prof_stacks_lost = 0;
++			samples = kernel = lost = nthr = 0;
++			window_start = now;
++			os_atomic_store(&s9_prof_target, task, relaxed);
++		}
++		s9_prof_drain(&samples, &kernel, &lost, nthr);
++		if (now - window_start < window) {
++			continue;
++		}
++		window_start = now;
++		/* per-thread CPU over the window; threads gone since the last window drop out */
++		for (uint32_t i = 0; i < nthr; i++) {
++			s9_prof_thr[i].seen = 0;
++		}
++		thread_t th;
++		task_lock(task);
++		queue_iterate(&task->threads, th, thread_t, task_threads) {
++			uint64_t tid = thread_tid(th), total = recount_thread_time_mach(th);
++			uint32_t i;
++			for (i = 0; i < nthr && s9_prof_thr[i].tid != tid; i++) {
++			}
++			if (i == nthr) {
++				if (nthr >= S9_PROF_THREADS) {
++					continue;
++				}
++				nthr++;
++				bzero(&s9_prof_thr[i], sizeof(s9_prof_thr[i]));
++				s9_prof_thr[i].tid = tid;
++			}
++			struct s9_prof_thr *t = &s9_prof_thr[i];
++			char name[MAXTHREADNAMESIZE];
++			name[0] = '\0';
++			if (get_bsdthread_info(th)) {
++				bsd_getthreadname(get_bsdthread_info(th), name);
++			}
++			strlcpy(t->name, name, sizeof(t->name));
++			t->delta = total >= t->total ? total - t->total : 0;
++			t->total = total;
++			t->seen = 1;
++		}
++		task_unlock(task);
++		s9_prof_print(task, pid, samples, kernel, lost, nthr);
++		uint32_t kept = 0;
++		for (uint32_t i = 0; i < nthr; i++) {
++			if (s9_prof_thr[i].seen) {
++				s9_prof_thr[i].samples = 0;
++				s9_prof_thr[kept++] = s9_prof_thr[i];
++			}
++		}
++		nthr = kept;
++		for (uint32_t i = 0; i < S9_PROF_PCS; i++) {
++			s9_prof_pcs[i].count = 0;
++		}
++		samples = kernel = lost = 0;
++	}
++}
++
++void s9_prof_start(void);
++void
++s9_prof_start(void)
++{
++	thread_t thread;
++	if (!PE_parse_boot_arg_str("s9prof", s9_prof_name, sizeof(s9_prof_name)) || !s9_prof_name[0]) {
++		return;
++	}
++	/* not Z_NOFAIL: the tables are 64 KiB and more, and kalloc panics on a Z_NOFAIL request that large (prof1) */
++	s9_prof_pcs = kalloc_data(sizeof(struct s9_prof_pc) * S9_PROF_PCS, Z_WAITOK | Z_ZERO);
++	s9_prof_thr = kalloc_data(sizeof(struct s9_prof_thr) * S9_PROF_THREADS, Z_WAITOK | Z_ZERO);
++	s9_prof_rings = kalloc_data(sizeof(struct s9_prof_ring) * S9_PROF_CPUS, Z_WAITOK | Z_ZERO);
++	s9_prof_stacks = kalloc_data(sizeof(struct s9_prof_stack) * S9_PROF_STACKS, Z_WAITOK | Z_ZERO);
++	s9_prof_bins = kalloc_data(sizeof(struct s9_prof_bin) * S9_PROF_BINS, Z_WAITOK | Z_ZERO);
++	if (!s9_prof_pcs || !s9_prof_thr || !s9_prof_rings || !s9_prof_stacks || !s9_prof_bins) {
++		printf("s9prof: no memory for the tables\n");
++		return;
++	}
++	unsigned ms = 1;
++	PE_parse_boot_argn("s9profms", &ms, sizeof(ms));
++	s9_prof_kernel = strcmp(s9_prof_name, "kernel_task") == 0;
++	PE_parse_boot_argn("s9profk", &s9_prof_kernel, sizeof(s9_prof_kernel));
++	for (uintptr_t i = 0; i < S9_PROF_CPUS; i++) {
++		timer_call_setup(&s9_prof_tc[i], s9_prof_tick, (timer_call_param_t)i);
++	}
++	if (ms) {
++		nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &s9_prof_tick_abs);
++	}
++	if (kernel_thread_start_priority(s9_prof_main, NULL, BASEPRI_PREEMPT_HIGH, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}

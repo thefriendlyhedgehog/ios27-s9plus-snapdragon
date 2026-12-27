@@ -1,0 +1,1 @@
+package android.content; public abstract class Context { public abstract Context createPackageContext(String p,int f) throws Exception; public abstract Object getSystemService(String n); public abstract String getPackageName(); }

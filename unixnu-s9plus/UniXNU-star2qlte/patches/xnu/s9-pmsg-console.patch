@@ -1,0 +1,182 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -93,6 +93,7 @@
+ 
+ extern void     patch_low_glo(void);
+ extern int      serial_init(void);
++extern void     s9_pmsg_init(void);
+ extern void sleep_token_buffer_init(void);
+ 
+ extern vm_offset_t intstack_top;
+@@ -548,6 +549,7 @@
+ 	/* Setup debugging output. */
+ 	const unsigned int serial_exists = serial_init();
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
++	s9_pmsg_init();
+ 	kprintf("kprintf initialized\n");
+ 
+ 	serialmode = 0;
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -156,7 +156,145 @@
+  * To be used only by core console and init accessors.
+  */
+ int disableConsoleOutput;
++
++/*
++ * S9+ (unixnu-s9plus): a copy of the console in Lineage's pmsg area of ramoops, which a
++ * warm reset keeps, so Lineage can read it back after the watchdog. The layout is
++ * RtLogDxe's: a 4.9 pmsg header at 0xA13C0000, then byte n of the log at
++ * 0x400 + 2048 * (n / 1024) + n % 1024 and again 1 KiB later, because a reset loses
++ * every 1 KiB block whose address has bit 10 set. RtLogDxe's log takes the first 64 KiB.
++ * This one starts at 64 KiB with a 16-byte header ("S9XNULOG", bytes written, capacity),
++ * keeps its first 16 KiB and then rings over the rest, so the end of a long boot is kept.
++ * The area is outside the RAM DarwinBoot gives XNU. Text from before s9_pmsg_init waits
++ * in s9_pmsg_early.
++ */
++#define S9_PMSG_PHYS    0xA13C0000ULL
++#define S9_PMSG_SIZE    0x40000
++#define S9_PMSG_PAD     1012
++#define S9_LOG_START    0x10000         /* log offset of the header */
++#define S9_LOG_END      0x1FC00         /* 127 KiB: the last whole block pair */
++#define S9_LOG_HEADER   16
++#define S9_LOG_CAP      (S9_LOG_END - S9_LOG_START - S9_LOG_HEADER)
++#define S9_LOG_KEEP     0x4000
++
++static volatile uint8_t *s9_pmsg;
++static uint32_t s9_pmsg_total;
++static char s9_pmsg_early[4096];
++static uint32_t s9_pmsg_early_len;
++
++static void
++s9_pmsg_byte(uint32_t n, uint8_t b)
++{
++	volatile uint8_t *p = s9_pmsg + 0x400 + 2048 * (n / 1024) + n % 1024;
++
++	p[0] = b;
++	p[1024] = b;
++}
++
++static void
++s9_pmsg_word(uint32_t n, uint32_t v)
++{
++	for (int i = 0; i < 4; i++) {
++		s9_pmsg_byte(n + i, (uint8_t)(v >> (8 * i)));
++	}
++}
++
++static void
++s9_pmsg_store(const char *str, int size)
++{
++	uint32_t t = os_atomic_add_orig(&s9_pmsg_total, (uint32_t)size, relaxed);
++
++	for (int i = 0; i < size; i++) {
++		uint32_t k = t + (uint32_t)i;
++		uint32_t at = k < S9_LOG_KEEP ? k : S9_LOG_KEEP + (k - S9_LOG_KEEP) % (S9_LOG_CAP - S9_LOG_KEEP);
++
++		s9_pmsg_byte(S9_LOG_START + S9_LOG_HEADER + at, (uint8_t)str[i]);
++	}
++	s9_pmsg_word(S9_LOG_START + 8, os_atomic_load(&s9_pmsg_total, relaxed));
++	__builtin_arm_dsb(0xF);  /* DSB SY */
++}
++
++/*
++ * The whole console, linear, from the first byte: pmsg's area keeps only 64 KiB of it.
++ * The board's ufsLogFlush (Sdm845UfsProbe.cpp, s9datalog=1) appends what is new to the
++ * end of unixnu-data every few seconds; ufs-log.sh reads it back from Lineage. Bytes past
++ * the capacity are counted, not kept. It is ordinary kernel memory (BSS), so it is there
++ * from the first kprintf on and needs no mapping.
++ */
++#define S9_LIN_CAP      (8u << 20)
++
++char s9_lin_log[S9_LIN_CAP] __attribute__((aligned(4096)));
++static uint32_t s9_lin_total;
++
++void s9_lin_get(const char **base, uint32_t *total, uint32_t *cap);
+ 
++void
++s9_lin_get(const char **base, uint32_t *total, uint32_t *cap)
++{
++	*base = s9_lin_log;
++	*total = os_atomic_load(&s9_lin_total, relaxed);
++	*cap = S9_LIN_CAP;
++}
++
++static void
++s9_lin_store(const char *str, int size)
++{
++	uint32_t t = os_atomic_add_orig(&s9_lin_total, (uint32_t)size, relaxed);
++
++	for (int i = 0; i < size && t + (uint32_t)i < S9_LIN_CAP; i++) {
++		s9_lin_log[t + (uint32_t)i] = str[i];
++	}
++}
++
++static void
++s9_pmsg_write(const char *str, int size)
++{
++	if (size <= 0) {
++		return;
++	}
++	s9_lin_store(str, size);
++	if (s9_pmsg != NULL) {
++		s9_pmsg_store(str, size);
++		return;
++	}
++	for (int i = 0; i < size && s9_pmsg_early_len < sizeof(s9_pmsg_early); i++) {
++		s9_pmsg_early[s9_pmsg_early_len++] = str[i];
++	}
++}
++
++void s9_pmsg_init(void);
++
++void
++s9_pmsg_init(void)
++{
++	static const char magic[8] = { 'S', '9', 'X', 'N', 'U', 'L', 'O', 'G' };
++	static const char banner[] = "\n== XNU console ==\n";
++	vm_offset_t va = ml_io_map_wcomb(S9_PMSG_PHYS, S9_PMSG_SIZE);
++	volatile uint8_t *base = (volatile uint8_t *)va;
++	uint32_t size = S9_PMSG_PAD + 2 * S9_LOG_END;
++
++	if (va == 0) {
++		return;
++	}
++	/* The pmsg header (from RtLogDxe) now covers this log too. */
++	base[0] = 'D';
++	base[1] = 'B';
++	base[2] = 'G';
++	base[3] = 'C';
++	for (int i = 0; i < 4; i++) {
++		base[4 + i] = 0;
++		base[8 + i] = (uint8_t)(size >> (8 * i));
++	}
++	s9_pmsg = base;
++	for (int i = 0; i < 8; i++) {
++		s9_pmsg_byte(S9_LOG_START + i, (uint8_t)magic[i]);
++	}
++	s9_pmsg_word(S9_LOG_START + 12, S9_LOG_CAP);
++	s9_pmsg_total = 0;
++	s9_pmsg_store(banner, (int)sizeof(banner) - 1);
++	s9_pmsg_store(s9_pmsg_early, (int)s9_pmsg_early_len);
++}
++
+ /**
+  * Enforce policies around when console I/O is allowed. Most importantly about
+  * not performing console I/O while interrupts are disabled (which can cause
+@@ -525,6 +663,7 @@
+ void
+ console_write(char *str, int size)
+ {
++	s9_pmsg_write(str, size);
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+@@ -610,6 +749,7 @@
+ void
+ console_write_unbuffered(char c)
+ {
++	s9_pmsg_write(&c, 1);
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}

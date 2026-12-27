@@ -1,0 +1,636 @@
+Say which "goto bad" a failed spawn took, under exec-log=2 (iOS 27.2.1, 24B156; m4-ios27-root31).
+
+root31 showed launchd's persona spawns of xpcproxy failing with EBADEXEC but no s9load line, so the error is set neither
+in load_machfile nor by kern_exec.c's own two EBADEXECs. Every "goto bad..." in posix_spawn, exec_activate_image and
+exec_mach_imgact now records its __LINE__ (of the patched kern_exec.c), and the s9spawn line prints all three.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -764,6 +764,9 @@
+  *		for an activator to claim it, and, if it is claimed by one,
+  *		that activator is responsible for determining validity.
+  */
++/* S9+ exec-log=2 (m4-ios27-root31): the last "goto bad" taken in each of these, printed with a failed spawn */
++static int s9_imgact_bad_line, s9_activate_bad_line, s9_spawn_bad_line;
++
+ static int
+ exec_fat_imgact(struct image_params *imgp)
+ {
+@@ -1952,18 +1955,18 @@
+ 	if ((mach_header->magic == MH_CIGAM) ||
+ 	    (mach_header->magic == MH_CIGAM_64)) {
+ 		error = EBADARCH;
+-		goto bad;
++		do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ 	if ((mach_header->magic != MH_MAGIC) &&
+ 	    (mach_header->magic != MH_MAGIC_64)) {
+ 		error = -1;
+-		goto bad;
++		do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ 	if (mach_header->filetype != MH_EXECUTE) {
+ 		error = -1;
+-		goto bad;
++		do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ 	if (imgp->ip_origcputype != 0) {
+@@ -1971,7 +1974,7 @@
+ 		if (imgp->ip_origcputype != mach_header->cputype ||
+ 		    imgp->ip_origcpusubtype != mach_header->cpusubtype) {
+ 			error = EBADARCH;
+-			goto bad;
++			do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 	} else {
+ 		imgp->ip_origcputype = mach_header->cputype;
+@@ -1998,7 +2001,7 @@
+ 			if (pref == 0) {
+ 				/* No suitable arch in the pref list */
+ 				error = EBADARCH;
+-				goto bad;
++				do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			if (pref == CPU_TYPE_ANY) {
+@@ -2012,13 +2015,13 @@
+ 			}
+ 		}
+ 		error = EBADARCH;
+-		goto bad;
++		do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ grade:
+ 	if (!grade_binary(imgp->ip_origcputype, imgp->ip_origcpusubtype & ~CPU_SUBTYPE_MASK,
+ 	    imgp->ip_origcpusubtype & CPU_SUBTYPE_MASK, TRUE)) {
+ 		error = EBADARCH;
+-		goto bad;
++		do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ 	if (validate_potential_simulator_binary(imgp->ip_origcputype, imgp,
+@@ -2029,7 +2032,7 @@
+ 		os_log_error(OS_LOG_DEFAULT, "Unsupported 32-bit executable: \"%s\"", (error) ? imgp->ip_vp->v_name : excpath);
+ #endif
+ 		error = EBADARCH;
+-		goto bad;
++		do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ #if defined(HAS_APPLE_PAC)
+@@ -2048,7 +2051,7 @@
+ 	/* Copy in arguments/environment from the old process */
+ 	error = exec_extract_strings(imgp);
+ 	if (error) {
+-		goto bad;
++		do { s9_imgact_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ 	AUDIT_ARG(argv, imgp->ip_startargv, imgp->ip_argc,
+@@ -2109,7 +2112,7 @@
+ 
+ 		exec_failure_reason->osr_flags |= OS_REASON_FLAG_CONSISTENT_FAILURE;
+ 
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ 
+ 	assert(imgp->ip_free_map == NULL);
+@@ -2169,7 +2172,7 @@
+ 		/* release new address space since we won't use it */
+ 		imgp->ip_free_map = map;
+ 		map = VM_MAP_NULL;
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ 
+ 	/*
+@@ -2224,7 +2227,7 @@
+ 		/* release new address space since we won't use it */
+ 		imgp->ip_free_map = map;
+ 		map = VM_MAP_NULL;
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ #endif /* __has_feature(ptrauth_calls) && defined(XNU_TARGET_OS_OSX) */
+ 
+@@ -2352,7 +2355,7 @@
+ 		/* release new address space since we won't use it */
+ 		imgp->ip_free_map = map;
+ 		map = VM_MAP_NULL;
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ 
+ 	/*
+@@ -2378,7 +2381,7 @@
+ 		/* release new address space since we won't use it */
+ 		imgp->ip_free_map = map;
+ 		map = VM_MAP_NULL;
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ 
+ 	/*
+@@ -2416,7 +2419,7 @@
+ 			exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 		}
+ 
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ 
+ 	/*
+@@ -2446,7 +2449,7 @@
+ 			exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 		}
+ 
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ 
+ 	/*
+@@ -2505,7 +2508,7 @@
+ 			set_proc_name(imgp, p);
+ 			exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 		}
+-		goto badtoolate;
++		do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 	}
+ 
+ 	/*
+@@ -2545,7 +2548,7 @@
+ 				set_proc_name(imgp, p);
+ 				exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 			}
+-			goto badtoolate;
++			do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 		}
+ 		/* Set the stack */
+ 		thread_setuserstack(thread, ap);
+@@ -2570,7 +2573,7 @@
+ 				set_proc_name(imgp, p);
+ 				exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 			}
+-			goto badtoolate;
++			do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 		}
+ 		error = task_set_dyld_info(task, load_result.all_image_info_addr,
+ 		    load_result.all_image_info_size, false);
+@@ -2586,7 +2589,7 @@
+ 				exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 			}
+ 			error = EINVAL;
+-			goto badtoolate;
++			do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 		}
+ 	} else {
+ 		/*
+@@ -2606,7 +2609,7 @@
+ 				exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 			}
+ 			error = EINVAL;
+-			goto badtoolate;
++			do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 		}
+ 	}
+ 
+@@ -2628,7 +2631,7 @@
+ 				set_proc_name(imgp, p);
+ 				exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 			}
+-			goto badtoolate;
++			do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 		}
+ 
+ 		error = VNOP_OPEN(imgp->ip_vp, FREAD, imgp->ip_vfs_context);
+@@ -2712,7 +2715,7 @@
+ 		if (error) {
+ 			fp_free(p, load_result.dynlinker_fd, load_result.dynlinker_fp);
+ 			fp_free(p, main_binary_fd, fp);
+-			goto badtoolate;
++			do { s9_imgact_bad_line = __LINE__; goto badtoolate; } while (0);
+ 		}
+ 	}
+ 
+@@ -3120,12 +3123,12 @@
+ 
+ 	error = execargs_alloc(imgp);
+ 	if (error) {
+-		goto bad_notrans;
++		do { s9_activate_bad_line = __LINE__; goto bad_notrans; } while (0);
+ 	}
+ 
+ 	error = exec_save_path(imgp, imgp->ip_user_fname, imgp->ip_seg, &excpath);
+ 	if (error) {
+-		goto bad_notrans;
++		do { s9_activate_bad_line = __LINE__; goto bad_notrans; } while (0);
+ 	}
+ 
+ 	/* Use excpath, which contains the copyin-ed exec path */
+@@ -3142,7 +3145,7 @@
+ 		if (error == ERESTART) {
+ 			error = EINTR;
+ 		}
+-		goto bad_notrans;
++		do { s9_activate_bad_line = __LINE__; goto bad_notrans; } while (0);
+ 	}
+ 	imgp->ip_ndp = ndp;     /* successful namei(); call nameidone() later */
+ 	imgp->ip_vp = ndp->ni_vp;       /* if set, need to vnode_put() at some point */
+@@ -3177,17 +3180,17 @@
+ 	if (p->p_lflag & P_LEXIT) {
+ 		error = EDEADLK;
+ 		proc_unlock(p);
+-		goto bad_notrans;
++		do { s9_activate_bad_line = __LINE__; goto bad_notrans; } while (0);
+ 	}
+ 	error = proc_transstart(p, 1, 0);
+ 	proc_unlock(p);
+ 	if (error) {
+-		goto bad_notrans;
++		do { s9_activate_bad_line = __LINE__; goto bad_notrans; } while (0);
+ 	}
+ 
+ 	error = exec_check_permissions(imgp);
+ 	if (error) {
+-		goto bad;
++		do { s9_activate_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ 	/* Copy; avoid invocation of an interpreter overwriting the original */
+@@ -3201,7 +3204,7 @@
+ 	    vfs_context_ucred(imgp->ip_vfs_context),
+ 	    &resid, vfs_context_proc(imgp->ip_vfs_context));
+ 	if (error) {
+-		goto bad;
++		do { s9_activate_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 
+ 	if (resid) {
+@@ -3213,7 +3216,7 @@
+ 	if (++itercount > EAI_ITERLIMIT) {
+ 		error = EBADEXEC;
+ 		printf("s9load: EBADEXEC at kern_exec.c line %d\n", __LINE__);
+-		goto bad;
++		do { s9_activate_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 	error = -1;
+ 	for (i = 0; error == -1 && execsw[i].ex_imgact != NULL; i++) {
+@@ -4568,7 +4571,7 @@
+ 	__spawn_data = kalloc_type(typeof(*__spawn_data), Z_WAITOK | Z_ZERO);
+ 	if (__spawn_data == NULL) {
+ 		error = ENOMEM;
+-		goto bad;
++		do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 	}
+ 	imgp = &__spawn_data->imgp;
+ 	vap = &__spawn_data->va;
+@@ -4625,7 +4628,7 @@
+ 			px_args.conclave_id = CAST_USER_ADDR_T(px_args32.conclave_id);
+ 		}
+ 		if (error) {
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 
+ 		if (px_args.attr_size != 0) {
+@@ -4636,7 +4639,7 @@
+ 			 */
+ 
+ 			if ((error = copyin(px_args.attrp, &px_sa, px_sa_offset)) != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			imgp->ip_px_sa = &px_sa;
+@@ -4648,26 +4651,26 @@
+ 			if (px_args.file_actions_size < PSF_ACTIONS_SIZE(1) ||
+ 			    maxfa_size == 0 || px_args.file_actions_size > maxfa_size) {
+ 				error = EINVAL;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			px_sfap = kalloc_data(px_args.file_actions_size, Z_WAITOK);
+ 			if (px_sfap == NULL) {
+ 				error = ENOMEM;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 			imgp->ip_px_sfa = px_sfap;
+ 
+ 			if ((error = copyin(px_args.file_actions, px_sfap,
+ 			    px_args.file_actions_size)) != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			/* Verify that the action count matches the struct size */
+ 			size_t psfsize = PSF_ACTIONS_SIZE(px_sfap->psfa_act_count);
+ 			if (psfsize == 0 || psfsize != px_args.file_actions_size) {
+ 				error = EINVAL;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 		}
+ 		if (px_args.port_actions_size != 0) {
+@@ -4675,26 +4678,26 @@
+ 			if (px_args.port_actions_size < PS_PORT_ACTIONS_SIZE(1) ||
+ 			    px_args.port_actions_size > PAGE_SIZE) {
+ 				error = EINVAL;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			px_spap = kalloc_data(px_args.port_actions_size, Z_WAITOK);
+ 			if (px_spap == NULL) {
+ 				error = ENOMEM;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 			imgp->ip_px_spa = px_spap;
+ 
+ 			if ((error = copyin(px_args.port_actions, px_spap,
+ 			    px_args.port_actions_size)) != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			/* Verify that the action count matches the struct size */
+ 			size_t pasize = PS_PORT_ACTIONS_SIZE(px_spap->pspa_count);
+ 			if (pasize == 0 || pasize != px_args.port_actions_size) {
+ 				error = EINVAL;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 		}
+ #if CONFIG_PERSONAS
+@@ -4703,22 +4706,22 @@
+ 			/* for now, we need the exact same struct in user space */
+ 			if (px_args.persona_info_size != sizeof(*px_persona)) {
+ 				error = ERANGE;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			px_persona = kalloc_data(px_args.persona_info_size, Z_WAITOK);
+ 			if (px_persona == NULL) {
+ 				error = ENOMEM;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 			imgp->ip_px_persona = px_persona;
+ 
+ 			if ((error = copyin(px_args.persona_info, px_persona,
+ 			    px_args.persona_info_size)) != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 			if ((error = spawn_validate_persona(px_persona)) != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 		}
+ #endif
+@@ -4727,30 +4730,30 @@
+ 			/* for now, we need the exact same struct in user space */
+ 			if (px_args.posix_cred_info_size != sizeof(*px_pcred_info)) {
+ 				error = ERANGE;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			if (!kauth_cred_issuser(kauth_cred_get())) {
+ 				error = EPERM;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			px_pcred_info = kalloc_data(px_args.posix_cred_info_size, Z_WAITOK);
+ 			if (px_pcred_info == NULL) {
+ 				error = ENOMEM;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 			imgp->ip_px_pcred_info = px_pcred_info;
+ 
+ 			if ((error = copyin(px_args.posix_cred_info, px_pcred_info,
+ 			    px_args.posix_cred_info_size)) != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			if (px_pcred_info->pspci_flags & POSIX_SPAWN_POSIX_CRED_GROUPS) {
+ 				if (px_pcred_info->pspci_ngroups > NGROUPS_MAX) {
+ 					error = EINVAL;
+-					goto bad;
++					do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 				}
+ 			}
+ 
+@@ -4763,7 +4766,7 @@
+ #if CONFIG_MACF
+ 		if (px_args.mac_extensions_size != 0) {
+ 			if ((error = spawn_copyin_macpolicyinfo(&px_args, (struct ip_px_smpx_s *)&imgp->ip_px_smpx)) != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 		}
+ #endif /* CONFIG_MACF */
+@@ -4781,7 +4784,7 @@
+ 				    Z_WAITOK | Z_ZERO | Z_NOFAIL);
+ 
+ 				if ((error = copyin(px_args.subsystem_root_path, subsystem_root_path, px_args.subsystem_root_path_size))) {
+-					goto bad;
++					do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 				}
+ 
+ 				/* Paranoia */
+@@ -4803,12 +4806,12 @@
+ 				if (imgp->ip_px_sa != NULL && (px_sa.psa_flags & POSIX_SPAWN_SETEXEC)) {
+ 					/* Conclave id could be set only for true spawn */
+ 					error = EINVAL;
+-					goto bad;
++					do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 				}
+ 				task_conclave_id = kalloc_data(MAXCONCLAVENAME,
+ 				    Z_WAITOK | Z_ZERO | Z_NOFAIL);
+ 				if ((error = copyin(px_args.conclave_id, task_conclave_id, MAXCONCLAVENAME))) {
+-					goto bad;
++					do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 				}
+ 				task_conclave_id[MAXCONCLAVENAME - 1] = 0;
+ 			}
+@@ -4852,7 +4855,7 @@
+ 
+ 
+ 		if ((error = exec_validate_spawnattr_policy(psa->psa_apptype)) != 0) {
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 
+ 		if ((psa->psa_options & PSA_OPTION_PAGEIN_TELEMETRY) == PSA_OPTION_PAGEIN_TELEMETRY) {
+@@ -4888,7 +4891,7 @@
+ 		error = copyin(px_args.coal_info,
+ 		    &coal_info, px_args.coal_info_size);
+ 		if (error != 0) {
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 
+ 		ncoals = 0;
+@@ -4906,7 +4909,7 @@
+ 					    proc_getpid(p), i);
+ 					spawn_coalitions_release_all(coal);
+ 					error = EPERM;
+-					goto bad;
++					do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 				}
+ 
+ 				coal_dbg("searching for coalition id:%llu", cid);
+@@ -4925,14 +4928,14 @@
+ 					 */
+ 					spawn_coalitions_release_all(coal);
+ 					error = ESRCH;
+-					goto bad;
++					do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 				}
+ 				if (coalition_type(coal[i]) != i) {
+ 					coal_dbg("coalition with id:%lld is not of type:%d"
+ 					    " (it's type:%d)", cid, i, coalition_type(coal[i]));
+ 					spawn_coalitions_release_all(coal);
+ 					error = ESRCH;
+-					goto bad;
++					do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 				}
+ 				coal_role[i] = coal_info.psci_info[i].psci_role;
+ 				ncoals++;
+@@ -4955,7 +4958,7 @@
+ 			if (coal[COALITION_TYPE_RESOURCE] == COALITION_NULL) {
+ 				spawn_coalitions_release_all(coal);
+ 				error = EINVAL;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 		}
+ do_fork1:
+@@ -5000,7 +5003,7 @@
+ 		spawn_coalitions_release_all(coal);
+ #endif /* CONFIG_COALITIONS */
+ 		if (error != 0) {
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 		imgp->ip_flags |= IMGPF_SPAWN;  /* spawn w/o exec */
+ 		spawn_no_exec = TRUE;           /* used in later tests */
+@@ -5020,7 +5023,7 @@
+ 		if (imgp->ip_new_thread == NULL) {
+ 			(void)chgproccnt(kauth_getruid(), -1);
+ 			error = ENOMEM;
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 
+ 		new_task = get_threadtask(imgp->ip_new_thread);
+@@ -5084,7 +5087,7 @@
+ 		uthread->uu_ar = save_uu_ar;
+ #endif
+ 		if (error != 0) {
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 	}
+ 
+@@ -5104,7 +5107,7 @@
+ 		uthread->uu_ar = save_uu_ar;
+ #endif
+ 		if (error != 0) {
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 	}
+ 
+@@ -5136,12 +5139,12 @@
+ 		if (imgp->ip_px_pcred_info) {
+ 			if (!spawn_no_exec) {
+ 				error = ENOTSUP;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			error = spawn_posix_cred_adopt(p, imgp->ip_px_pcred_info);
+ 			if (error != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 		}
+ 
+@@ -5149,7 +5152,7 @@
+ 		if (imgp->ip_px_persona != NULL) {
+ 			if (!spawn_no_exec) {
+ 				error = ENOTSUP;
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 
+ 			/*
+@@ -5162,7 +5165,7 @@
+ 			 */
+ 			error = spawn_persona_adopt(p, imgp->ip_px_persona);
+ 			if (error != 0) {
+-				goto bad;
++				do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 			}
+ 		}
+ #endif /* CONFIG_PERSONAS */
+@@ -5240,7 +5243,7 @@
+ 	if (uap->mac_p != USER_ADDR_NULL) {
+ 		error = mac_execve_enter(uap->mac_p, imgp);
+ 		if (error) {
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 	}
+ #endif
+@@ -5296,7 +5299,7 @@
+ 		    task_conclave_id);
+ 		if (kr != KERN_SUCCESS) {
+ 			error = EINVAL;
+-			goto bad;
++			do { s9_spawn_bad_line = __LINE__; goto bad; } while (0);
+ 		}
+ 	}
+ #endif
+@@ -5319,14 +5322,14 @@
+ 			 * because there are no pointer arguments.
+ 			 */
+ 			if ((error = setpgid(p, &spga, ival)) != 0) {
+-				goto bad_px_sa;
++				do { s9_spawn_bad_line = __LINE__; goto bad_px_sa; } while (0);
+ 			}
+ 		}
+ 
+ 		if (px_sa.psa_flags & POSIX_SPAWN_SETSID) {
+ 			error = setsid_internal(p);
+ 			if (error != 0) {
+-				goto bad_px_sa;
++				do { s9_spawn_bad_line = __LINE__; goto bad_px_sa; } while (0);
+ 			}
+ 		}
+ 
+@@ -5900,8 +5903,10 @@
+ 					(void)copyinstr(uap->path, s9_path, sizeof(s9_path), &s9_len);
+ 					s9_path[sizeof(s9_path) - 1] = 0;
+ 				}
+-				printf("s9spawn: %s[%d] spawn of %s failed: error %d (persona %s), failure %d\n", proc_best_name(current_proc()),
+-				    proc_getpid(current_proc()), s9_path, error, px_args.persona_info_size ? "yes" : "no", s9_spawn_failures);
++				printf("s9spawn: %s[%d] spawn of %s failed: error %d (persona %s), failure %d, bad at spawn %d activate %d imgact %d\n", proc_best_name(current_proc()),
++				    proc_getpid(current_proc()), s9_path, error, px_args.persona_info_size ? "yes" : "no", s9_spawn_failures,
++				    s9_spawn_bad_line, s9_activate_bad_line, s9_imgact_bad_line);
++				s9_spawn_bad_line = s9_activate_bad_line = s9_imgact_bad_line = 0;
+ 			}
+ 			proc_list_lock();
+ 			p->p_listflag |= P_LIST_DEADPARENT;

@@ -1,0 +1,1054 @@
+{
+  "inputs": {
+    "kernelcache_sha256": "31bfa6e44934c0cfce3a1633eab90f27555cb285b6f417402965bcf8eca07a9e",
+    "entry": "com.apple.kernel"
+  },
+  "functions": [
+    {
+      "original": "0xfffffff00a1a95d0",
+      "original_size": 396,
+      "original_sha256": "183289b8eca2cb8a32943be882d5f014c71ad3d0069db1fb262281db3015def8",
+      "native_symbol": "_strncmp",
+      "evidence": "m3-ios27-boot2 (2026-11-23): com.apple.kec.corecrypto panicked at its strncmp(\"__TEXT\", seg->segname, n) call, which the matcher had left on _unixnu_fileset_unmapped (17 kexts call it). The original is 0x90 past _strlen (0xfffffff00a1a9540), as _strncmp is 0x90 past _strlen in the native kernel. Its 99 instructions (NEON 16-byte compare loop, then the byte loop with ccmp) are the native _strncmp's word for word, retab for ret only (llvm-mc listing of both)."
+    },
+    {
+      "original": "0xfffffff00a737f4c",
+      "original_size": 236,
+      "original_sha256": "296abf4ffe738730ce593b48a1b1189be9d4ee5bb6ef84cc644a95343c33ff57",
+      "native_symbol": "_code_signing_configuration",
+      "evidence": "m3-ios27-boot5 (2026-11-23): com.apple.security.AppleImage4 panicked calling it through its stub (GOT slot 0xfffffff007e2a828); AMFI and Image4 call it too. It lies between the matched _code_signing_deallocate (0xfffffff00a737e44) and _disable_code_signing_feature (0xfffffff00a738038), and the native kernel has only _code_signing_configuration between those two. Same body shape: a once flag read with ldaprb and set with stlrb, the monitor type and config words computed once into two globals, then *x0 = monitor type and *x1 = config when non-NULL (vm/code_signing code_signing_configuration(cs_monitor_t *, cs_config_t *)). Apple's iOS build fixes the monitor at 2 (TXM); ours computes it from boot-args, so callers see this kernel's configuration."
+    },
+    {
+      "original": "0xfffffff00a20aab8",
+      "original_size": 308,
+      "original_sha256": "0b60bcc86aeda73c9f07b8af321290b0165afac63dcab78b2c513252b73c0385",
+      "native_symbol": "_lck_mtx_gate_try_close",
+      "evidence": "m3-ios27-boot6 (2026-11-23), stubbed for com.apple.security.AppleImage4. The original's lck_mtx_gate_* group runs alloc_init (matched 0xfffffff00a20a7d4), four unmatched functions (0xfffffff00a20a80c, 0xfffffff00a20a950, 0xfffffff00a20aab8, 0xfffffff00a20abec), then open (matched 0xfffffff00a20ad14); the native kernel has alloc_init, destroy, free, try_close, close, open in that order (osfmk/kern/locks.c). Both are the gate-close path inlined (lck_mtx assert of the 0x60000 type, casa of the holder into the gate state, the waiters bit test). This one returns w0 = 0 (KERN_SUCCESS) when the casa finds the gate open and 5 (KERN_FAILURE) when another holder has it: gate_try_close's kern_return_t."
+    },
+    {
+      "original": "0xfffffff00a20abec",
+      "original_size": 296,
+      "original_sha256": "1d02ab14e944efd9c0d81565f726bb23956670e82ad6f3ee1bbec752e7be020d",
+      "native_symbol": "_lck_mtx_gate_close",
+      "evidence": "m3-ios27-boot6 (2026-11-23): com.apple.security.AppleImage4 panicked calling it (stub GOT slot 0xfffffff007e2a8c8). The original's lck_mtx_gate_* group runs alloc_init (matched 0xfffffff00a20a7d4), four unmatched functions (0xfffffff00a20a80c, 0xfffffff00a20a950, 0xfffffff00a20aab8, 0xfffffff00a20abec), then open (matched 0xfffffff00a20ad14); the native kernel has alloc_init, destroy, free, try_close, close, open in that order (osfmk/kern/locks.c). Both are the gate-close path inlined (lck_mtx assert of the 0x60000 type, casa of the holder into the gate state, the waiters bit test). This one sets no return value and panics (brk 0xc471 path) on a gate it can't take: gate_close, which returns void."
+    },
+    {
+      "original": "0xfffffff00a8ab9c0",
+      "original_size": 384,
+      "original_sha256": "95371dc8cc5d7285005baa1fa44b76c346b56cc8ecc6299d0155d2b91dbd2869",
+      "native_symbol": "__ZN8OSSymbol17withCStringNoCopyEPKc",
+      "evidence": "m3-ios27-boot7 (2026-11-23): com.apple.driver.AppleARMPlatform panicked calling it with \"newAppleARMFunction\" (stub GOT slot 0xfffffff007cff8e8); stubbed for 11 kexts. It is the only function between the matched OSSymbol::withString (0xfffffff00a8ab8cc) and OSSymbol::withCString (0xfffffff00a8abb40), as withCStringNoCopy is the only one between them in the native kernel (libkern/c++/OSSymbol.cpp). Body: strnlen(cString, 0x3fffe) with the kMaxStringLength check, a pool lookup, else a new OSSymbol whose string pointer is the caller's own (stored with pacda, no copy), then the pool insert."
+    },
+    {
+      "original": "0xfffffff00a2c3998",
+      "original_size": 32,
+      "original_sha256": "e8953bc1c3c4e2a104003f3b2f866ea2f0b0424acf53b9466fb57051f84794fc",
+      "native_symbol": "_vm_map_page_mask",
+      "evidence": "m3-ios27-boot8 (2026-11-23): com.apple.security.sandbox panicked calling it during mpo_policy_init (stub GOT slot 0xfffffff0080e5820); AMFI calls it too. The whole original is: shift = map ? map->hdr.page_shift (ldrb [x0, #44]) : 14; return ~(-1 << shift), i.e. vm_map_page_mask(map) (osfmk/vm/vm_map.c). The native _vm_map_page_mask is the same with this kernel's field offset ([x0, #68]) and its own page shift for a NULL map; callers pass native vm_map pointers, so the native one is the right body."
+    },
+    {
+      "original": "0xfffffff00a2727ec",
+      "original_size": 124,
+      "original_sha256": "ee6f54529c19daa393c8bf05ded50e5b51909070f05a716df6b59b4af2e718fa",
+      "native_symbol": "_zone_require_ro",
+      "evidence": "m3-ios27-boot9 (2026-11-23): com.apple.security.sandbox panicked calling it with x0 = 10 (a zone id) during mpo_policy_init (stub GOT slot 0xfffffff0080e5940); AMFI calls it too. It is the only function between the matched _zalloc_ro (0xfffffff00a272734) and _zalloc_ro_mut (0xfffffff00a272868), as _zone_require_ro is the only one between them in the native kernel (osfmk/kern/zalloc.c). Body: addr (x2) checked against the read-only zone range, the page metadata's zone index (& 0x3ff) compared with x0, and a tail call to the mismatch panic otherwise: zone_require_ro(zone_id, elem_size, addr)."
+    },
+    {
+      "original": "0xfffffff00a36eaf4",
+      "original_size": 12,
+      "original_sha256": "0e898276c9182b023e701ff336b39871162227b342552e94c0155e45fb59c188",
+      "native_symbol": "_ml_get_cpu_count",
+      "evidence": "m3-ios27-boot11 (2026-11-23): com.apple.driver.AppleARMPlatform panicked calling it (stub GOT slot 0xfffffff007cffa88); AppleARMWatchdogTimer calls it too. It sits between the matched _ml_io_map (0xfffffff00a36eae4) and _ml_get_boot_cpu_number (0xfffffff00a36eb00), where the native kernel has _ml_get_cpu_count and _ml_get_cluster_count. The body is adrp page 0xfffffff007c05000; ldr w0, [x8, #652]; ret. The matched _ml_get_topology_info returns that page + 648, so it reads topology_info + 4: num_cpus (ml_topology_info: version, then num_cpus; num_clusters would be + 12). Hence ml_get_cpu_count, not ml_get_cluster_count."
+    },
+    {
+      "original": "0xfffffff00a934cc8",
+      "original_size": 8,
+      "original_sha256": "303da3301898a95e86f40a0e005bc411a134e5d7bc97e044157001606ef01a2a",
+      "native_symbol": "__ZN13IOEventSource7setNextEPS_",
+      "evidence": "Apple's kernelcache has two copies of IOEventSource::setNext(IOEventSource *): 0xfffffff00a934cc8, str x1, [x0, #16]; ret, between the matched getNext (0xfffffff00a934cc0, ldr x0, [x0, #16]; ret) and setWorkLoop (0xfffffff00a934cd0) as in the native order, and 0xfffffff00aa22a1c, the same two instructions behind bti c (the indirect-call entry vtables use). The native kernel has one _setNext (0xfffffff0079ca594). The matcher bound only the second, so the first was a double-bind conflict and went to _unixnu_fileset_unmapped: m3-ios27-boot12 (2026-11-23), IOWorkLoop::_maintRequest's inEvent->setNext(NULL) (vtable + 144) on com.apple.iokit.CoreAnalyticsFamily's event source panicked. Both are reviewed here so both bind."
+    },
+    {
+      "original": "0xfffffff00aa22a1c",
+      "original_size": 12,
+      "original_sha256": "509953de61087e637195f7c24b260b15796a4c2db5edc4d1e3ad84aa25242960",
+      "native_symbol": "__ZN13IOEventSource7setNextEPS_",
+      "evidence": "Apple's kernelcache has two copies of IOEventSource::setNext(IOEventSource *): 0xfffffff00a934cc8, str x1, [x0, #16]; ret, between the matched getNext (0xfffffff00a934cc0, ldr x0, [x0, #16]; ret) and setWorkLoop (0xfffffff00a934cd0) as in the native order, and 0xfffffff00aa22a1c, the same two instructions behind bti c (the indirect-call entry vtables use). The native kernel has one _setNext (0xfffffff0079ca594). The matcher bound only the second, so the first was a double-bind conflict and went to _unixnu_fileset_unmapped: m3-ios27-boot12 (2026-11-23), IOWorkLoop::_maintRequest's inEvent->setNext(NULL) (vtable + 144) on com.apple.iokit.CoreAnalyticsFamily's event source panicked. Both are reviewed here so both bind."
+    },
+    {
+      "original": "0xfffffff00a36eb10",
+      "original_size": 88,
+      "original_sha256": "fbb3ecad7ba1c61d5dcf74f98e1a074fc81b3c355658cf5f44e828a913c9651a",
+      "native_symbol": "_ml_get_cpu_number",
+      "evidence": "m3-ios27-boot13 (2026-11-23): com.apple.driver.AppleARMPlatform panicked calling 0xfffffff00a36eb10 (stub GOT slot 0xfffffff007cffa90); these five are stubbed for AppleARMPlatform and AppleARMWatchdogTimer. They follow the matched _ml_get_boot_cpu_number (0xfffffff00a36eb00) and all read topology_info, whose base the matched _ml_get_topology_info gives as 0xfffffff007c05000 + 648 (num_cpus at +4 = 652, max_cpu_id at +8 = 656, cpus at +32 = 680; the native layout is version, num_cpus, max_cpu_id, num_clusters, max_cluster_id, cpus, ...). osfmk/arm64/machine_routines.c has the same functions in the native kernel, after _ml_get_boot_cpu_number. This one takes a physical id in w0 (& 0xffff), walks cpus[0 .. num_cpus) (136-byte entries) and returns the matching index: ml_get_cpu_number(phys_id). Its cluster twin is the next one."
+    },
+    {
+      "original": "0xfffffff00a36eb68",
+      "original_size": 120,
+      "original_sha256": "90fc70c4a6cd1d0aed3ce95cb95d2261be8122969c03c13e0a48dbfd3892e4ce",
+      "native_symbol": "_ml_get_cluster_number",
+      "evidence": "m3-ios27-boot13 (2026-11-23): com.apple.driver.AppleARMPlatform panicked calling 0xfffffff00a36eb10 (stub GOT slot 0xfffffff007cffa90); these five are stubbed for AppleARMPlatform and AppleARMWatchdogTimer. They follow the matched _ml_get_boot_cpu_number (0xfffffff00a36eb00) and all read topology_info, whose base the matched _ml_get_topology_info gives as 0xfffffff007c05000 + 648 (num_cpus at +4 = 652, max_cpu_id at +8 = 656, cpus at +32 = 680; the native layout is version, num_cpus, max_cpu_id, num_clusters, max_cluster_id, cpus, ...). osfmk/arm64/machine_routines.c has the same functions in the native kernel, after _ml_get_boot_cpu_number. Same walk over cpus[] by the phys id in w0, but longer: it returns the matching cpu entry's cluster id: ml_get_cluster_number(phys_id)."
+    },
+    {
+      "original": "0xfffffff00a36ebe0",
+      "original_size": 88,
+      "original_sha256": "ccb793a30331293327b04ea4eebebeef0262988e7a3cef09a5a8d5babf0ea7a7",
+      "native_symbol": "_ml_get_cpu_number_local",
+      "evidence": "m3-ios27-boot13 (2026-11-23): com.apple.driver.AppleARMPlatform panicked calling 0xfffffff00a36eb10 (stub GOT slot 0xfffffff007cffa90); these five are stubbed for AppleARMPlatform and AppleARMWatchdogTimer. They follow the matched _ml_get_boot_cpu_number (0xfffffff00a36eb00) and all read topology_info, whose base the matched _ml_get_topology_info gives as 0xfffffff007c05000 + 648 (num_cpus at +4 = 652, max_cpu_id at +8 = 656, cpus at +32 = 680; the native layout is version, num_cpus, max_cpu_id, num_clusters, max_cluster_id, cpus, ...). osfmk/arm64/machine_routines.c has the same functions in the native kernel, after _ml_get_boot_cpu_number. The cpu-number walk with the id from mrs MPIDR_EL1 instead of an argument: ml_get_cpu_number_local()."
+    },
+    {
+      "original": "0xfffffff00a36ec38",
+      "original_size": 124,
+      "original_sha256": "d3cb99f567a788b1efbebe54af6305f23e01c2ba4262e9adb48be7ccf054d50d",
+      "native_symbol": "_ml_get_cluster_number_local",
+      "evidence": "m3-ios27-boot13 (2026-11-23): com.apple.driver.AppleARMPlatform panicked calling 0xfffffff00a36eb10 (stub GOT slot 0xfffffff007cffa90); these five are stubbed for AppleARMPlatform and AppleARMWatchdogTimer. They follow the matched _ml_get_boot_cpu_number (0xfffffff00a36eb00) and all read topology_info, whose base the matched _ml_get_topology_info gives as 0xfffffff007c05000 + 648 (num_cpus at +4 = 652, max_cpu_id at +8 = 656, cpus at +32 = 680; the native layout is version, num_cpus, max_cpu_id, num_clusters, max_cluster_id, cpus, ...). osfmk/arm64/machine_routines.c has the same functions in the native kernel, after _ml_get_boot_cpu_number. The cluster-number walk with the id from mrs MPIDR_EL1: ml_get_cluster_number_local()."
+    },
+    {
+      "original": "0xfffffff00a36ecb4",
+      "original_size": 12,
+      "original_sha256": "70ee878a470295b5c8b286d26353e050c79dab68ccd60ebfa65f8b7091dc45fd",
+      "native_symbol": "_ml_get_max_cpu_number",
+      "evidence": "m3-ios27-boot13 (2026-11-23): com.apple.driver.AppleARMPlatform panicked calling 0xfffffff00a36eb10 (stub GOT slot 0xfffffff007cffa90); these five are stubbed for AppleARMPlatform and AppleARMWatchdogTimer. They follow the matched _ml_get_boot_cpu_number (0xfffffff00a36eb00) and all read topology_info, whose base the matched _ml_get_topology_info gives as 0xfffffff007c05000 + 648 (num_cpus at +4 = 652, max_cpu_id at +8 = 656, cpus at +32 = 680; the native layout is version, num_cpus, max_cpu_id, num_clusters, max_cluster_id, cpus, ...). osfmk/arm64/machine_routines.c has the same functions in the native kernel, after _ml_get_boot_cpu_number. adrp; ldr w0, [x8, #656]; ret: topology_info.max_cpu_id, ml_get_max_cpu_number()."
+    },
+    {
+      "original": "0xfffffff00a906f04",
+      "original_size": 12,
+      "original_sha256": "199aa6abd48c91cae05e62fa030cfbecf5f29ac0f6f0625eba4744465f210adb",
+      "native_symbol": "__ZN9IOService11getPlatformEv",
+      "evidence": "m3-ios27-boot14 (2026-11-23): com.apple.driver.AppleMobileFileIntegrity panicked calling 0xfffffff00a906f04 (stub GOT slot 0xfffffff007e9fa08); 0xfffffff00a906f04, 0xfffffff00a906f10 and 0xfffffff00a906f1c are stubbed for AMFI, apfs and IOMobileGraphicsFamily. Four 12-byte getters (adrp; ldr x0; ret) lie between the matched _IOOpenServiceIterator::iterator and IOService::setPlatform (0xfffffff00a906f34), as the native kernel has IOService::getPlatform, getPMRootDomain, resources (getResourceService), getSystemStateNotificationService before setPlatform (iokit/Kernel/IOService.cpp). The native getPlatform and resources read file-local globals on one bss page and getPMRootDomain and getSystemStateNotificationService exported ones on another; in the original the first and third share page 0xfffffff00ad9a000 and the second and fourth are elsewhere. This one loads [0xfffffff00ad9a000 + 424], the slot setPlatform stores x0 into (str x0, [x8, #424] at 0xfffffff00a906f64): gIOPlatform, getPlatform()."
+    },
+    {
+      "original": "0xfffffff00a906f10",
+      "original_size": 12,
+      "original_sha256": "cd343df104e2970676071f44885e9f384717ff11940c02ced157d504a2e84bf0",
+      "native_symbol": "__ZN9IOService15getPMRootDomainEv",
+      "evidence": "m3-ios27-boot14 (2026-11-23): com.apple.driver.AppleMobileFileIntegrity panicked calling 0xfffffff00a906f04 (stub GOT slot 0xfffffff007e9fa08); 0xfffffff00a906f04, 0xfffffff00a906f10 and 0xfffffff00a906f1c are stubbed for AMFI, apfs and IOMobileGraphicsFamily. Four 12-byte getters (adrp; ldr x0; ret) lie between the matched _IOOpenServiceIterator::iterator and IOService::setPlatform (0xfffffff00a906f34), as the native kernel has IOService::getPlatform, getPMRootDomain, resources (getResourceService), getSystemStateNotificationService before setPlatform (iokit/Kernel/IOService.cpp). The native getPlatform and resources read file-local globals on one bss page and getPMRootDomain and getSystemStateNotificationService exported ones on another; in the original the first and third share page 0xfffffff00ad9a000 and the second and fourth are elsewhere. This one, second in the group, loads [0xfffffff00ad5c000 + 1280], an exported-data global: gIOPMRootDomain, getPMRootDomain()."
+    },
+    {
+      "original": "0xfffffff00a906f1c",
+      "original_size": 12,
+      "original_sha256": "f2fc047210a21123545af7f29bda1642248293959322a90f5da76a1205fe3d1e",
+      "native_symbol": "__ZN9IOService18getResourceServiceEv",
+      "evidence": "m3-ios27-boot14 (2026-11-23): com.apple.driver.AppleMobileFileIntegrity panicked calling 0xfffffff00a906f04 (stub GOT slot 0xfffffff007e9fa08); 0xfffffff00a906f04, 0xfffffff00a906f10 and 0xfffffff00a906f1c are stubbed for AMFI, apfs and IOMobileGraphicsFamily. Four 12-byte getters (adrp; ldr x0; ret) lie between the matched _IOOpenServiceIterator::iterator and IOService::setPlatform (0xfffffff00a906f34), as the native kernel has IOService::getPlatform, getPMRootDomain, resources (getResourceService), getSystemStateNotificationService before setPlatform (iokit/Kernel/IOService.cpp). The native getPlatform and resources read file-local globals on one bss page and getPMRootDomain and getSystemStateNotificationService exported ones on another; in the original the first and third share page 0xfffffff00ad9a000 and the second and fourth are elsewhere. This one, third, loads [0xfffffff00ad9a000 + 264], beside gIOPlatform as gIOResources is in the native kernel: getResourceService() (alias of resources())."
+    },
+    {
+      "original": "0xfffffff00a20efd0",
+      "original_size": 56,
+      "original_sha256": "fc40ae160d329d2103fe9e9278509ed29d360daa7f457b36a61ddb3db9e4b7d4",
+      "native_symbol": "_printf",
+      "evidence": "m3-ios27-boot15 (2026-11-23): com.apple.AppleFSCompression.AppleFSCompressionTypeZlib panicked calling it with \"com.apple.AppleFSCompressionTypeZlib kmod start\\n\" in x0 (stub GOT slot 0xfffffff007db0500); stubbed for 11 kexts. It lies between the matched _cons_putc_locked (0xfffffff00a20efa4) and the function after it, which it calls; the native kernel has _cons_putc_locked, _printf, _vprintf_internal, then _vprintf (matched 0xfffffff00a20f174) in that order (osfmk/kern/printf.c). Body: va_list at fp + 16, x2 = the return address stripped with xpaci (the caller), bl to the next function (vprintf_internal(fmt, ap, caller)), return 0: printf()."
+    },
+    {
+      "original": "0xfffffff00a20f150",
+      "original_size": 36,
+      "original_sha256": "7a7c5dafbe7f84f5eda81981230c2cb2c4a3432432ec2a1be3192f236a9eb51f",
+      "native_symbol": "_vprintf",
+      "evidence": "m3-ios27-boot16 (2026-11-23): com.apple.filesystems.apfs panicked calling it (stub GOT slot 0xfffffff0080f62e0); stubbed for apfs and AppleEffaceableStorage. It follows vprintf_internal (0xfffffff00a20f008, which the reviewed _printf calls) as _vprintf follows _vprintf_internal in the native kernel (osfmk/kern/printf.c). Body: x2 = the return address stripped with xpaci, bl vprintf_internal with fmt and va_list as given in x0/x1, return 0: vprintf(fmt, ap), the native _vprintf instruction for instruction (bar pacibsp/xpaci/retab). The matcher had paired _vprintf with the next function, 0xfffffff00a20f174 (reference-order), which is consdebug_putc: it writes the char with the same console call cons_putc_locked uses, appends it to a debug buffer and checks the debugger putc hook; no kext's GOT points at 0xfffffff00a20f174."
+    },
+    {
+      "original": "0xfffffff00a738100",
+      "original_size": 80,
+      "original_sha256": "087b8359f1e9f58fad3105b1d9ee000ce0375bc18916088abffd1746b2ffce00",
+      "native_symbol": "_enable_developer_mode",
+      "evidence": "m3-ios27-boot17 (2026-11-23): com.apple.driver.AppleMobileFileIntegrity panicked calling 0xfffffff00a738100 (stub GOT slot 0xfffffff007e9fc58) right after logging \"AMFI: Enabling developer mode since protected data is not available\". Apple's vm/code_signing functions here are the TXM (code signing monitor) builds; ours has no monitor. They follow the matched _disable_code_signing_feature (0xfffffff00a738038), as the native kernel has _enable_developer_mode, _disable_developer_mode, _developer_mode_state after it (secure_channel_shared_page, a one-branch forwarder, sits between them in ours). 0xfffffff00a738100 and 0xfffffff00a738150 are the same 0x50-byte TXM call (selector 0x1f into the call at 0xfffffff00a739590) except the argument word: 1 in the first, 0 in the second; the native pair is mov w0, #1 / #0 then b _xnu_toggle_developer_mode. This one passes 1: enable_developer_mode()."
+    },
+    {
+      "original": "0xfffffff00a738150",
+      "original_size": 80,
+      "original_sha256": "938f91b0cecbe2af310cf1c099d50892b7c0e775d061dd134e8f1d29205aa6ff",
+      "native_symbol": "_disable_developer_mode",
+      "evidence": "m3-ios27-boot17 (2026-11-23): com.apple.driver.AppleMobileFileIntegrity panicked calling 0xfffffff00a738100 (stub GOT slot 0xfffffff007e9fc58) right after logging \"AMFI: Enabling developer mode since protected data is not available\". Apple's vm/code_signing functions here are the TXM (code signing monitor) builds; ours has no monitor. They follow the matched _disable_code_signing_feature (0xfffffff00a738038), as the native kernel has _enable_developer_mode, _disable_developer_mode, _developer_mode_state after it (secure_channel_shared_page, a one-branch forwarder, sits between them in ours). 0xfffffff00a738100 and 0xfffffff00a738150 are the same 0x50-byte TXM call (selector 0x1f into the call at 0xfffffff00a739590) except the argument word: 1 in the first, 0 in the second; the native pair is mov w0, #1 / #0 then b _xnu_toggle_developer_mode. This one passes 0: disable_developer_mode()."
+    },
+    {
+      "original": "0xfffffff00a7381a0",
+      "original_size": 24,
+      "original_sha256": "60db4e2c0b1e02f802cb2f020d71b1525561e480530c5015dbe3ad664637628b",
+      "native_symbol": "_developer_mode_state",
+      "evidence": "m3-ios27-boot17 (2026-11-23): com.apple.driver.AppleMobileFileIntegrity panicked calling 0xfffffff00a738100 (stub GOT slot 0xfffffff007e9fc58) right after logging \"AMFI: Enabling developer mode since protected data is not available\". Apple's vm/code_signing functions here are the TXM (code signing monitor) builds; ours has no monitor. They follow the matched _disable_code_signing_feature (0xfffffff00a738038), as the native kernel has _enable_developer_mode, _disable_developer_mode, _developer_mode_state after it (secure_channel_shared_page, a one-branch forwarder, sits between them in ours). 0xfffffff00a738100 and 0xfffffff00a738150 are the same 0x50-byte TXM call (selector 0x1f into the call at 0xfffffff00a739590) except the argument word: 1 in the first, 0 in the second; the native pair is mov w0, #1 / #0 then b _xnu_toggle_developer_mode. This one is the next function: adrp/ldr of a pointer, cbz, ldrb, and w0, w8, #1, ret, the native _developer_mode_state's shape exactly (developer_mode_enabled pointer, NULL reads as off): developer_mode_state()."
+    },
+    {
+      "original": "0xfffffff00a878314",
+      "original_size": 40,
+      "original_sha256": "494131ee9883f28a61adbb22106408d852904f060b129690abc78980a079c483",
+      "native_symbol": "__ZN12OSDictionary9setObjectEPKcRK11OSSharedPtrIK15OSMetaClassBaseE",
+      "evidence": "m4-ios27-ufs3 (2026-11-25): com.apple.filesystems.apfs panicked calling it with an OSDictionary in x0 and \"Physical Block Size\" in x1 (stub GOT slot 0xfffffff0080f52b8), once Sdm845UfsBlock had published LUN 0; stubbed for 5 kexts. It is the only function between the matched OSDictionary::withDictionary (0xfffffff00a878224) and OSDictionary::copyKeys (0xfffffff00a87833c). Body: ldr x2, [x2], then a tail call through this's vtable at +0x100 (autda/braa), which in Apple's OSDictionary vtable (ipsw kernel cpp) is setObject(const char *, const OSMetaClassBase *). The native OSDictionary::setObject(const char *, const OSSharedPtr<const OSMetaClassBase> &) is the same: ldr x2, [x2]; ldr x3, [vtable, #0x100]; br x3. It is the only stubbed function of this forwarder shape."
+    },
+    {
+      "original": "0xfffffff00a379080",
+      "original_size": 12,
+      "original_sha256": "05129bc60c8e4ed242445628b030760f3f51335f68db123202ee04739b5b6c4a",
+      "native_symbol": "__get_commpage_priv_address",
+      "evidence": "m4-ios27-ufs4 (2026-11-25): com.apple.filesystems.apfs panicked calling it (stub GOT slot 0xfffffff0080f5440); apfs is its only caller. It is the function right after Apple's commpage_populate (matched 0xfffffff00a37894c, which inlines the rest of osfmk/arm/commpage.c's setup up to 0xfffffff00a379078), as _get_commpage_priv_address is right after _commpage_populate in the native kernel. Body: adrp; ldr x0, [x8, #0x770]; ret, returning the pointer at 0xfffffff007c05770, which commpage_populate writes the commpage through (ldr x9, [x21, #0x770]; strh w8, [x9, #0x26]), so the kernel's writable alias: commpage_rw_addr, which the native _get_commpage_priv_address returns (adrp; ldr x0, [_commpage_rw_addr]; ret)."
+    },
+    {
+      "original": "0xfffffff00a3f3754",
+      "original_size": 72,
+      "original_sha256": "829cc274680535e7fd4f6166c310de0d7734efcc0d3b90bcba4cf14debd98e1e",
+      "native_symbol": "_VNOP_STRATEGY",
+      "evidence": "m4-ios27-ufs6 and m4-ios27-root1 (2026-11-25): apfs's mountroot read of the container superblock went out as a write (EACCES from the read-only LUN 0 in ufs6; one block written at 11603200, #30's block 0, in root1), and the buffer was then released twice (buf_brelse: bad buffer). apfs's I/O helper (0xfffffff009faaabc) issues its buffers through the kernel's 0xfffffff00a3f3754, which the matcher had paired with _VNOP_BWRITE (reference-symbol), and the descriptor that function loads, 0xfffffff00acd5568, with _vnop_bwrite_desc (reference-data). That descriptor's own vdesc_name (+8) is \"vnop_strategy\"; Apple's vnop_bwrite descriptor is 0xfffffff00acd55e8 (vdesc_name \"vnop_bwrite\"), which the map also pairs with _vnop_bwrite_desc. Every other vnop descriptor (56) and VNOP_* function (18) in the map names itself correctly. The function: buf_vnode inlined (ldr [x0, #0x88]), then the vnode's op vector at the offset vnop_strategy_desc gives, called with {desc, bp}: VNOP_STRATEGY(bp), as the native _VNOP_STRATEGY (bl _buf_vnode; adrp/add _vnop_strategy_desc)."
+    },
+    {
+      "original": "0xfffffff00a3a0920",
+      "original_size": 116,
+      "original_sha256": "5be1386febde0a99d4e02e38f6385a6d4594d6f518e9d7d87973d9d7dce852f8",
+      "native_symbol": "_cluster_max_io_size",
+      "evidence": "m4-ios27-root2 (2026-11-25): com.apple.filesystems.apfs panicked calling it (stub GOT slot 0xfffffff0080f5688) while mounting the root volume, with a mount_t in x0 and 0 in x1; apfs is its only caller. It is the only function between the matched cluster_init (0xfffffff00a3a0848) and cluster_throttle_io_limit (0xfffffff00a3a0994), as _cluster_max_io_size is the only one between them in the native kernel (bsd/vfs/vfs_cluster.c). Body: type 1 (CL_READ) takes the mount's max read count and read segment count, 2 (CL_WRITE) the write ones, anything else the smaller of each; the segment count is capped and scaled by the page size, the smaller of the two is taken, kept at least 1 MiB and page aligned: cluster_max_io_size(mp, type)."
+    },
+    {
+      "original": "0xfffffff00a6ff124",
+      "original_size": 12,
+      "original_sha256": "c8c85f55d1d492f1ad98f1235cf50bb61a1bd4a58d6f2f134a3959bcb9ffd914",
+      "native_symbol": "_proc_is_forcing_hfs_case_sensitivity",
+      "evidence": "m4-ios27-root4 (2026-11-25): com.apple.filesystems.apfs panicked calling it (stub GOT slot 0xfffffff0080f5be0) right after the board accepted the owner root, with a proc in x0. Body: ldrh of p_vfs_iopolicy, return bit 0, which is what proc_is_forcing_hfs_case_sensitivity returns natively. They sit between the matched _proc_is_third_party_debuggable_driver (0xfffffff00a6fefd0) and _proc_skip_mtime_update (0xfffffff00a6ff148) as three 12-byte accessors of the proc's p_vfs_iopolicy (bsd/kern/kern_proc.c), as in the native kernel; Apple's field is at +0x616, native's at +0x62e. The third (0xfffffff00a6ff13c) tests bit 15, not native proc_ignores_node_permissions' bit 6, so it stays unbound."
+    },
+    {
+      "original": "0xfffffff00a6ff130",
+      "original_size": 12,
+      "original_sha256": "1f68319f8aa954611bec92c181e9181d0e0cfea7b43049a9786a02dec6816ae5",
+      "native_symbol": "_proc_ignores_content_protection",
+      "evidence": "Bound with its neighbour from m4-ios27-root4, before anything calls it. Body: ldrh of p_vfs_iopolicy, return bit 5, which is what proc_ignores_content_protection returns natively. They sit between the matched _proc_is_third_party_debuggable_driver (0xfffffff00a6fefd0) and _proc_skip_mtime_update (0xfffffff00a6ff148) as three 12-byte accessors of the proc's p_vfs_iopolicy (bsd/kern/kern_proc.c), as in the native kernel; Apple's field is at +0x616, native's at +0x62e. The third (0xfffffff00a6ff13c) tests bit 15, not native proc_ignores_node_permissions' bit 6, so it stays unbound."
+    },
+    {
+      "original": "0xfffffff00a209104",
+      "original_size": 16,
+      "original_sha256": "96484f86fb91c83df9be0e53fa200d9ce5f48c92af59f4a8e4d0a294304aba1c",
+      "native_symbol": "_wakeup_one_with_inheritor",
+      "evidence": "Replaces the matcher's reference-order pairing with _wakeup_all_with_inheritor. Body: x4=x3, x3=x2, w2=1 (WAKEUP_ONE), tail call to the matched _wakeup_with_inheritor_and_turnstile (0xfffffff00a208edc), the same instructions as native wakeup_one_with_inheritor; the next function (0xfffffff00a209114) is the all variant."
+    },
+    {
+      "original": "0xfffffff00a209114",
+      "original_size": 16,
+      "original_sha256": "c360777a1ce3d462d5bd6237e2cd32764c47dc29cd312d121caac55b5db11742",
+      "native_symbol": "_wakeup_all_with_inheritor",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f62f0, and apfs's GOT is ordered by imported symbol name, which puts it between _wakeup and _xattr_protected. Body: w2=2 (WAKEUP_ALL), w3=0, x4=0, tail call to _wakeup_with_inheritor_and_turnstile, identical to native wakeup_all_with_inheritor; it follows wakeup_one_with_inheritor as natively (osfmk/kern/locks.c)."
+    },
+    {
+      "original": "0xfffffff00a2093bc",
+      "original_size": 324,
+      "original_sha256": "bd325c80c6cfe458e1434ea5707f118ed91ed3b4e3391e438af142b53f2fa514",
+      "native_symbol": "_lck_rw_gate_destroy",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5a68, and apfs's GOT is ordered by imported symbol name, which puts it between lck_rw_gate_close and _lck_rw_gate_init. It is the first function after the matched lck_rw_gate_alloc_init, as lck_rw_gate_destroy is natively. Body: takes the gate in x1 (lck_rw_gate_* take the lock first), checks the gate magic 0x37ab6fbbf7ab6fbb, takes its interlock, requires no holder and no waiters and stores the destroyed marker, as gate_destroy; no free."
+    },
+    {
+      "original": "0xfffffff00a209668",
+      "original_size": 308,
+      "original_sha256": "616c77284d9ffc1ebf61f7e615223950e32fe05b911a24e39199024657d3361a",
+      "native_symbol": "_lck_rw_gate_try_close",
+      "evidence": "Replaces the matcher's pairing with _gate_try_close, which takes the gate in x0: this original reads the gate from x1 ([x1,#0x10]), the lck_rw_gate_try_close(lock, gate) entry with gate_try_close inlined. Native _lck_rw_gate_try_close takes (lock, gate) and passes the gate on."
+    },
+    {
+      "original": "0xfffffff00a20979c",
+      "original_size": 296,
+      "original_sha256": "acc64f7b33b0cd3c760456285e5c175517696f00ce8eaa316242ca8cf58ef1a2",
+      "native_symbol": "_lck_rw_gate_close",
+      "evidence": "apfs's GOT slot 0xfffffff0080f5a60 (between _lck_rw_free and lck_rw_gate_destroy) names it. Replaces the matcher's pairing with _gate_close, which takes the gate in x0: this original reads the gate from x1 and the current thread from tpidr_el1, the lck_rw_gate_close(lock, gate) entry with gate_close inlined. Native _lck_rw_gate_close takes (lock, gate)."
+    },
+    {
+      "original": "0xfffffff00a24f098",
+      "original_size": 12,
+      "original_sha256": "7b3960a8a9121a2f56675d87243500d7ec33ed3f269a1b13b0d28b4a8f047621",
+      "native_symbol": "_thread_tid",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5d78, and apfs's GOT is ordered by imported symbol name, which puts it between _thread_terminate and _throttle_info_reset_window. Body: return thread ? thread->thread_id : 0 (cbz x0; ldr x0,[x0,#0x4d0]; ret), as native thread_tid (field at +0x5d0)."
+    },
+    {
+      "original": "0xfffffff00a2f4950",
+      "original_size": 20,
+      "original_sha256": "823c6a4aaa43c2ed599b8e6b0532fce82cbe2b13197977b5178589fc889d0aaf",
+      "native_symbol": "_upl_page_present",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5e90, and apfs's GOT is ordered by imported symbol name, which puts it between upl_dirty_page and upl_valid_page. Body: pl[index].phys_addr != 0, the same instructions as native upl_page_present."
+    },
+    {
+      "original": "0xfffffff00a2fb570",
+      "original_size": 32,
+      "original_sha256": "595cf12a0a698127a54555a2b90748ca8087920a83397e6087d4cb6ae6660188",
+      "native_symbol": "_upl_dirty_page",
+      "evidence": "Replaces the matcher's pairing with _upl_page_present. apfs's GOT slot 0xfffffff0080f5e88 comes first of the three upl_* page tests (dirty, present, valid by name). Body: if the page is present, return its bit 2 (dirty), the same instructions as native upl_dirty_page."
+    },
+    {
+      "original": "0xfffffff00a2fb590",
+      "original_size": 36,
+      "original_sha256": "4bb23365c7172ea50ea72362c225da99a8cd8f1c541814acf8c5c5e192d0e224",
+      "native_symbol": "_upl_valid_page",
+      "evidence": "Replaces the matcher's pairing with _upl_dirty_page. apfs's GOT slot 0xfffffff0080f5e98 comes last of the three upl_* page tests. Body: if the page is present, return !(bit 1), the same instructions as native upl_valid_page."
+    },
+    {
+      "original": "0xfffffff00a38a8b8",
+      "original_size": 116,
+      "original_sha256": "7d3e60c1daa1f146cc5f0dc7a9a9c69aabb5c3309df4347797788b683fa2c808",
+      "native_symbol": "_random",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5c40, and apfs's GOT is ordered by imported symbol name, which puts it between _proc_task and _read_random. It lies between the matched crc32 and strsep, where native random lies (with scanc, which apfs doesn't import; libkern/random.c). Body: reads 4 random bytes into a stack word and returns them masked to 31 bits."
+    },
+    {
+      "original": "0xfffffff00a3bb7c0",
+      "original_size": 8,
+      "original_sha256": "8ec97a677e97f9fa8d3463acaa2b21692eb8ff199b67178c31bfef6d91ead4a1",
+      "native_symbol": "_vnode_lookup",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f6218, and apfs's GOT is ordered by imported symbol name, which puts it between _vnode_iterate and _vnode_mount. Body: x4=0 and a tail call to the matched vnode_lookupat (0xfffffff00a3bb68c), the same instructions as native vnode_lookup."
+    },
+    {
+      "original": "0xfffffff00a3cb4e8",
+      "original_size": 12,
+      "original_sha256": "aac83474e3a71b6c090f6a5a9b818d547ce0051f47ec61e04a2380f07ebd1163",
+      "native_symbol": "_vnode_getfromfd",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f6158, and apfs's GOT is ordered by imported symbol name, which puts it between _vnode_getattr and _vnode_getname. It lies after the matched graft_secureboot_read_fd, by ungraftdmg, where native vnode_getfromfd lies (bsd/vfs/vfs_syscalls.c). Body: x3=0, x4=0 and a tail call to a five-argument internal form, so the three-argument (ctx, fd, vpp) contract is the native one."
+    },
+    {
+      "original": "0xfffffff00a3ee5c0",
+      "original_size": 80,
+      "original_sha256": "85691f66a26d333762d497715b314cd531c5f4f6ceccffdd889cdf33a0c06a65",
+      "native_symbol": "_vfs_context_iopolicy_unassigned_0x8000",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5f48, and apfs's GOT is ordered by imported symbol name, which puts it between _vfs_context_is_dataless_manipulator and _vfs_context_issignal. Body: the context's proc (via get_bsdthreadtask_info, else kernproc), then its p_vfs_iopolicy bit 15 (0x8000), the policy this kernel never sets; as fixtures/fileset-24A446-symbols.json does for iOS 26, bound to darwin26-kpi.patch's native stand-in, which returns false."
+    },
+    {
+      "original": "0xfffffff00a6f8ac0",
+      "original_size": 196,
+      "original_sha256": "7e74e54f6cccaf42689249bb36cf072d56ee7329fb9adca622fc1bfca51b544f",
+      "native_symbol": "_proc_rele",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5c08, and apfs's GOT is ordered by imported symbol name, which puts it between _proc_pidoriginatorpid_uuid and _proc_self. Body: requires the proc to be in the proc zone (zone id 0x1a), drops its p_refcount (+0x454) with a casl loop and decrements the thread's proc ref count, which is proc_rele."
+    },
+    {
+      "original": "0xfffffff00a6fb5bc",
+      "original_size": 20,
+      "original_sha256": "f70b5e56c74e099be7cde880b258305ab537879f9fa7e1df8d31118f624f8aec",
+      "native_symbol": "_proc_task",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5c38, and apfs's GOT is ordered by imported symbol name, which puts it between _proc_skip_mtime_update and _random. Body: the task that follows the proc in its allocation (proc + 0x768), or NULL when the proc has no task (bit 1 of +0x448), as native proc_task (which reads the offset from a variable)."
+    },
+    {
+      "original": "0xfffffff00a75d148",
+      "original_size": 128,
+      "original_sha256": "0a19c5027e92fc561a060a0c8f02800cd23dbc38048af437665bcbbad8948a62",
+      "native_symbol": "_ubc_upl_commit_range",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5e00, and apfs's GOT is ordered by imported symbol name, which puts it between _ubc_upl_abort_range and _ubc_upl_map. Body starts: flags & 0x240 (UPL_COMMIT_KERNEL_ONLY_FLAGS) returns KERN_INVALID_ARGUMENT, the same instructions as native ubc_upl_commit_range."
+    },
+    {
+      "original": "0xfffffff00a75d238",
+      "original_size": 4,
+      "original_sha256": "9943a2147a808cadc5c5be6d3b0ccd2e1ae3db9b8e02793e5d3dfc9dcb7a3e5d",
+      "native_symbol": "_ubc_upl_range_needed",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5e18, and apfs's GOT is ordered by imported symbol name, which puts it between _ubc_upl_maxbufsize and _ubc_upl_unmap. Body: one tail branch to upl_range_needed, directly before ubc_is_mapped, as native ubc_upl_range_needed."
+    },
+    {
+      "original": "0xfffffff00a75d23c",
+      "original_size": 96,
+      "original_sha256": "b514a484b98de32a17d4526e66e3b722352e743499be3ee02117cd0753df8f46",
+      "native_symbol": "_ubc_is_mapped",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5dc0, and apfs's GOT is ordered by imported symbol name, which puts it between _ubc_getsize and ubc_is_mapped_writable. Body: VREG vnode (v_type at +0x71 == 1) with ubc info (+0x78), the same shape as native ubc_is_mapped; first of the three ubc mapped tests, as natively."
+    },
+    {
+      "original": "0xfffffff00a75d29c",
+      "original_size": 88,
+      "original_sha256": "3854aa63326239f21ab9ced7589e05d9d9284374e1ab6b0896e7db966be2ab3a",
+      "native_symbol": "_ubc_is_mapped_writable",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5dc8, and apfs's GOT is ordered by imported symbol name, which puts it between ubc_is_mapped and _ubc_msync. Body: the same VREG/ubc info checks, second of the three ubc mapped tests, as native ubc_is_mapped_writable."
+    },
+    {
+      "original": "0xfffffff00a75d2f4",
+      "original_size": 88,
+      "original_sha256": "dd6b4e47c49fb51d44654df6db2cc4530107fd948acdba2608ce7a6a1b76a7f8",
+      "native_symbol": "_ubc_was_mapped_writable",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5e28, and apfs's GOT is ordered by imported symbol name, which puts it between _ubc_upl_unmap and _uio_addiov. Body: the same VREG/ubc info checks, third of the three ubc mapped tests, as native ubc_was_mapped_writable."
+    },
+    {
+      "original": "0xfffffff00a8ba2c4",
+      "original_size": 184,
+      "original_sha256": "1ec978e3bb9f43b4dfc7d3079ce129378fa96c079687e941c50ea597766c871e",
+      "native_symbol": "_os_pcpu_ref_init",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5b88, and apfs's GOT is ordered by imported symbol name, which puts it between _os_pcpu_ref_destroy and _os_pcpu_ref_kill. os_pcpu_ref_init is the only exported name there."
+    },
+    {
+      "original": "0xfffffff00a8ba590",
+      "original_size": 56,
+      "original_sha256": "bd6fac318b32c766fe189512880b79e5ce6508a91052b2502a82e4b715c579d3",
+      "native_symbol": "_os_pcpu_ref_retain_try",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5ba0, and apfs's GOT is ordered by imported symbol name, which puts it between os_pcpu_ref_release and _os_pcpu_ref_wait_for_death. Body: the current CPU's counter, a cas loop adding 4 while the live bit (bit 0) is set, returning that bit: a bool retain_try (os_pcpu_ref_retain returns nothing)."
+    },
+    {
+      "original": "0xfffffff00a8ba644",
+      "original_size": 56,
+      "original_sha256": "0fcc3a0e9dd776f6342f48fc7040a58d8f2f69b33a8cd9fcfc05ff1f34e2eab4",
+      "native_symbol": "_os_pcpu_ref_release",
+      "evidence": "m4-ios27 apfs import audit (2026-11-25), after m4-ios27-root4: com.apple.filesystems.apfs imports it through GOT slot 0xfffffff0080f5b98, and apfs's GOT is ordered by imported symbol name, which puts it between _os_pcpu_ref_kill and os_pcpu_ref_retain_try. Body: the current CPU's counter, ldaddl -4 while live, returning a count (0xfffffff while live): os_pcpu_ref_release (release_live returns nothing; it is the function at 0xfffffff00a8ba5c4)."
+    },
+    {
+      "original": "0xfffffff00a73705c",
+      "original_size": 124,
+      "original_sha256": "77c256c999f8118adb4731c9503bdf3c4c42880c9a866d342aca174202b807e0",
+      "native_symbol": "_check_trust_cache_runtime_for_uuid",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fae8; a kext GOT is ordered by imported name, which puts it between ___bzero and _code_signing_configuration. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 128; here it follows the matched trust_cache_runtime_init as in kern_trustcache.c and is the only native function there in that name range."
+    },
+    {
+      "original": "0xfffffff00a7382e8",
+      "original_size": 100,
+      "original_sha256": "7116ba9395ba01f9296f6694c312bed2ddee632ae3bf6682fcb33d467eec43dd",
+      "native_symbol": "_complete_security_boot_mode",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9faf8; a kext GOT is ordered by imported name, which puts it between _code_signing_configuration and _copyin. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 100; here same size, in kern_codesigning.c's developer-mode group after developer_mode_state."
+    },
+    {
+      "original": "0xfffffff00a760db4",
+      "original_size": 20,
+      "original_sha256": "2134a89dcd1a29dbc6d0c60a354c0ebf0f40848d73234eb6a476a6a32bc68b72",
+      "native_symbol": "_cs_blob_reset_cache",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fb18; a kext GOT is ordered by imported name, which puts it between _copyoutstr and _cs_entitlement_flags. It follows the matched ubc_cs_blob_revalidate as native cs_blob_reset_cache does (ubc_subr.c), the only native function at that place in that name range; body: atomic add of 2 to the blob generation count."
+    },
+    {
+      "original": "0xfffffff00a6bdcf0",
+      "original_size": 60,
+      "original_sha256": "c3655affb4b6340719620b41e759fe59fe186eec92d75c7164b1f89b3d861716",
+      "native_symbol": "_csblob_get_trust_level",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fbb0; a kext GOT is ordered by imported name, which puts it between _csblob_get_teamid and _csblob_get_validation_category. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 44; here it follows the matched csblob_get_auxiliary_info and reads the blob's monitor object (csb_csm_obj, discriminator 0xe82b); native, without a monitor, returns -1."
+    },
+    {
+      "original": "0xfffffff00a75b4ec",
+      "original_size": 172,
+      "original_sha256": "008ebe68ef3bc1ff4c8ae52f9894aed970fb168e80b373037abbb0cf51cfeb13",
+      "native_symbol": "_csblob_register_profile",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fbd8; a kext GOT is ordered by imported name, which puts it between _csblob_os_entitlements_set and _csblob_set_auxiliary_info. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 152; here 172 bytes, a two-argument (blob, profile) monitor registration."
+    },
+    {
+      "original": "0xfffffff00a738c7c",
+      "original_size": 256,
+      "original_sha256": "b66b98b8e64b6b710680be863019885fc272dd5651fb0fc403bacde7c193ad94",
+      "native_symbol": "_csm_resolve_os_entitlements_from_proc",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fc00; a kext GOT is ordered by imported name, which puts it between _csfg_get_teamid and _csproc_get_blob. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 240; here 256 bytes in kern_codesigning.c, starting with the monitor-enabled check."
+    },
+    {
+      "original": "0xfffffff00a7381f8",
+      "original_size": 64,
+      "original_sha256": "d4c2dfc723aa1286106b1d3ef007d264686a07a6d7bd6d9449b7e395e136facd",
+      "native_symbol": "_extended_research_mode_state",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI and sandbox import it through GOT slot 0xfffffff007e9fc60 (AMFI), 0xfffffff0080e5360 (sandbox); a kext GOT is ordered by imported name, which puts it between _developer_mode_state/_enable_developer_mode and _fg_get_vnode. It is the second of the research-mode state readers after the matched developer_mode_state, as natively; body: the same two global flag tests as native extended_research_mode_state."
+    },
+    {
+      "original": "0xfffffff00a7381b8",
+      "original_size": 64,
+      "original_sha256": "3f1fb5555d87eb4bd6cabe905c8d71818696cc13119ad8fc69b1b4eaf5852aef",
+      "native_symbol": "_research_mode_state",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e56a8; a kext GOT is ordered by imported name, which puts it between _read_frandom and _sbuf_cat. It is the first research-mode state reader after developer_mode_state, as natively; body: the same global flag tests as native research_mode_state."
+    },
+    {
+      "original": "0xfffffff00a73834c",
+      "original_size": 4,
+      "original_sha256": "788f1512f26f87f558ccda89030f23036527961be061f31e047ad5b93b8aafe2",
+      "native_symbol": "_garbage_collect_provisioning_profiles",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fc70; a kext GOT is ordered by imported name, which puts it between _fg_get_vnode and get_local_signing_public_key. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 8; here a 4-byte branch to the next function, after complete_security_boot_mode."
+    },
+    {
+      "original": "0xfffffff00a738b40",
+      "original_size": 84,
+      "original_sha256": "b64af74d5affeb337a9753adb58d15f241376464d846578f4fc9416f85f7d6fc",
+      "native_symbol": "_get_local_signing_public_key",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fc78; a kext GOT is ordered by imported name, which puts it between garbage_collect_provisioning_profiles and _get_lockdown_mode_state. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 84; here also 84 bytes, a monitor call returning the key."
+    },
+    {
+      "original": "0xfffffff00a6bf2e0",
+      "original_size": 8,
+      "original_sha256": "cb54949d467f73d9dcbdbcb28d5a644a4eec1b14f07f76f0b273836bd51115b8",
+      "native_symbol": "_launch_constraint_data_get_launch_type",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fd28; a kext GOT is ordered by imported name, which puts it between _kfree_type_var_impl and _lck_grp_alloc_init. Body: ldrb w0,[x0]; ret, identical to native launch_constraint_data_get_launch_type."
+    },
+    {
+      "original": "0xfffffff00a738aec",
+      "original_size": 8,
+      "original_sha256": "b58810f0892fcc5c8599bc2b7636773436bac2f30cb5ba97a6eec76dc5fd0489",
+      "native_symbol": "_match_compilation_service_cdhash_ext",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fdb0; a kext GOT is ordered by imported name, which puts it between _mach_msg_send_from_kernel_proper and _memchr. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 12; here the cdhash length at +0x40 passed to the matcher."
+    },
+    {
+      "original": "0xfffffff00a6fb900",
+      "original_size": 268,
+      "original_sha256": "c032845d08630a1b25d3ae771fe6543ec45cd17fde04015e6be614678262fe60",
+      "native_symbol": "_proc_getcdhash_with_length",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fe58; a kext GOT is ordered by imported name, which puts it between _proc_find_ident and proc_getexecutablevnode. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 248; here 268 bytes, after the matched proc_uniqueid_task by puniqueid, where native proc_getcdhash lies."
+    },
+    {
+      "original": "0xfffffff00a6fbfd0",
+      "original_size": 308,
+      "original_sha256": "5b44d5bc023b83c88baeb262111818d8652a8ae6b4861b20e538d0d5e1e866a5",
+      "native_symbol": "_proc_getexecutablevnode",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fe60; a kext GOT is ordered by imported name, which puts it between proc_getcdhash_with_length and _proc_isinitproc. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 288; here 308 bytes; takes the proc lock (casa) before the vnode reference, which the _noblock variant skips."
+    },
+    {
+      "original": "0xfffffff00a6fc104",
+      "original_size": 260,
+      "original_sha256": "7edabb1f862b45eba106fea02a0380cebdcc0191a10695da2044414aec93c020",
+      "native_symbol": "_proc_getexecutablevnode_noblock",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e55b0; a kext GOT is ordered by imported name, which puts it between _proc_get_syscall_filter_mask_size and _proc_is_rsr. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 240; here 260 bytes; compares the proc with the current one first, which skips the lock."
+    },
+    {
+      "original": "0xfffffff00a6fa5b0",
+      "original_size": 116,
+      "original_sha256": "e2d8dc3374c7e7800967ce835b6e96cbbfcbf2440d01113184698905e19b2ea0",
+      "native_symbol": "_proc_ppid",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI and sandbox import it through GOT slot 0xfffffff007e9fea0 (AMFI), 0xfffffff0080e5610 (sandbox); a kext GOT is ordered by imported name, which puts it between _proc_platform and _proc_rele. Body: -1 for NULL, proc_require (proc zone id 0x1a), then the 32-bit p_ppid at +0x20, as native proc_ppid."
+    },
+    {
+      "original": "0xfffffff00a7378d0",
+      "original_size": 124,
+      "original_sha256": "a68682fb74a4ae500175894584862a6eda479ba81bf38499060339b718758f83",
+      "native_symbol": "_query_trust_cache_for_rem_with_length",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fed8; a kext GOT is ordered by imported name, which puts it between _ptrauth_utils_sign_blob_generic and query_trust_cache_with_length. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 128; here 124 bytes after the matched load_legacy_trust_cache, starting with the cdhash NULL check."
+    },
+    {
+      "original": "0xfffffff00a737764",
+      "original_size": 180,
+      "original_sha256": "1edfeb3868c2fa4b39748a317834ee05d126938270ea4722f88056b4bcddd420",
+      "native_symbol": "_query_trust_cache_with_length",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fee0; a kext GOT is ordered by imported name, which puts it between query_trust_cache_for_rem_with_length and restricted_execution_mode_enable. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 184; here 180 bytes; starts by rejecting query types above 3 with error 4."
+    },
+    {
+      "original": "0xfffffff00a738238",
+      "original_size": 64,
+      "original_sha256": "9426ddbedfc8724e51ed873f84235ebed01872154c1e5ab752647c07bc2807e0",
+      "native_symbol": "_restricted_execution_mode_enable",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9fee8; a kext GOT is ordered by imported name, which puts it between query_trust_cache_with_length and restricted_execution_mode_state. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 64; here also 64 bytes."
+    },
+    {
+      "original": "0xfffffff00a738278",
+      "original_size": 40,
+      "original_sha256": "fe4bb7e84d9bebae59e200ff1638f7efcb9580e72e1af7088306a26526372d0b",
+      "native_symbol": "_restricted_execution_mode_state",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI and sandbox import it through GOT slot 0xfffffff007e9fef0 (AMFI), 0xfffffff0080e56b0 (sandbox); a kext GOT is ordered by imported name, which puts it between restricted_execution_mode_enable and _scnprintf/_sbuf_cat. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 44; here 40 bytes."
+    },
+    {
+      "original": "0xfffffff00a738a70",
+      "original_size": 8,
+      "original_sha256": "2967d9f304f0a5b51192ab1e82f8a8f49b0f3b31b26263e9d864dda096b6ee3b",
+      "native_symbol": "_set_compilation_service_cdhash_ext",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9ff00; a kext GOT is ordered by imported name, which puts it between _scnprintf and set_local_signing_public_key. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 12; here the cdhash length at +0x40 passed to the setter."
+    },
+    {
+      "original": "0xfffffff00a738af4",
+      "original_size": 76,
+      "original_sha256": "add191cb66f7d55f4998eb729f8ea7b2fcfe170b945d1d2bf4d1aa3be27cf3fa",
+      "native_symbol": "_set_local_signing_public_key",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9ff08; a kext GOT is ordered by imported name, which puts it between set_compilation_service_cdhash_ext and _snprintf. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 76; here also 76 bytes."
+    },
+    {
+      "original": "0xfffffff00a738b94",
+      "original_size": 80,
+      "original_sha256": "7fa800b84890f7a14c88e888feec3546730b8a9bc6ce9d87425b664c5efd84a0",
+      "native_symbol": "_unrestrict_local_signing_cdhash_ext",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9ff80; a kext GOT is ordered by imported name, which puts it between _unload_trust_cache and update_csm_device_state. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 80; here also 80 bytes, reading the cdhash length at +0x40."
+    },
+    {
+      "original": "0xfffffff00a7382a0",
+      "original_size": 72,
+      "original_sha256": "e1666231f6a985355c90d36abca796c142a510da259747c50bde795a364023cb",
+      "native_symbol": "_update_csm_device_state",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. AMFI import it through GOT slot 0xfffffff007e9ff88; a kext GOT is ordered by imported name, which puts it between unrestrict_local_signing_cdhash_ext and _vfs_context_create. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 72; here also 72 bytes."
+    },
+    {
+      "original": "0xfffffff00a702064",
+      "original_size": 256,
+      "original_sha256": "80e59f99004cb00f922e94ba33d82bceaba8541ecac6cbc88b8725cab0e454f1",
+      "native_symbol": "_proc_get_syscall_filter_mask",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e55a0; a kext GOT is ordered by imported name, which puts it between _proc_find_ident_validated and _proc_get_syscall_filter_mask_size. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 236; here the same switch on which = 2 and 1 as native."
+    },
+    {
+      "original": "0xfffffff00a6faef0",
+      "original_size": 428,
+      "original_sha256": "f513d039aeeace44ab50af85d4d4da138c5634b61d86a20a42cf0cb2bec41e39",
+      "native_symbol": "_proc_parent",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e55e0; a kext GOT is ordered by imported name, which puts it between _proc_original_ppid and _proc_persona_get. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 368; here 428 bytes."
+    },
+    {
+      "original": "0xfffffff00a701ab4",
+      "original_size": 8,
+      "original_sha256": "a2e28d6b3f73d0b0251bc7d259573fb064536ce8240cdf9c1eb3c614e9c5fd54",
+      "native_symbol": "_proc_pgrpid",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e55f0; a kext GOT is ordered by imported name, which puts it between _proc_persona_get and _proc_pid. Body: ldr w0,[x0,#0x24]; ret, identical to native proc_pgrpid, as the iOS 26 fixture binds."
+    },
+    {
+      "original": "0xfffffff00a7023d4",
+      "original_size": 60,
+      "original_sha256": "884c74014538911555cb91d346006b6ee7fbcd11b5961f173e900eb278625132",
+      "native_symbol": "_proc_set_filter_message_flag",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e5638; a kext GOT is ordered by imported name, which puts it between _proc_selfpid and _proc_set_sandbox_info_callbacks. It is the only native function there in that name range; body: NULL check, then the proc's task (proc + 0x768 when it has one) as native proc_set_filter_message_flag."
+    },
+    {
+      "original": "0xfffffff00a799fa0",
+      "original_size": 304,
+      "original_sha256": "fe5f78578b37f03eeb30bd809676e26112e0534376b87da267d2a889d5c9e768",
+      "native_symbol": "_sock_getsockname",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e5700; a kext GOT is ordered by imported name, which puts it between _snprintf and _sock_gettype. Of the two candidates it calls pr_usrreqs+0xa0 (pru_sockaddr), as native sock_getsockname; sock_getpeername calls +0x68. The iOS 26 fixture binds the same name."
+    },
+    {
+      "original": "0xfffffff00a23bb0c",
+      "original_size": 8,
+      "original_sha256": "4ff8a41cf6e76de52072073d56b34b20d5c51498c580a61b7843bb0f8c9b9a05",
+      "native_symbol": "_task_is_privileged",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. sandbox import it through GOT slot 0xfffffff0080e5780; a kext GOT is ordered by imported name, which puts it between _kernel_sysctlbyname and _thread_tid. Body: ldrb w0,[x0,#0x668]; ret, after the matched init_task_ledgers, as the iOS 26 fixture's task_is_privileged."
+    },
+    {
+      "original": "0xfffffff00a320344",
+      "original_size": 232,
+      "original_sha256": "b76fc3733d3ff52397d81aa9ff9c35d6dc410c2c9fa1b1577702f3208475ea2c",
+      "native_symbol": "_mach_vm_behavior_set",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. com.apple.kec.pthread import it through GOT slot 0xfffffff007ca4540; a kext GOT is ordered by imported name, which puts it between _mach_vm_allocate and _mach_vm_deallocate. It lies after the matched vm_wire where native mach_vm_behavior_set lies; body: KERN_INVALID_ARGUMENT for a NULL map or a behavior above 12."
+    },
+    {
+      "original": "0xfffffff00aa3496c",
+      "original_size": 56,
+      "original_sha256": "6aed8e97448b4aebd8c05c27d87c36f4174966aca42fd69adabf5499123a96ea",
+      "native_symbol": "_pmap_claim_reserved_ppl_page",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. com.apple.kec.corecrypto import it through GOT slot 0xfffffff008102c10; a kext GOT is ordered by imported name, which puts it between _panic_active and pmap_free_reserved_ppl_page. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 56; here also 56 bytes after pmap_ce_free_acceleration_buffer, panicking 'function not supported'."
+    },
+    {
+      "original": "0xfffffff00aa349a4",
+      "original_size": 56,
+      "original_sha256": "59bf0a4eef7163f77cca655bad0a2e20a574fdf7b8426bd89c72cd5033d13e0b",
+      "native_symbol": "_pmap_free_reserved_ppl_page",
+      "evidence": "m4-ios27-root5 import audit (2026-11-25): the AMFI exec path (com.apple.driver.AppleMobileFileIntegrity panicked calling an unmapped kernel function while launchd was loaded) and the other early security kexts. com.apple.kec.corecrypto import it through GOT slot 0xfffffff008102c18; a kext GOT is ordered by imported name, which puts it between pmap_claim_reserved_ppl_page and _thread_affinity_is_supported. The iOS 26 fixture (kits/XnuPrelink/fixtures/fileset-24A446-symbols.json) binds the same name, original size 56; here the next 56-byte function, the same panic."
+    },
+    {
+      "original": "0xfffffff00a9917e4",
+      "original_size": 660,
+      "original_sha256": "751b1c63d82771b3ad1ce489d01e55664ed13ed515fe641dcb66887fd08b51fc",
+      "native_symbol": "__ZN10IOReporter16updateAllReportsEP5OSSetP19IOReportChannelListjPvS4_",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. CoreAnalyticsFamily, ApplePMGR, AppleIISController and IOAudio2Family import it (GOT slot 0xfffffff007f700d0 (CoreAnalyticsFamily)); a kext GOT is ordered by imported name, which puts it between IOReporter::addChannel and IOReporter::configureAllReports. It follows the matched IOReporter::configureReport; 660 bytes with the six-register frame of native IOReporter::updateAllReports, the same size as the iOS 26 fixture's record for that name."
+    },
+    {
+      "original": "0xfffffff00a935540",
+      "original_size": 32,
+      "original_sha256": "e7cbd86e8fed35973d75255ac067c79162e966b133e27d912a0fd30c53e3f9ed",
+      "native_symbol": "__ZN13IOEventSource19signalWorkAvailableEv",
+      "evidence": "IOEventSource's gate helpers each load workLoop (+0x30) and tail-call one IOWorkLoop vtable slot with an authenticated pointer whose discriminator is the ptrauth string discriminator of the method's mangled name (SipHash-2-4, clang's key), so the discriminator names the method: here 0xd0 with 0xedeb, _ZN10IOWorkLoop19signalWorkAvailableEv; native IOWorkLoop has that method in the same slot. m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. CoreAnalyticsFamily and AppleARMPlatform import it (GOT slot 0xfffffff007f70138 (CoreAnalyticsFamily)); a kext GOT is ordered by imported name, which puts it between IOCommandGate::commandGate and IOEventSource::IOEventSource. "
+    },
+    {
+      "original": "0xfffffff00a8c8850",
+      "original_size": 288,
+      "original_sha256": "05679b5d7ceade198f3df7d465e190b2ebc51bf63ff8c7fc450ba5cc9a3d0e6f",
+      "native_symbol": "__ZN9IOService12Start_InvokeE5IORPCP15OSMetaClassBasePFiS2_PS_E",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. IOStorageFamily import it (GOT slot 0xfffffff00806b3f0); a kext GOT is ordered by imported name, which puts it between Stop_Invoke and IOService::serviceMatching. Of the two 288-byte IORPC invoke helpers after the matched IOService::_Dispatch, this is the first, as Start_Invoke precedes Stop_Invoke natively; by name it takes the second GOT slot (12Start sorts after 11Stop). The iOS 26 fixture has both at 284 bytes."
+    },
+    {
+      "original": "0xfffffff00a8c8970",
+      "original_size": 288,
+      "original_sha256": "5bec6f9098c3bfed1d53471e5dd0c5963961237fabf19dbf70ee6a1992aff928",
+      "native_symbol": "__ZN9IOService11Stop_InvokeE5IORPCP15OSMetaClassBasePFiS2_PS_E",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. IOStorageFamily import it (GOT slot 0xfffffff00806b3e8); a kext GOT is ordered by imported name, which puts it between OSSymbol::withCString and Start_Invoke. The second of the two 288-byte IORPC invoke helpers after IOService::_Dispatch, as Stop_Invoke follows Start_Invoke natively."
+    },
+    {
+      "original": "0xfffffff00a24a580",
+      "original_size": 140,
+      "original_sha256": "0d671cebff87b51906e95f5eedeb42494fb46c90a1fd84ee21cc4178ad31b6f4",
+      "native_symbol": "_task_reference_external",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. IOReportFamily import it (GOT slot 0xfffffff00804d740); a kext GOT is ordered by imported name, which puts it between _task_deallocate and _thread_call_allocate_with_options. It follows the matched task_deallocate_grp; body: NULL check, then the proc in front of the task (task - 0x768) checked against the proc zone, as the iOS 26 fixture's task_reference_external (144 bytes; 140 here)."
+    },
+    {
+      "original": "0xfffffff00a954990",
+      "original_size": 40,
+      "original_sha256": "3259143c0ca68f120240f1c75e788021c550eeba5d71edc8f28c378bdf6038e7",
+      "native_symbol": "__ZN18IOMemoryDescriptor18getPhysicalAddressEv",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. IOCryptoAcceleratorFamily, ApplePMGR and IODARTFamily import it (GOT slot 0xfffffff007fef508 (IOCryptoAcceleratorFamily)); a kext GOT is ordered by imported name, which puts it between IOMemoryDescriptor::withAddressRange/getMapperOptions and IOBufferMemoryDescriptor::withOptions. It follows the matched IOMemoryDescriptor::getMapperOptions; body: getPhysicalSegment(0, NULL, 0) through vtable slot 0x98, the same call as native IOMemoryDescriptor::getPhysicalAddress (with PAC)."
+    },
+    {
+      "original": "0xfffffff00a95465c",
+      "original_size": 40,
+      "original_sha256": "0d4601a9f23bd479a717defddc3d2bf2056f20f328b84bcc89549a91d201cc32",
+      "native_symbol": "__ZN11IOMemoryMap18getPhysicalAddressEv",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. ApplePMGR and AppleM2ScalerCSCDriver import it (GOT slot 0xfffffff007ebfdc8 (ApplePMGR)); a kext GOT is ordered by imported name, which puts it between IOWorkLoop::workLoop and OSMetaClass::OSMetaClass. It follows the matched IOMemoryMap constructor; body: getPhysicalSegment(0, NULL, 0) through vtable slot 0x80, the same call as native IOMemoryMap::getPhysicalAddress."
+    },
+    {
+      "original": "0xfffffff00a36cda0",
+      "original_size": 68,
+      "original_sha256": "7c9cea25b10f7112ba141c612b40399465a498a12cbf65d66fe3c66b2bbb370a",
+      "native_symbol": "_ml_stack_remaining",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. IOCryptoAcceleratorFamily import it (GOT slot 0xfffffff007fef5b0); a kext GOT is ordered by imported name, which puts it between _microtime and _panic. It follows the matched ml_at_interrupt_context; body: the current thread's kernel stack (+0x18 of its machine state) minus 16 KiB compared with sp, as native ml_stack_remaining."
+    },
+    {
+      "original": "0xfffffff00a229634",
+      "original_size": 880,
+      "original_sha256": "01818f355ec1dc4338c8c9679a770b7d7bbbc1d517ef3d0d4563d29bef282040",
+      "native_symbol": "_sched_disable_acc_rail",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. ApplePMGR import it (GOT slot 0xfffffff007ec00b8); a kext GOT is ordered by imported name, which puts it between _panic and _sched_enable_acc_rail. It follows the matched sched_enable_acc_rail; 880 bytes, the counterpart of the enable path."
+    },
+    {
+      "original": "0xfffffff00a3664d8",
+      "original_size": 12,
+      "original_sha256": "bd085295938b3c104133bdeb0c32885236e501daf363092a841c7fe9cdb8e75b",
+      "native_symbol": "_cpu_number",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. AppleARMWatchdogTimer import it (GOT slot 0xfffffff007d016c8); a kext GOT is ordered by imported name, which puts it between _cpu_immediate_xcall and cpu_to_processor. Body: the 16-bit cpu number from the current CPU data (tpidr_el1 +0x1a8), as native cpu_number."
+    },
+    {
+      "original": "0xfffffff00a3664a4",
+      "original_size": 52,
+      "original_sha256": "5bb0b7cdef55b56ff31061c4834417f2a71a86ceff9f96a6599d2b8464a365e1",
+      "native_symbol": "_cpu_to_processor",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. AppleARMWatchdogTimer import it (GOT slot 0xfffffff007d016d0); a kext GOT is ordered by imported name, which puts it between cpu_number and _cpu_xcall. Body: indexes the CPU data entries by cpu (16-byte stride) and returns its processor, as native cpu_to_processor and the iOS 26 fixture's record."
+    },
+    {
+      "original": "0xfffffff00a2116a0",
+      "original_size": 628,
+      "original_sha256": "cd262e4d76dcd7dad12bb6d81b6fe0182c6d8aa7443ddd2b4cc057cd6bb5c60e",
+      "native_symbol": "_processor_info",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25): CoreAnalyticsFamily panicked calling an unmapped kernel function after launchd's exec, so every remaining unmapped import in the emitter report (kernel/kernel.json 'stubbed') was reviewed. AppleARMWatchdogTimer import it (GOT slot 0xfffffff007d01758); a kext GOT is ordered by imported name, which puts it between _printf and _socd_client_trace. It follows the matched processor_init, where native processor_info lies (osfmk/kern/processor.c); NULL check of the processor first, as native."
+    },
+    {
+      "original": "0xfffffff00a935560",
+      "original_size": 32,
+      "original_sha256": "6dbf50e55a6aa15c0ee226e84ea80b5d335b5a654595b7b4890bb387aad39587",
+      "native_symbol": "__ZN13IOEventSource8openGateEv",
+      "evidence": "IOEventSource's gate helpers each load workLoop (+0x30) and tail-call one IOWorkLoop vtable slot with an authenticated pointer whose discriminator is the ptrauth string discriminator of the method's mangled name (SipHash-2-4, clang's key), so the discriminator names the method: here 0xd8 with 0x1ba6, _ZN10IOWorkLoop8openGateEv; native IOWorkLoop has that method in the same slot. m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOAVFamily and IOHIDFamily import it (GOT slot 0xfffffff008020c10 (IOHIDFamily)); a kext GOT is ordered by imported name, which puts it between IOCommandGate::runActionBlock and IOEventSource::IOEventSource. "
+    },
+    {
+      "original": "0xfffffff00a935580",
+      "original_size": 32,
+      "original_sha256": "7a54f0432a09546afadd594113618f4c87da166daedee7dfaf444a7f2cc636f3",
+      "native_symbol": "__ZN13IOEventSource9closeGateEv",
+      "evidence": "IOEventSource's gate helpers each load workLoop (+0x30) and tail-call one IOWorkLoop vtable slot with an authenticated pointer whose discriminator is the ptrauth string discriminator of the method's mangled name (SipHash-2-4, clang's key), so the discriminator names the method: here 0xe0 with 0x3946, _ZN10IOWorkLoop9closeGateEv; native IOWorkLoop has that method in the same slot. m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOAVFamily and IOHIDFamily import it (GOT slot 0xfffffff008020c18 (IOHIDFamily)); a kext GOT is ordered by imported name, which puts it between IOCommandGate::runActionBlock and IOEventSource::IOEventSource. "
+    },
+    {
+      "original": "0xfffffff00a9355c0",
+      "original_size": 32,
+      "original_sha256": "355f1b20f3b3ea588ff97067192b81cf6908532e9d79af5ec7b6211535557e59",
+      "native_symbol": "__ZN13IOEventSource9sleepGateEPvj",
+      "evidence": "IOEventSource's gate helpers each load workLoop (+0x30) and tail-call one IOWorkLoop vtable slot with an authenticated pointer whose discriminator is the ptrauth string discriminator of the method's mangled name (SipHash-2-4, clang's key), so the discriminator names the method: here 0xf0 with 0xa662, _ZN10IOWorkLoop9sleepGateEPvj; native IOWorkLoop has that method in the same slot. m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform import it (GOT slot 0xfffffff007cff700); a kext GOT is ordered by imported name, which puts it between IOCommandPool::withWorkLoop and IOEventSource::IOEventSource. "
+    },
+    {
+      "original": "0xfffffff00a9355e0",
+      "original_size": 40,
+      "original_sha256": "9a8439dc1df624171b2d67ef8f776dd9949a363ca0cebc74a2380646525f85c0",
+      "native_symbol": "__ZN13IOEventSource9sleepGateEPvyj",
+      "evidence": "IOEventSource's gate helpers each load workLoop (+0x30) and tail-call one IOWorkLoop vtable slot with an authenticated pointer whose discriminator is the ptrauth string discriminator of the method's mangled name (SipHash-2-4, clang's key), so the discriminator names the method: here 0x110 with 0x3b96, _ZN10IOWorkLoop9sleepGateEPvyj; native IOWorkLoop has that method in the same slot. m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOAVFamily import it (GOT slot its slot); a kext GOT is ordered by imported name, which puts it between IOCommandPool::withWorkLoop and IOEventSource::IOEventSource. "
+    },
+    {
+      "original": "0xfffffff00a935608",
+      "original_size": 32,
+      "original_sha256": "f2ce2b72585ae5618ee3a022f3245e6080c225c94fab344170ab98f6a29e5d20",
+      "native_symbol": "__ZN13IOEventSource10wakeupGateEPvb",
+      "evidence": "IOEventSource's gate helpers each load workLoop (+0x30) and tail-call one IOWorkLoop vtable slot with an authenticated pointer whose discriminator is the ptrauth string discriminator of the method's mangled name (SipHash-2-4, clang's key), so the discriminator names the method: here 0xf8 with 0x0dec, _ZN10IOWorkLoop10wakeupGateEPvb; native IOWorkLoop has that method in the same slot. m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform and IOAVFamily import it (GOT slot 0xfffffff007cff6f0 (AppleARMPlatform)); a kext GOT is ordered by imported name, which puts it between IOCommandPool::withWorkLoop and IOEventSource::IOEventSource. "
+    },
+    {
+      "original": "0xfffffff00a98da28",
+      "original_size": 420,
+      "original_sha256": "cd122fe2cffbbf546b5778939b44a49fead4d17ff04e12179b76bc80bf507d2b",
+      "native_symbol": "_IOCircularDataQueueEnqueue",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOHIDFamily import it (GOT slot 0xfffffff008020a58); a kext GOT is ordered by imported name, which puts it between _IOCircularDataQueueDestroy and _IOFreeData. It follows the matched IOCircularDataQueueCopyMemoryDescriptor; 420 bytes, the iOS 26 fixture's IOCircularDataQueueEnqueue is 400."
+    },
+    {
+      "original": "0xfffffff00a8b03b0",
+      "original_size": 156,
+      "original_sha256": "29bf15f4a980ada816e4fe4796068d5ecd36d764f347e7ef7d6a96d46a264dc1",
+      "native_symbol": "__ZN11OSSerialize10setIndexedEb",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOHIDFamily import it (GOT slot 0xfffffff008020b60); a kext GOT is ordered by imported name, which puts it between OSMetaClass::~OSMetaClass and OSSerialize::withCapacity. It follows the matched OSSerialize::binaryWithCapacity; 156 bytes, the same as the iOS 26 fixture's OSSerialize::setIndexed."
+    },
+    {
+      "original": "0xfffffff00a870f78",
+      "original_size": 40,
+      "original_sha256": "cde9f18073098046841fac59413e236b8c7a4f07344c83229a58c4b963abd96a",
+      "native_symbol": "__ZN7OSArray9setObjectERK11OSSharedPtrIK15OSMetaClassBaseE",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOGPUFamily, IOHIDFamily and IOSurface import it (GOT slot 0xfffffff008020d60 (IOHIDFamily)); a kext GOT is ordered by imported name, which puts it between OSArray::withCapacity and OSArray::withArray. Body: index = count (+0x14), object = the shared pointer's raw pointer, then vtable slot 0xf0 with discriminator 0x354b, the ptrauth discriminator of _ZN7OSArray9setObjectEjPK15OSMetaClassBase: setObject(count, obj), which is OSArray::setObject(const OSSharedPtr &)."
+    },
+    {
+      "original": "0xfffffff00a8a855c",
+      "original_size": 32,
+      "original_sha256": "03597a65ddfd5098aa5676919ec7dae0d0624d6c78658e6ce2f4de2b08da6253",
+      "native_symbol": "__ZN5OSSet9setObjectERK11OSSharedPtrIK15OSMetaClassBaseE",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOGPUFamily and IOSurface import it (GOT slot 0xfffffff008073280 (IOSurface)); a kext GOT is ordered by imported name, which puts it between OSSet::withSet and OSData::withBytes. Body: the shared pointer's raw pointer, then vtable slot 0xf0 with discriminator 0x5467 = _ZN5OSSet9setObjectEPK15OSMetaClassBase, as native OSSet::setObject(const OSSharedPtr &)."
+    },
+    {
+      "original": "0xfffffff00a8c8e88",
+      "original_size": 276,
+      "original_sha256": "fc854d85be1ef5b4deba857551798258e9c35d19f28b33014633354e4d1e4eb1",
+      "native_symbol": "__ZN9IOService21SearchProperty_InvokeE5IORPCP15OSMetaClassBasePFiS2_PKcS4_yPP8OSObjectE",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOHIDFamily import it (GOT slot 0xfffffff008020df8); a kext GOT is ordered by imported name, which puts it between IOService::getMatchingServices and IOService::addMatchingNotification. An IORPC invoke helper (kIOReturnBadArgument 0xe00002bf first) after the matched IOService::SetName_Invoke; of the native invoke helpers in that name range it is the size of SearchProperty_Invoke (276 here, 280 natively), the one with the most arguments."
+    },
+    {
+      "original": "0xfffffff00a2769a8",
+      "original_size": 12,
+      "original_sha256": "acaf6bfba8e9050c18e42f30617bbae0210e2d0e24db2142deb8f01685e09c12",
+      "native_symbol": "_task_is_app_suspended",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOHIDFamily import it (GOT slot 0xfffffff008020f60); a kext GOT is ordered by imported name, which puts it between _task_deallocate and task_reference_external. Body: bit 0 of a task byte (+0x3f2); of the native task_* exports in that name range only task_is_app_suspended has that body (its byte at +0x5a9)."
+    },
+    {
+      "original": "0xfffffff00a991a78",
+      "original_size": 304,
+      "original_sha256": "2835d8c704f3dca96c98108fd087fd64af7cb90d0906f22b957d219f1002502a",
+      "native_symbol": "__ZN10IOReporter12updateReportEP19IOReportChannelListjPvS2_",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform import it (GOT slot 0xfffffff007cff630); a kext GOT is ordered by imported name, which puts it between IOReporter::addChannel and IOReporter::configureReport. 304 bytes, the same as the iOS 26 fixture's IOReporter::updateReport."
+    },
+    {
+      "original": "0xfffffff00a1ea70c",
+      "original_size": 100,
+      "original_sha256": "78d58ef1c0374f048866a135e9b2cc67ee5b5461bef2e4c03c387262cc72a22e",
+      "native_symbol": "_kdp_register_callout",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform import it (GOT slot 0xfffffff007cffa28); a kext GOT is ordered by imported name, which puts it between _current_task and _kernel_debug. 100 bytes after the matched Debugger, the same as the iOS 26 fixture's kdp_register_callout."
+    },
+    {
+      "original": "0xfffffff00a365374",
+      "original_size": 356,
+      "original_sha256": "cabac3136a1bcced2d4a79eaa3d3f164edbf6865e1e26a43704cdf1273a6bfa8",
+      "native_symbol": "_ml_arm_sleep",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform import it (GOT slot 0xfffffff007cffa60); a kext GOT is ordered by imported name, which puts it between _memset and _ml_cpu_init_completed. Body: the same 'SUSP' (0x50535553) marker and per-CPU state as native ml_arm_sleep."
+    },
+    {
+      "original": "0xfffffff00a36d384",
+      "original_size": 56,
+      "original_sha256": "44071423d7024e667e9b0f9c799a42aaac7f2c8ec6ab4d59debccee03eb6d38b",
+      "native_symbol": "_ml_cpu_signal",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform import it (GOT slot 0xfffffff007cffa70); a kext GOT is ordered by imported name, which puts it between _ml_cpu_init_completed and _ml_get_boot_cpu_number. Body: compares the target's MPIDR cluster with this CPU's and writes the IPI register S3_5_C15_C0_0 (or _1), as the iOS 26 fixture's ml_cpu_signal (60 bytes; 56 here)."
+    },
+    {
+      "original": "0xfffffff00a3664e4",
+      "original_size": 12,
+      "original_sha256": "80d8b3fb1dec6f181a1467a885ef70d9b10f89e5dc84ce4435d721237430c424",
+      "native_symbol": "_ml_get_wake_timebase",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform import it (GOT slot 0xfffffff007cffaa8); a kext GOT is ordered by imported name, which puts it between _ml_get_max_cpu_number and _ml_processor_register. Body: returns one 64-bit global, as native ml_get_wake_timebase."
+    },
+    {
+      "original": "0xfffffff00a9e1cb4",
+      "original_size": 64,
+      "original_sha256": "13f87f822c76b3ca43ad74f325c37dea60bc865ae16e2fd2bca05f39f62d6b66",
+      "native_symbol": "_registerPrioritySleepWakeInterest",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. AppleARMPlatform and IOGPUFamily import it (GOT slot 0xfffffff007cffb00 (AppleARMPlatform)); a kext GOT is ordered by imported name, which puts it between _processor_start and _snprintf. Body: gRootDomain->registerInterest(gIOPriorityPowerStateInterest, ...) (the data map pairs the symbol it loads, 0xfffffff00ad5c440, with gIOPriorityPowerStateInterest), as native registerPrioritySleepWakeInterest; registerSleepWakeInterest loads gIOGeneralInterest."
+    },
+    {
+      "original": "0xfffffff00a36d5bc",
+      "original_size": 8,
+      "original_sha256": "60af1bf1add726603c59774b8e133b14246e3c45151b2009c733eb008a59f7e2",
+      "native_symbol": "_OSSynchronizeIO",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOAVFamily, IOGPUFamily and IOSurface import it (GOT slot 0xfffffff007ffbdd8 (IOGPUFamily)); a kext GOT is ordered by imported name, which puts it between _OSObject_typed_operator_new and _PE_i_can_has_debugger. Body: dsb sy; ret, as the iOS 26 fixture's OSSynchronizeIO."
+    },
+    {
+      "original": "0xfffffff00a953b3c",
+      "original_size": 56,
+      "original_sha256": "db92cf543a6e4bc532172950c5689c7d4deac695c95da326e50840b0142e51ef",
+      "native_symbol": "__ZN18IOMemoryDescriptor15getDescriptorIDEv",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOGPUFamily and IOSurface import it (GOT slot 0xfffffff008073210 (IOSurface)); a kext GOT is ordered by imported name, which puts it between IOMemoryDescriptor::getPageCounts and IOMemoryDescriptor::withAddressRange. 56 bytes: calls setDescriptorID, then returns reserved->descriptorID, as the iOS 26 fixture's record."
+    },
+    {
+      "original": "0xfffffff00a953b2c",
+      "original_size": 16,
+      "original_sha256": "79c5aeb8628e8b279b1d5c90ba5d3f938c810a0671b42caea419b3ec7ed52773",
+      "native_symbol": "__ZN18IOMemoryDescriptor10setContextEP8OSObject",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOSurface import it (GOT slot 0xfffffff0080731f8); a kext GOT is ordered by imported name, which puts it between IOUserClient2022::~IOUserClient2022 and IOMemoryDescriptor::setOwnership. Body: tail call to setContext(const OSSymbol *, OSObject *) with a fixed symbol, as the iOS 26 fixture's record."
+    },
+    {
+      "original": "0xfffffff00a2f3074",
+      "original_size": 56,
+      "original_sha256": "5495730cedd78d283385a9824d476b35d81400f52740c8e91ac05b8de05a36f8",
+      "native_symbol": "_mach_vm_wire_level_monitor",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOGPUFamily import it (GOT slot 0xfffffff007ffc278); a kext GOT is ordered by imported name, which puts it between _mach_vm_region and _memcpy. It follows the matched vm_pressure_thread; body: the same requested-pages check against the wire limit as native mach_vm_wire_level_monitor."
+    },
+    {
+      "original": "0xfffffff00a2ba7d4",
+      "original_size": 144,
+      "original_sha256": "38200dd1fac88435c7eabb218af1f81af6932bd5f343f1c24ea5316c3c399321",
+      "native_symbol": "_vm_kernel_addrhide",
+      "evidence": "m4-ios27-root8 import audit (2026-11-25), the remaining unmapped imports of the emitter report. IOGPUFamily and IOSurface import it (GOT slot 0xfffffff007ffc378 (IOGPUFamily)); a kext GOT is ordered by imported name, which puts it between _uio_reset and _vm_map_page_size. It follows the matched vm_kernel_addrhash; 144 bytes, the iOS 26 fixture's vm_kernel_addrhide is 140."
+    },
+    {
+      "original": "0xfffffff00a739468",
+      "original_size": 120,
+      "original_sha256": "ca76636479584f32cd86f666a91c7094f45c883b66513ba2b65724645d2dd94c",
+      "native_symbol": "_unixnu_image4_txm_object",
+      "evidence": "m4-ios27-root12 (2026-11-25): Image4 (com.apple.security.Image4) imports it, GOT slot 0xfffffff0080d1a58, between _image4_v2_interface_register and _lck_grp_alloc_init. 24B156's kernel implements it as a TXM call (selector 0x34, three arguments); xnu-12377 has no counterpart (its kernel_image4_* are the older API, which the GOT's name order rules out), so it is paired with the board's stand-in in package/Sdm845FilesetStubs.cpp, which answers ENOTSUP: this kernel has no code signing monitor. Image4's start calls it once per object and ignores the result, then uncorks AppleImage4's userspace callers."
+    },
+    {
+      "original": "0xfffffff00a7394e0",
+      "original_size": 108,
+      "original_sha256": "6f9eb4c437ed6813792cba6185fce066eef6147200e9efcb1851dd57bb829405",
+      "native_symbol": "_unixnu_image4_txm_index",
+      "evidence": "m4-ios27-root12 (2026-11-25): Image4 (com.apple.security.Image4) imports it, GOT slot 0xfffffff0080d1a50, between _image4_v2_interface_register and _lck_grp_alloc_init. 24B156's kernel implements it as a TXM call (selector 0x35, one argument); xnu-12377 has no counterpart (its kernel_image4_* are the older API, which the GOT's name order rules out), so it is paired with the board's stand-in in package/Sdm845FilesetStubs.cpp, which answers ENOTSUP: this kernel has no code signing monitor. An Image4UserClient method calls it and ignores the result."
+    },
+    {
+      "original": "0xfffffff00a73954c",
+      "original_size": 28,
+      "original_sha256": "c7ade9a12cae1570a6c914af011d2d07a4ba808332b8db1a8787ffa76149da6f",
+      "native_symbol": "_unixnu_image4_txm_supplemental_root",
+      "evidence": "m4-ios27-root12 (2026-11-25): Image4 (com.apple.security.Image4) imports it, GOT slot 0xfffffff0080d1a40, between _image4_v2_interface_register and _lck_grp_alloc_init. 24B156's kernel implements it as a TXM call (four non-NULL pointer arguments); xnu-12377 has no counterpart (its kernel_image4_* are the older API, which the GOT's name order rules out), so it is paired with the board's stand-in in package/Sdm845FilesetStubs.cpp, which answers ENOTSUP: this kernel has no code signing monitor. Image4UserClient::objectLoad (set-supplemental-root), only when code_signing_configuration reports a monitor."
+    },
+    {
+      "original": "0xfffffff00a739568",
+      "original_size": 20,
+      "original_sha256": "507048440cb8ea813b3b08b0114d90ec1174a95c35f3055bfa6a9e69715c29f6",
+      "native_symbol": "_unixnu_image4_txm_local_policy",
+      "evidence": "m4-ios27-root12 (2026-11-25): Image4 (com.apple.security.Image4) imports it, GOT slot 0xfffffff0080d1a48, between _image4_v2_interface_register and _lck_grp_alloc_init. 24B156's kernel implements it as a TXM call (two non-NULL pointer arguments); xnu-12377 has no counterpart (its kernel_image4_* are the older API, which the GOT's name order rules out), so it is paired with the board's stand-in in package/Sdm845FilesetStubs.cpp, which answers ENOTSUP: this kernel has no code signing monitor. Image4UserClient::objectLoad (set-local-policy), only when code_signing_configuration reports a monitor."
+    },
+    {
+      "original": "0xfffffff00a732c48",
+      "original_size": 12,
+      "original_sha256": "6971ef8701ef8f27287007b89d290ddcbb01d1db04ba83bd0c2bb22f737c7c11",
+      "native_symbol": "_mbuf_data",
+      "evidence": "m4-ios27-root75 (2026-11-27): com.apple.driver.AppleUSBDeviceMux panicked (\"original component called an unmapped kernel function from 0xfffffff009480e50\") right after kMessageInterfaceWasActivated, at its first packet: mbuf_allocpacket, then this. Not the panic's call but in AppleUSBDeviceMux's imports, unmatched. It lies in the kpi_mbuf group after _sysctl_mib_init and before the matched _mbuf_len, where the native kernel has _mbuf_data (then _mbuf_data_len, _mbuf_len). It returns m_data (+0x10), as the native one does (which adds its bounds check)."
+    },
+    {
+      "original": "0xfffffff00a732cdc",
+      "original_size": 44,
+      "original_sha256": "6513dbdfaa070123ba1f75884e2e0c81f7f5d4ed88e68d8356d4780c49ba52c5",
+      "native_symbol": "_mbuf_datastart",
+      "evidence": "m4-ios27-root75 (2026-11-27): com.apple.driver.AppleUSBDeviceMux panicked (\"original component called an unmapped kernel function from 0xfffffff009480e50\") right after kMessageInterfaceWasActivated, at its first packet: mbuf_allocpacket, then this. The panic's call (stub 0xfffffff00948558c, GOT 0xfffffff007f60f08), with the new mbuf in x0. It lies between the matched _mbuf_len (0xfffffff00a732cd4) and _mbuf_setdata (0xfffffff00a732d08), and the native kernel has only _mbuf_datastart between those two. Same body: m_dat (+0xe0) unless M_EXT (m_flags +0x1e bit 0), then m_ext.ext_buf (+0x20); the original adds a brk when ext_size is 0."
+    },
+    {
+      "original": "0xfffffff00a7337f8",
+      "original_size": 476,
+      "original_sha256": "6ffcdf3839e05fcb9025ee3484535f33354599829eb32001604459ea5f7e01c6",
+      "native_symbol": "_mbuf_copydata",
+      "evidence": "m4-ios27-root75 (2026-11-27): com.apple.driver.AppleUSBDeviceMux panicked (\"original component called an unmapped kernel function from 0xfffffff009480e50\") right after kMessageInterfaceWasActivated, at its first packet: mbuf_allocpacket, then this. In AppleUSBDeviceMux's imports, unmatched. It lies between the matched _mbuf_concatenate (0xfffffff00a7337c8) and _mbuf_mclhasreference (0xfffffff00a7339d4); the native kernel has only _mbuf_copydata between those. It returns EINVAL (0x16) for an offset or length over 0x7ffffffe, as mbuf_copydata(mbuf_t, size_t off, size_t len, void *out) does."
+    },
+    {
+      "original": "0xfffffff00a20c51c",
+      "original_size": 8,
+      "original_sha256": "41db1d28e3bf3479aa3a49646ee0e016ae0de9b295533fb5d61e0bd1a5751bde",
+      "native_symbol": "_ml_io_write32",
+      "evidence": "m4-ios27-root75 (2026-11-27), found with AppleUSBDeviceMux's: com.apple.driver.AppleUSBXDCI imports it, unmatched. It follows the matched _ml_io_write (0xfffffff00a20c490), as _ml_io_write32 follows _ml_io_write (after write8/16) in the native kernel; str w1, [x0]; ret, which the native one does through ml_io_write(vaddr, val, 4)."
+    },
+    {
+      "original": "0xfffffff00a20c524",
+      "original_size": 8,
+      "original_sha256": "bc7d7bfe1862508f235acee5544afc3a7c13a06c79ca1e67d8ba71c403df8071",
+      "native_symbol": "_ml_io_write64",
+      "evidence": "m4-ios27-root75 (2026-11-27), as _ml_io_write32: right after it and before the matched _cpu_event_register_callback, as in the native kernel; str x1, [x0]; ret (the native one: ml_io_write(vaddr, val, 8))."
+    },
+    {
+      "original": "0xfffffff00a4131f8",
+      "original_size": 12,
+      "original_sha256": "0ae0c4ac0c06de545c2b8b1a08dc009b99413a5ec4088e010750414eadac2298",
+      "native_symbol": "_bpfattach",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. It lies between the matched _bpf_tap_packet_in and _bpf_attach, as _bpfattach does natively, and has its size (0xc both)."
+    },
+    {
+      "original": "0xfffffff00a4409f8",
+      "original_size": 708,
+      "original_sha256": "9ffcbb9bd26f2e2cc0301f03136d9507520a8562273e3d42f5a8395361b07a0a",
+      "native_symbol": "_ifnet_dequeue_service_class",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The 1st of four functions between the matched _ifnet_dequeue and _dlil_post_sifflags_msg; natively _ifnet_dequeue is followed by _ifnet_dequeue_service_class, _ifnet_dequeue_multi, _ifnet_dequeue_multi_bytes, _ifnet_dequeue_service_class_multi. Sizes 0x2c4/0x20c/0x20c/0x2e0 against 0x200/0x14c/0x14c/0x238: the same pattern, the middle two equal."
+    },
+    {
+      "original": "0xfffffff00a440cbc",
+      "original_size": 524,
+      "original_sha256": "330a425c84fdae52e6c20e540f11796b1d26b1e800a5ce845177f157f7644f00",
+      "native_symbol": "_ifnet_dequeue_multi",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The 2nd of the four after _ifnet_dequeue (see _ifnet_dequeue_service_class's record)."
+    },
+    {
+      "original": "0xfffffff00a440ec8",
+      "original_size": 524,
+      "original_sha256": "682645ba1fec1bea1569a9b9f6ca13a3f62bf977fac29ba54cc88e925c18b224",
+      "native_symbol": "_ifnet_dequeue_multi_bytes",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The 3rd of the four after _ifnet_dequeue, the same size as the 2nd in both kernels (see _ifnet_dequeue_service_class's record)."
+    },
+    {
+      "original": "0xfffffff00a4410d4",
+      "original_size": 736,
+      "original_sha256": "99e4ed51b6794f181d13babbd52118dc5148ea3a5af9479acc984264cb8ca20c",
+      "native_symbol": "_ifnet_dequeue_service_class_multi",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The 4th of the four after _ifnet_dequeue (see _ifnet_dequeue_service_class's record)."
+    },
+    {
+      "original": "0xfffffff00a4505a8",
+      "original_size": 260,
+      "original_sha256": "9caccfdcee5af09d000d750d13029411649a822ce54882d6824752359c37657e",
+      "native_symbol": "_ether_del_proto",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The one function between the matched _if_enable_fsw_transport_netagent_sysctl and _ether_add_proto; natively _ether_del_proto sits right before _ether_add_proto (ether_if_module.c)."
+    },
+    {
+      "original": "0xfffffff00a451304",
+      "original_size": 64,
+      "original_sha256": "c6fc4a6fc6dd3c314d187851fb944cb342ab7bfc969ceef1d27af5eea3fbd0bc",
+      "native_symbol": "_ether_frameout",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. Right before the matched _ether_frameout_extended: it checks its two 16-byte arguments' bounds and branches to _ether_frameout_extended; ours is the same tail call (b _ether_frameout_extended) without the checks."
+    },
+    {
+      "original": "0xfffffff00a4515cc",
+      "original_size": 84,
+      "original_sha256": "4067fa16fedc819b3b824947ca846c388f63b5d8450fbd8a4655322dd34dd2a4",
+      "native_symbol": "_ether_check_multi",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The one function between the matched _ether_frameout_extended and _ether_ioctl, as natively (0x54 against 0x3c)."
+    },
+    {
+      "original": "0xfffffff00a732e58",
+      "original_size": 52,
+      "original_sha256": "473d32b3f34c1a66683652c5c1230e6e4c76cab05876450c99b9ce5c0229e576",
+      "native_symbol": "_mbuf_data_to_physical",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The 3rd function after the matched _mbuf_maxlen and right before _mbuf_get, as natively (_mbuf_align_32, _mbuf_trailingspace, _mbuf_data_to_physical). It returns the physical address of its pointer, or 0 (through an out-parameter call); ours tail-calls _mcl_to_paddr. IOMbufMemoryCursor uses it."
+    },
+    {
+      "original": "0xfffffff00a7340f4",
+      "original_size": 284,
+      "original_sha256": "a9e72b6fdc97eaebfc64ec2fad1fac57b58f7729acfdb371f7fbe20cddbe72a9",
+      "native_symbol": "_mbuf_add_drvaux",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. The one function between the matched _mbuf_tag_free and _mbuf_find_drvaux, as natively (0x11c against 0xe0)."
+    },
+    {
+      "original": "0xfffffff00a9ea248",
+      "original_size": 88,
+      "original_sha256": "81741370e5ee2d3cce856d8fa40e2bf4346690835e6b9d1f29d45198798c7072",
+      "native_symbol": "__ZN14IOPMrootDomain18releasePMAssertionEy",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. Its body: no tracker at this+0xd0 answers 0xe00002c9 (kIOReturnInternalError); else this+0xd0->+0x28->+0xb0 (the power-state queue) gets submitPowerEvent(0xa, 0, id). Its neighbour is setPMAssertionLevel (event 0xb, an exact match of ours); ours adds logging before the same release."
+    },
+    {
+      "original": "0xfffffff00a9ea2a0",
+      "original_size": 64,
+      "original_sha256": "4a72107a298df1109943fad612ecc68ef89b9908eb495b27e71b209a8e3e467b",
+      "native_symbol": "__ZN14IOPMrootDomain19setPMAssertionLevelEyj",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. Instruction for instruction ours: this+0xd0->+0x28->+0xb0, then submitPowerEvent(0xb, level, id) and return 0 (llvm-objdump of ours, ipsw disass of Apple's)."
+    },
+    {
+      "original": "0xfffffff00a9ec150",
+      "original_size": 68,
+      "original_sha256": "edf4605ec556ec2b79db73bded004c6635777c2af44467385fb0788f4e64ac04",
+      "native_symbol": "__ZN14IOPMrootDomain17createPMAssertionEyjP9IOServicePKc",
+      "evidence": "m4-ios27-g5b (2026-12-04): IONetworkingFamily (a kext root since g5b, for configd's IONetworkStack) calls it; the matcher left it on _unixnu_fileset_unmapped. Its body: the tracker at this+0xd0, a zeroed out-slot passed to PMAssertionsTracker::createAssertion, the new id returned when that answers 0, else 0: the start of ours (which then logs). Apple's createAssertion takes one more argument (0) before the out-slot; the kext's call is to createPMAssertion, whose signature is the same."
+    }
+  ],
+  "data": [
+    {
+      "original": "0xfffffff00acd53e8",
+      "native_symbol": "_vnop_remove_desc",
+      "evidence": "m3-ios27-boot18 (2026-11-23): com.apple.filesystems.apfs's vfs_fsadd panicked with \"vfs_fsadd: operation  not listed in vfs_op_descs\" (kpi_vfs.c:1132). apfs's vnodeopv_entry_desc tables point at four kernel __DATA,__data objects the matcher left unpaired, so they kept their Apple addresses. Each is a struct vnodeop_desc listed in Apple's vfs_op_descs (the 42-pointer array at 0xfffffff00acd4a28, whose other entries the matcher paired with the native _vnop_*_desc by reference-data), and its vdesc_name pointer (+8) points at the string \"vnop_remove\": the native _vnop_remove_desc."
+    },
+    {
+      "original": "0xfffffff00acd5428",
+      "native_symbol": "_vnop_link_desc",
+      "evidence": "m3-ios27-boot18 (2026-11-23): com.apple.filesystems.apfs's vfs_fsadd panicked with \"vfs_fsadd: operation  not listed in vfs_op_descs\" (kpi_vfs.c:1132). apfs's vnodeopv_entry_desc tables point at four kernel __DATA,__data objects the matcher left unpaired, so they kept their Apple addresses. Each is a struct vnodeop_desc listed in Apple's vfs_op_descs (the 42-pointer array at 0xfffffff00acd4a28, whose other entries the matcher paired with the native _vnop_*_desc by reference-data), and its vdesc_name pointer (+8) points at the string \"vnop_link\": the native _vnop_link_desc."
+    },
+    {
+      "original": "0xfffffff00acd54e8",
+      "native_symbol": "_vnop_rmdir_desc",
+      "evidence": "m3-ios27-boot18 (2026-11-23): com.apple.filesystems.apfs's vfs_fsadd panicked with \"vfs_fsadd: operation  not listed in vfs_op_descs\" (kpi_vfs.c:1132). apfs's vnodeopv_entry_desc tables point at four kernel __DATA,__data objects the matcher left unpaired, so they kept their Apple addresses. Each is a struct vnodeop_desc listed in Apple's vfs_op_descs (the 42-pointer array at 0xfffffff00acd4a28, whose other entries the matcher paired with the native _vnop_*_desc by reference-data), and its vdesc_name pointer (+8) points at the string \"vnop_rmdir\": the native _vnop_rmdir_desc."
+    },
+    {
+      "original": "0xfffffff00acd5528",
+      "native_symbol": "_vnop_symlink_desc",
+      "evidence": "m3-ios27-boot18 (2026-11-23): com.apple.filesystems.apfs's vfs_fsadd panicked with \"vfs_fsadd: operation  not listed in vfs_op_descs\" (kpi_vfs.c:1132). apfs's vnodeopv_entry_desc tables point at four kernel __DATA,__data objects the matcher left unpaired, so they kept their Apple addresses. Each is a struct vnodeop_desc listed in Apple's vfs_op_descs (the 42-pointer array at 0xfffffff00acd4a28, whose other entries the matcher paired with the native _vnop_*_desc by reference-data), and its vdesc_name pointer (+8) points at the string \"vnop_symlink\": the native _vnop_symlink_desc."
+    },
+    {
+      "original": "0xfffffff00acd5568",
+      "native_symbol": "_vnop_strategy_desc",
+      "evidence": "m4-ios27-ufs6 and m4-ios27-root1 (2026-11-25): apfs's mountroot read of the container superblock went out as a write (EACCES from the read-only LUN 0 in ufs6; one block written at 11603200, #30's block 0, in root1), and the buffer was then released twice (buf_brelse: bad buffer). apfs's I/O helper (0xfffffff009faaabc) issues its buffers through the kernel's 0xfffffff00a3f3754, which the matcher had paired with _VNOP_BWRITE (reference-symbol), and the descriptor that function loads, 0xfffffff00acd5568, with _vnop_bwrite_desc (reference-data). That descriptor's own vdesc_name (+8) is \"vnop_strategy\"; Apple's vnop_bwrite descriptor is 0xfffffff00acd55e8 (vdesc_name \"vnop_bwrite\"), which the map also pairs with _vnop_bwrite_desc. Every other vnop descriptor (56) and VNOP_* function (18) in the map names itself correctly. The descriptor names itself vnop_strategy."
+    },
+    {
+      "original": "0xfffffff007be17c8",
+      "native_symbol": "_PAGE_SHIFT_CONST",
+      "evidence": "m4-ios27-root5 (2026-11-25): XnuPrelink's emit report (kernel/kernel.json 'missing') left this kernel object unpaired, so its users kept Apple's address, which nothing in the native kernel initialises or reads. Read by 11 components (apfs, IOStorageFamily, AMFI, corecrypto, IOSurface, IOHIDFamily, ...), so they saw a page shift of 0 (the word is 0 in the image; Apple's kernel fills it at startup). It is Apple's PAGE_SHIFT_CONST: AMFI's one reader of it, the CoreEntitlements DER iterator's stack check, computes ~(-1 << *slot) & sp as the iOS 26 fixture describes for PAGE_SHIFT_CONST. AMFI's own slot is rebound by the 'sites' record below."
+    },
+    {
+      "original": "0xfffffff00acd4640",
+      "native_symbol": "__vfs_smr",
+      "evidence": "m4-ios27-root5 (2026-11-25): XnuPrelink's emit report (kernel/kernel.json 'missing') left this kernel object unpaired, so its users kept Apple's address, which nothing in the native kernel initialises or reads. apfs uses it through four slots (Private.exports: _apfs_smr is an alias of __vfs_smr). The kernel users are nchinit, resize_namecache, vntblinit, mount_common, dounmount, mount_dropcrossref and vfs_mountroot, which take its address and read its two sequence words; the object holds the domain name \"VFS\": bsd/vfs/vfs_init.c SMR_DEFINE(_vfs_smr, \"VFS\"). Unpaired, apfs entered an SMR domain the kernel never advances."
+    },
+    {
+      "original": "0xfffffff00ad4db60",
+      "native_symbol": "_rsr_check_vnode",
+      "evidence": "m4-ios27-root5 (2026-11-25): XnuPrelink's emit report (kernel/kernel.json 'missing') left this kernel object unpaired, so its users kept Apple's address, which nothing in the native kernel initialises or reads. apfs's reference; the kernel's only user is the matched vnode_is_rsr (kern_exec.c), which calls the function pointer rsr_check_vnode when it is set."
+    },
+    {
+      "original": "0xfffffff00ad58d1c",
+      "native_symbol": "_rootdev",
+      "evidence": "m4-ios27-root5 (2026-11-25): XnuPrelink's emit report (kernel/kernel.json 'missing') left this kernel object unpaired, so its users kept Apple's address, which nothing in the native kernel initialises or reads. apfs and sandbox read it; the kernel users are bsd_init, imageboot_mount_image and vfs_mountroot, whose native counterparts share rootdev and mountroot, and bsd_init passes its address with a 4-byte (dev_t) store: bsd_init.c 'dev_t rootdev'. Unpaired, both kexts saw root device 0."
+    },
+    {
+      "original": "0xfffffff00ad01438",
+      "native_symbol": "_audio_active",
+      "evidence": "m4-ios27-root5 (2026-11-25): XnuPrelink's emit report (kernel/kernel.json 'missing') left this kernel object unpaired, so its users kept Apple's address, which nothing in the native kernel initialises or reads. sandbox's reference; the kernel user is PROC_CROSSED_HIGH_WATERMARK__SEND_EXC_RESOURCE_AND_SUSPEND, which reads it as a 32-bit int right after testing disable_exc_resource_during_audio, as osfmk/kern/task.c does with audio_active."
+    }
+  ],
+  "sites": [
+    {
+      "site": "0xfffffff007ea0060",
+      "native_symbol": "_unixnu_kernel_stack_shift",
+      "evidence": "m4-ios27-root5 (2026-11-25): AppleMobileFileIntegrity's only GOT slot for PAGE_SHIFT_CONST (0xfffffff007be17c8), with one reader, the CoreEntitlements DER iterator's stack check at 0xfffffff008f4dec4: mask = ~(-1 << *slot) (32-bit), error exit when (sp & mask) < 0x80, as in the 24A446 and 26C5035r fixtures. With the native page shift (12) it fires inside good stacks at every 4 KiB boundary. This kernel's stacks are 16 KiB, allocated 16 KiB aligned with two guard pages below (osfmk/kern/stack.c), so a stack spans offsets 8-24 KiB of its allocation and a 16 KiB boundary always lies mid-stack: any shift up to 15 still fires at a fixed depth. Bound to unixnu_kernel_stack_shift (31, package/Sdm845FilesetStubs.cpp), for which the check fires only within 128 bytes above a 2 GiB boundary; the guard pages still catch a real overflow. The other components keep PAGE_SHIFT_CONST (data record above)."
+    }
+  ]
+}

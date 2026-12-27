@@ -1,0 +1,41 @@
+diff --git a/drivers/usb/dwc3/dwc3-generic.c b/drivers/usb/dwc3/dwc3-generic.c
+index 2406f844..d3669d30 100644
+--- a/drivers/usb/dwc3/dwc3-generic.c
++++ b/drivers/usb/dwc3/dwc3-generic.c
+@@ -501,6 +501,27 @@ static void dwc3_qcom_select_utmi_clk(void __iomem *qscratch_base)
+ 			  PIPE_UTMI_CLK_DIS);
+ }
+ 
++/*
++ * The SoC code's high-speed fixup puts this flag on the snps,dwc3 node. With
++ * the flattened binding that is the glue itself, but older DTs (e.g. SDM845)
++ * still have a separate glue node with the controller as a child.
++ */
++static bool dwc3_qcom_utmi_as_pipe_clk(struct udevice *dev)
++{
++	ofnode node;
++
++	if (dev_read_bool(dev, "qcom,select-utmi-as-pipe-clk"))
++		return true;
++
++	dev_for_each_subnode(node, dev) {
++		if (ofnode_device_is_compatible(node, "snps,dwc3") &&
++		    ofnode_read_bool(node, "qcom,select-utmi-as-pipe-clk"))
++			return true;
++	}
++
++	return false;
++}
++
+ static void dwc3_qcom_glue_configure(struct udevice *dev, int index,
+ 				     enum usb_dr_mode mode)
+ {
+@@ -518,7 +539,7 @@ static void dwc3_qcom_glue_configure(struct udevice *dev, int index,
+ 		return;
+ 	}
+ 
+-	if (dev_read_bool(dev, "qcom,select-utmi-as-pipe-clk"))
++	if (dwc3_qcom_utmi_as_pipe_clk(dev))
+ 		dwc3_qcom_select_utmi_clk(qscratch_base);
+ 
+ 	if (mode != USB_DR_MODE_HOST)

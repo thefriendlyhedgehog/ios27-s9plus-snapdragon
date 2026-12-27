@@ -1,0 +1,42 @@
+Clear a started core's SIGPdisabled from cpu_idle (iOS 27.2.1, 24B156; m4-ios27-root50, root51, root52).
+
+With smp=1, CPUs come up through ArmCpu, which sends each core a self-IPI from initCPU so that XNU clears SIGPdisabled
+the first time the core takes an IPI. A core still carrying SIGPdisabled is skipped by cpu_signal() and by
+DebuggerXCallEnter(), and cpu_idle() refuses to idle it. On xnu-12377 some cores keep it:
+- root50: three cores spun with interrupts masked, "busiest 100%" in both clusters at 38 C, and the boot stalled.
+- root51 and root52: a core ran on through a stackshot and hit pmap's assert(not_in_kdp) (launchd's posix_spawn).
+cpu_idle() now clears SIGPdisabled for a core with InitState | StartedState, as the lost IPI would have, and records
+it in s9_sigp_cleared_mask / s9_sigp_cleared_count for the s9smp: line.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -477,6 +477,10 @@
+  *	Routine:	cpu_idle
+  *	Function:
+  */
++/* S9+: cores whose SIGPdisabled cpu_idle() cleared (bit per CPU) and how often; LegacyDisplayProbe.cpp's s9smp: line. */
++uint32_t s9_sigp_cleared_mask = 0;
++uint32_t s9_sigp_cleared_count = 0;
++
+ void __attribute__((noreturn))
+ cpu_idle(void)
+ {
+@@ -488,7 +492,17 @@
+ 	if (__improbable((!idle_enable))) {
+ 		idle_disallowed = true;
+ 	} else if (__improbable(cpu_data_ptr->cpu_signal & SIGPdisabled)) {
+-		idle_disallowed = true;
++		/* S9+ (m4-ios27-root50..52): a started core whose first self-IPI never cleared SIGPdisabled is skipped by
++		 * cpu_signal() and DebuggerXCallEnter(), so it runs on through stackshots and panics, and it can never idle.
++		 * Clear it here, as that IPI would have, and record which cores needed it (s9_sigp_cleared_mask). */
++		if ((os_atomic_load(&cpu_data_ptr->cpu_flags, relaxed) & (InitState | StartedState)) == (InitState | StartedState)) {
++			os_atomic_andnot(&cpu_data_ptr->cpu_signal, SIGPdisabled, acq_rel);
++			os_atomic_or(&s9_sigp_cleared_mask, 1u << (cpu_data_ptr->cpu_number & 31), relaxed);
++			os_atomic_inc(&s9_sigp_cleared_count, relaxed);
++		}
++		if (cpu_data_ptr->cpu_signal & SIGPdisabled) {
++			idle_disallowed = true;
++		}
+ 	}
+ 
+ 	if (__improbable(idle_disallowed)) {

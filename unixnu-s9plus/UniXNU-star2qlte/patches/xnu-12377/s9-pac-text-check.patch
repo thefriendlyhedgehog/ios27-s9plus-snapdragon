@@ -1,0 +1,39 @@
+S9+ 24B156: XNU's exit-time text check leaves pages the PAC page-in rewrite may have edited alone.
+
+When a process dies of a signal, kern_exit.c's revalidate_text_page re-hashes the code page at its PC (and the one before,
+and its caller's) against the signature, and frees a page that doesn't match as "Text page corruption". A page the PAC
+page-in rewrite (s9-pac-pagein.patch) edited never matches, so every such exit freed a good page and logged "corruption"
+(about 30 a boot, mostly SIGKILLed audio plugins and launch-constraint kills). Worse, the copy its diagnosis faulted back in
+stayed unrewritten: m4-ios27-keep2 (with s9-pac-trap-emulate.patch logging) shows AMFI's launch-constraint kill of
+SafariConfigurationSubscriber in dyld, then every later process trapping on that dyld page's retab words, all 11 of the
+page's rule words still in place, 3,492 traps by the end. Without the trap handler that was the one xpcproxy SIGILL per boot.
+
+Skip the check when s9_pac_pagein_may_rewrite() says the page lies in a code range of a manifest file. Logs the first 8 skips.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -9640,7 +9640,24 @@
+ 		goto done;
+ 	}
+ 
++	/*
++	 * S9+ (s9-pac-text-check.patch): a page the PAC page-in rewrite (bsd/kern/s9_pac_pagein.c) may have edited no longer
++	 * hashes to its signature, so this check would call it corrupt and free it. The copy faulted back in for the diagnosis
++	 * then stayed unrewritten: after AMFI killed SafariConfigurationSubscriber in dyld, every later process trapped on
++	 * dyld's retab words (m4-ios27-keep2: 3,492 traps, all on one page). Leave such pages alone.
++	 */
++	{
++		extern bool s9_pac_pagein_may_rewrite(struct vnode *vp, int64_t file_offset, uint64_t size);   /* off_t */
++		if (s9_pac_pagein_may_rewrite(vnode, (int64_t)(page->vmp_offset + object->paging_offset), PAGE_SIZE)) {
++			static uint32_t s9_text_check_skips;
++			if (os_atomic_inc_orig(&s9_text_check_skips, relaxed) < 8) {
++				printf("s9 pac: text check of pid %d skipped: page may hold rewritten code\n", proc_selfpid());
++			}
++			goto done;
++		}
++	}
+ 
++
+ 	/*
+ 	 * Check the code signature of the page in question.
+ 	 */

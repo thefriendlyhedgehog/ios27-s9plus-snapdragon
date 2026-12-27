@@ -1,0 +1,143 @@
+Let a woken workloop sync waiter run before its waker goes on (s9wlyield=<us>; iOS 27.2.1, 24B156; after m4-ios27-wl4).
+
+locationd's drain pops a dispatch_sync context whose owner was already handed ownership (wl3). Cross-core IPIs don't
+arrive here, so a woken thread starts late and the waker runs on ahead. wl4 (cross-core polling every 200 us instead
+of 1000) didn't change the crash rate. With s9wlyield set, a thread that woke another thread's SYNC_WAIT (a SYNC_WAKE,
+or a SYNC_END deleting it) sleeps in 20 us steps after that kevent until the woken thread has resumed, for at most
+<us>. locationd only, unless s9wlyall=1. "s9wly:" lines count the yields.
+
+--- a/bsd/sys/user.h
++++ b/bsd/sys/user.h
+@@ -379,6 +379,9 @@
+ 
+ 	/* S9+: who woke this thread's last workloop sync wait: op << 56 | waker pid << 32 | waker tid (kern_event.c). */
+ 	uint64_t uu_s9_wlwake;
++	/* S9+ s9wlyield: set to 1 when this thread's woken sync wait resumes; the waker's +1 on the thread it woke. */
++	uint32_t uu_s9_wlran;
++	thread_t uu_s9_wlwoken;
+ 
+ #if CONFIG_DEBUG_SYSCALL_REJECTION
+ 	uint64_t        syscall_rejection_flags;  /* flags for syscall rejection behavior */
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -2101,7 +2101,96 @@
+ 	}
+ 	if (th != THREAD_NULL) {
+ 		thread_deallocate(th);
++	}
++}
++
++/*
++ * S9+ s9wlyield=<us> (0 or absent: off): after a thread wakes another thread's workloop sync wait (a SYNC_WAKE
++ * handing it ownership, or a SYNC_END deleting its wait), it sleeps in 20 us steps until the woken thread has
++ * resumed, for at most <us>. Cross-core IPIs don't arrive on this phone, so a woken thread normally starts late and
++ * the waker runs on ahead; this lets the woken thread go first, as it would on Apple hardware. Only locationd
++ * unless s9wlyall=1. Counters: "s9wly:" lines.
++ */
++static uint32_t s9_wl_yield_us = UINT32_MAX;    /* parsed on first use */
++static uint32_t s9_wl_yield_all;
++static uint64_t s9_wly_n, s9_wly_before, s9_wly_during, s9_wly_capped, s9_wly_busy, s9_wly_abs;
++static uint32_t s9_wly_prints;
++
++static uint32_t
++s9_wl_yield_cap(void)
++{
++	uint32_t v = os_atomic_load(&s9_wl_yield_us, relaxed);
++	if (__improbable(v == UINT32_MAX)) {
++		uint32_t us = 0, all = 0;
++		PE_parse_boot_argn("s9wlyield", &us, sizeof(us));
++		PE_parse_boot_argn("s9wlyall", &all, sizeof(all));
++		os_atomic_store(&s9_wl_yield_all, all, relaxed);
++		os_atomic_store(&s9_wl_yield_us, us, release);
++		v = us;
++	}
++	return v;
++}
++
++/* Called with the workloop locked, just before waking kn's waiter. */
++static void
++s9_wl_yield_note(struct knote *kn)
++{
++	if (s9_wl_yield_cap() == 0 || kn->kn_thread == current_thread() ||
++	    !(os_atomic_load(&s9_wl_yield_all, relaxed) || s9_wl_watched())) {
++		return;
++	}
++	struct uthread *me = current_uthread();
++	if (me->uu_s9_wlwoken != THREAD_NULL) {
++		os_atomic_inc(&s9_wly_busy, relaxed);
++		return;
++	}
++	thread_reference(kn->kn_thread);
++	os_atomic_store(&get_bsdthread_info(kn->kn_thread)->uu_s9_wlran, 0, relaxed);
++	me->uu_s9_wlwoken = kn->kn_thread;
++}
++
++/* Called from kevent_internal() after kevent_register() returned, with nothing locked. */
++static void
++s9_wl_yield_after_wake(void)
++{
++	struct uthread *me = current_uthread();
++	thread_t th = me->uu_s9_wlwoken;
++	if (__probable(th == THREAD_NULL)) {
++		return;
+ 	}
++	me->uu_s9_wlwoken = THREAD_NULL;
++
++	struct uthread *ut = get_bsdthread_info(th);
++	uint64_t start = mach_absolute_time(), cap_abs, step_abs, now = start;
++	nanoseconds_to_absolutetime((uint64_t)s9_wl_yield_cap() * NSEC_PER_USEC, &cap_abs);
++	nanoseconds_to_absolutetime(20 * NSEC_PER_USEC, &step_abs);
++
++	bool ran_before = os_atomic_load(&ut->uu_s9_wlran, acquire) != 0;
++	bool ran = ran_before;
++	while (!ran && now - start < cap_abs) {
++		assert_wait_deadline((event_t)&me->uu_s9_wlwoken, THREAD_UNINT, now + step_abs);
++		thread_block(THREAD_CONTINUE_NULL);
++		ran = os_atomic_load(&ut->uu_s9_wlran, acquire) != 0;
++		now = mach_absolute_time();
++	}
++	thread_deallocate(th);
++
++	uint64_t n = os_atomic_inc(&s9_wly_n, relaxed);
++	if (ran_before) {
++		os_atomic_inc(&s9_wly_before, relaxed);
++	} else if (ran) {
++		os_atomic_inc(&s9_wly_during, relaxed);
++	} else {
++		os_atomic_inc(&s9_wly_capped, relaxed);
++	}
++	os_atomic_add(&s9_wly_abs, now - start, relaxed);
++	if ((n & 255) == 0 && os_atomic_inc(&s9_wly_prints, relaxed) <= 40) {
++		uint64_t ns;
++		absolutetime_to_nanoseconds(os_atomic_load(&s9_wly_abs, relaxed), &ns);
++		printf("s9wly: %llu yields: ran before %llu, during %llu, capped %llu, waker busy %llu, waited %llu us total\n",
++		    n, os_atomic_load(&s9_wly_before, relaxed), os_atomic_load(&s9_wly_during, relaxed),
++		    os_atomic_load(&s9_wly_capped, relaxed), os_atomic_load(&s9_wly_busy, relaxed), ns / NSEC_PER_USEC);
++	}
+ }
+ 
+ __result_use_check
+@@ -2328,6 +2417,7 @@
+ 		/* S9+: record the waker in the waiter's uthread; filt_wlwait_continue() reports it. */
+ 		get_bsdthread_info(kn->kn_thread)->uu_s9_wlwake = ((uint64_t)(op & 0xff) << 56) |
+ 		    ((uint64_t)(proc_getpid(current_proc()) & 0xfffff) << 32) | (uint32_t)thread_tid(current_thread());
++		s9_wl_yield_note(kn);
+ 		waitq_wakeup64_thread(&ts->ts_waitq, knote_filt_wev64(kn),
+ 		    kn->kn_thread, THREAD_AWAKENED);
+ 		if (op == FILT_WLATTACH || op == FILT_WLTOUCH) {
+@@ -2584,6 +2674,7 @@
+ 	struct _kevent_register *cont_args = parameter;
+ 	struct kqworkloop *kqwl = cont_args->kqwl;
+ 
++	os_atomic_store(&current_uthread()->uu_s9_wlran, 1, release);  /* S9+ s9wlyield: the waker stops waiting */
+ 	kqlock(kqwl);
+ 	if (filt_wlturnstile_interlock_is_workq(kqwl)) {
+ 		workq_kern_threadreq_lock(kqwl->kqwl_p);
+@@ -8296,6 +8387,7 @@
+ 		} else {
+ 			assert((register_rc & FILTER_REGISTER_WAIT) == 0);
+ 		}
++		s9_wl_yield_after_wake();
+ 
+ 		// keep in sync with kevent_register_wait_return()
+ 		if (noutputs < nevents && (kev.flags & (EV_ERROR | EV_RECEIPT))) {

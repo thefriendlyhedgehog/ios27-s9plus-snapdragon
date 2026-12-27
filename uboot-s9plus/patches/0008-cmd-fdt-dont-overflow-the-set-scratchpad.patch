@@ -1,0 +1,76 @@
+diff --git a/cmd/fdt.c b/cmd/fdt.c
+index 7e2abf96..7ad4c205 100644
+--- a/cmd/fdt.c
++++ b/cmd/fdt.c
+@@ -27,7 +27,8 @@
+  */
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+-static int fdt_parse_prop(char *const*newval, int count, char *data, int *len);
++static int fdt_parse_prop(char *const*newval, int count, char *data, int max,
++			  int *len);
+ static int fdt_print(const char *pathp, char *prop, int depth);
+ static int is_printable_string(const void *data, int len);
+ 
+@@ -379,7 +380,8 @@ static int do_fdt(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+ 			if (ptmp != NULL)
+ 				memcpy(data, ptmp, len);
+ 
+-			ret = fdt_parse_prop(&argv[4], argc - 4, data, &len);
++			ret = fdt_parse_prop(&argv[4], argc - 4, data, SCRATCHPAD,
++					     &len);
+ 			if (ret != 0)
+ 				return ret;
+ 		}
+@@ -803,9 +805,11 @@ static int do_fdt(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+  *	on the command line
+  * count: The number of strings in the array
+  * data: A bytestream to be placed in the property
++ * max: The size of data
+  * len: The length of the resulting bytestream
+  */
+-static int fdt_parse_prop(char * const *newval, int count, char *data, int *len)
++static int fdt_parse_prop(char * const *newval, int count, char *data, int max,
++			  int *len)
+ {
+ 	char *cp;		/* temporary char pointer */
+ 	char *newp;		/* temporary newval char pointer */
+@@ -828,6 +832,8 @@ static int fdt_parse_prop(char * const *newval, int count, char *data, int *len)
+ 				continue;
+ 			}
+ 
++			if (*len + 4 > max)
++				goto too_long;
+ 			cp = newp;
+ 			tmp = simple_strtoul(cp, &newp, 0);
+ 			if (*cp != '?')
+@@ -867,6 +873,8 @@ static int fdt_parse_prop(char * const *newval, int count, char *data, int *len)
+ 			}
+ 			if (!isxdigit(*newp))
+ 				break;
++			if (*len + 1 > max)
++				goto too_long;
+ 			tmp = hextoul(newp, &newp);
+ 			*data++ = tmp & 0xFF;
+ 			*len    = *len + 1;
+@@ -883,6 +891,9 @@ static int fdt_parse_prop(char * const *newval, int count, char *data, int *len)
+ 		 */
+ 		while (stridx < count) {
+ 			size_t length = strlen(newp) + 1;
++
++			if (*len + length > max)
++				goto too_long;
+ 			strcpy(data, newp);
+ 			data += length;
+ 			*len += length;
+@@ -890,6 +901,10 @@ static int fdt_parse_prop(char * const *newval, int count, char *data, int *len)
+ 		}
+ 	}
+ 	return 0;
++
++too_long:
++	printf("Property value doesn't fit in %d bytes\n", max);
++	return 1;
+ }
+ 
+ /****************************************************************************/

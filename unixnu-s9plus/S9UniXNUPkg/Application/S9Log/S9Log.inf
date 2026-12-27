@@ -1,0 +1,34 @@
+[Defines]
+  INF_VERSION    = 0x00010019
+  BASE_NAME      = S9Log
+  FILE_GUID      = 5B2C9D41-8E1A-4F6B-9C3D-7A0E4B1F2C59
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = S9LogMain
+
+[Sources]
+  S9Log.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  PrintLib
+  DebugLib
+  DevicePathLib
+  IoLib
+  MemoryAllocationLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid
+  gEfiSerialIoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiBlockIoProtocolGuid
+  gEfiPartitionInfoProtocolGuid
+
+[Guids]
+  gEfiEventExitBootServicesGuid

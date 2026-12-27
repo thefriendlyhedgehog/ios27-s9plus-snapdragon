@@ -1,0 +1,116 @@
+S9+ diagnostic, off by default: s9cputop=<s> prints the processes that used the most CPU each <s> seconds (ps reads 0 here).
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -1243,6 +1243,9 @@
+ 	if (result != KERN_SUCCESS) {
+ 		panic("thread_daemon_init: thread_backtrace_daemon");
+ 	}
++
++	extern void s9_cputop_start(void);
++	s9_cputop_start();
+ }
+ 
+ __options_decl(thread_create_internal_options_t, uint32_t, {
+@@ -4620,5 +4623,102 @@
+ 	} else {
+ 		kfree_type(struct s9_named_arg, a);
+ 		task_deallocate(task);
++	}
++}
++
++/*
++ * S9+ s9-cputop (2026-12-16, scroll5/cpu1): ps(1) on this port reads 0 CPU for every process (its own included) while the kernel's
++ * accounting works (bash's times builtin counts), so scrolling's CPU time could not be placed. s9cputop=<s> (off without it): every
++ * <s> seconds, the processes that ran most since the last line, from each task's recount lifetime (user + system), as a share of one
++ * CPU: "s9cputop: <s> s: all N%; name pid N%, ...". A task first seen counts from its start.
++ */
++struct s9_cputop_row {
++	task_t   task;
++	int      pid;
++	uint64_t total;
++	uint64_t delta;
++	char     name[20];
++};
++#define S9_CPUTOP_ROWS 384
++static struct s9_cputop_row *s9_cputop_rows[2];
++static unsigned s9_cputop_interval;
++
++static void
++s9_cputop_main(__unused void *arg, __unused wait_result_t wr)
++{
++	struct s9_cputop_row *prev = s9_cputop_rows[0], *now = s9_cputop_rows[1];
++	uint32_t prev_n = 0;
++	for (;;) {
++		assert_wait_timeout((event_t)&s9_cputop_rows, THREAD_UNINT, s9_cputop_interval * 1000, NSEC_PER_MSEC);
++		thread_block(THREAD_CONTINUE_NULL);
++		uint32_t n = 0;
++		task_t task;
++		lck_mtx_lock(&tasks_threads_lock);
++		queue_iterate(&tasks, task, task_t, tasks) {
++			if (n >= S9_CPUTOP_ROWS) {
++				break;
++			}
++			struct recount_times_mach times = recount_task_times(task);
++			struct s9_cputop_row *row = &now[n++];
++			void *bsd = get_bsdtask_info(task);
++			row->task = task;
++			row->pid = task_pid(task);
++			row->total = times.rtm_user + times.rtm_system;
++			strlcpy(row->name, bsd ? proc_name_address(bsd) : "?", sizeof(row->name));
++		}
++		lck_mtx_unlock(&tasks_threads_lock);
++		uint64_t all = 0;
++		for (uint32_t i = 0; i < n; i++) {
++			now[i].delta = now[i].total;
++			for (uint32_t j = 0; j < prev_n; j++) {
++				if (prev[j].task == now[i].task && prev[j].pid == now[i].pid) {
++					now[i].delta = now[i].total >= prev[j].total ? now[i].total - prev[j].total : 0;
++					break;
++				}
++			}
++			all += now[i].delta;
++		}
++		uint64_t span;
++		nanoseconds_to_absolutetime((uint64_t)s9_cputop_interval * NSEC_PER_SEC, &span);
++		char line[512];
++		int used = snprintf(line, sizeof(line), "s9cputop: %u s: all %llu%%;", s9_cputop_interval,
++		    span ? all * 100 / span : 0);
++		uint8_t taken[S9_CPUTOP_ROWS] = {};
++		for (int k = 0; k < 10 && used < (int)sizeof(line) - 40; k++) {
++			uint32_t best = n;
++			for (uint32_t i = 0; i < n; i++) {
++				if (!taken[i] && (best == n || now[i].delta > now[best].delta)) {
++					best = i;
++				}
++			}
++			if (best == n || now[best].delta == 0) {
++				break;
++			}
++			taken[best] = 1;
++			uint64_t tenths = span ? now[best].delta * 1000 / span : 0;
++			used += snprintf(line + used, sizeof(line) - used, " %s %d %llu.%llu%%", now[best].name, now[best].pid,
++			    tenths / 10, tenths % 10);
++		}
++		printf("%s\n", line);
++		struct s9_cputop_row *swap = prev;
++		prev = now;
++		now = swap;
++		prev_n = n;
+ 	}
+ }
++
++void s9_cputop_start(void);
++void
++s9_cputop_start(void)
++{
++	thread_t thread;
++	if (!PE_parse_boot_argn("s9cputop", &s9_cputop_interval, sizeof(s9_cputop_interval)) || !s9_cputop_interval) {
++		return;
++	}
++	for (int i = 0; i < 2; i++) {
++		s9_cputop_rows[i] = kalloc_data(sizeof(struct s9_cputop_row) * S9_CPUTOP_ROWS, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	}
++	if (kernel_thread_start(s9_cputop_main, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}

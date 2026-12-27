@@ -1,0 +1,35 @@
+S9+ milestones 3 and 4: personalities for the read-only UFS probe and block device (package/Sdm845UfsProbe.cpp)
+and the touch probe (package/Sdm845TouchProbe.cpp).
+
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -105,4 +105,29 @@
+     "     'IOProbeScore'    = 500:32;"
+     "   }"
+ #endif
++    // S9+ (milestone 3): the read-only UFS probe (package/Sdm845UfsProbe.cpp), which does nothing
++    // without s9ufs=1. On the root device, which starts before IOResources, like NativeUfsRoot
++    "   ,{"
++    "     'IOClass'         = Sdm845UfsProbe;"
++    "     'IOMatchCategory' = Sdm845UfsProbe;"
++    "     'IOProviderClass' = IOPlatformExpertDevice;"
++    "     'IOProbeScore'    = 400:32;"
++    "   }"
++    // The block device (Sdm845UfsBlock), which does nothing without s9ufsblock=1. Once IOBSD is up,
++    // after the kexts, like UniXNU's NativeRamBlock: it derives from IOStorageFamily's IOBlockStorageDevice
++    "   ,{"
++    "     'IOClass'         = Sdm845UfsBlock;"
++    "     'IOMatchCategory' = Sdm845UfsBlock;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOResourceMatch' = IOBSD;"
++    "     'IOProbeScore'    = 400:32;"
++    "   }"
++    // Milestone 4: the touch probe, which does nothing without s9touch=1|2|3. After the kexts too
++    "   ,{"
++    "     'IOClass'         = Sdm845TouchProbe;"
++    "     'IOMatchCategory' = Sdm845TouchProbe;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOResourceMatch' = IOBSD;"
++    "     'IOProbeScore'    = 400:32;"
++    "   }"
+     ")";

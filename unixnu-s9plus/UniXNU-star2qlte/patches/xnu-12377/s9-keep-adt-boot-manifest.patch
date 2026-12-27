@@ -1,0 +1,29 @@
+Keep the ADT's /chosen/boot-manifest-hash in UniXNU's owner boot manifest (iOS 27.2.1, 24B156; m4-ios27-root18).
+
+UniXNU's owner Data mount (CONFIG_XNU_OWNER_DATA_MOUNT) needs CONFIG_XNU_OWNER_BOOT_MANIFEST, whose
+native_owner_publish_boot_manifest() refuses when /chosen already has a boot-manifest-hash, and its refusal fails the
+SystemOS mount at exec of launchd (EAUTH, then the panic "offline owner SystemOS mount failed"). On 24B156 the ADT must
+carry one: Image4's start records it in its nonce magazine (m4-ios27-root13). So an untagged one (no
+owner-boot-manifest-domain) is kept: the function still checks both owner volumes' digests first, and records the hash.
+
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -607,6 +607,18 @@
+ 	SHA384_Final(digest, &context);
+ 	IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+ 	if (!chosen) { native_owner_boot_manifest_status = 2; return 0; }
++	/* star2qlte 24B156: the payload's ADT gives /chosen/boot-manifest-hash (the OS profile's ["adt"."chosen"."bytes"]), which
++	 * Image4 needs at its start, long before this (m4-ios27-root13: "unable to initialize magazine: 7"). Keep that one: both
++	 * owner volumes' digests were still checked above. */
++	if (chosen->getProperty("boot-manifest-hash") && !chosen->getProperty("owner-boot-manifest-domain")) {
++		size_t keptSize = sizeof(native_owner_boot_manifest_hash);
++		bool kept = IOGetBootManifestHash(reinterpret_cast<char *>(native_owner_boot_manifest_hash), &keptSize) &&
++		    keptSize == sizeof(native_owner_boot_manifest_hash);
++		chosen->release();
++		native_owner_boot_manifest_status = kept ? 5 : 3;
++		IOLog("s9: owner boot manifest: kept the ADT's boot-manifest-hash (%s)\n", kept ? "48 bytes" : "unreadable");
++		return kept;
++	}
+ 	// Never replace an existing firmware/Apple identity with an owner identity.
+ 	if (chosen->getProperty("boot-manifest-hash") || chosen->getProperty("owner-boot-manifest-domain")) {
+ 		chosen->release();

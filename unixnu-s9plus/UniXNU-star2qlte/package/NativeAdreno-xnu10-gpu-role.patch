@@ -1,0 +1,23 @@
+star2qlte: NativeAdrenoUserClient on iPadOS 17's kernel, which has no task_get_gpu_role (every task counts as allowed).
+--- a/NativeAdrenoUserClient.cpp	2026-11-14 10:54:40
++++ b/NativeAdrenoUserClient.cpp	2026-11-14 10:54:40
+@@ -4,6 +4,19 @@
+ #include "NativeAdrenoUserClient.h"
+ #include <kern/task.h>
+ #include <sys/resource_private.h>   /* PRIO_DARWIN_GPU_*: the process's GPU role, set by the system */
++/* star2qlte: iPadOS 17's kernel (xnu-10002) has no task_get_gpu_role and none of these roles for a driver: every task counts
++ * as allowed (foreground), which is what the submission priority falls back to. */
++#ifndef PRIO_DARWIN_GPU_ALLOW
++#define PRIO_DARWIN_GPU_ALLOW 0x1
++#endif
++#ifndef PRIO_DARWIN_GPU_DENY
++#define PRIO_DARWIN_GPU_DENY 0x2
++#endif
++#ifndef PRIO_DARWIN_GPU_BACKGROUND
++#define PRIO_DARWIN_GPU_BACKGROUND 0x4
++#define PRIO_DARWIN_GPU_UTILITY 0x8
++static inline int32_t task_get_gpu_role(task_t) {return PRIO_DARWIN_GPU_ALLOW;}
++#endif
+ extern "C" volatile uint32_t native_adreno_trace_stage;
+ /* 0 keeps user BOs cacheable and maintained before every submission (int-070..097); the board sets it from the gpu-wc boot argument. */
+ /* gpu-owned-coherent=1: the GPU's own BOs use the IO-coherent path (CPU write-back view, GPU write-back inner-shareable mapping) instead of

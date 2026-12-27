@@ -1,0 +1,90 @@
+From 83afc3f1c036a07af224547f991c4d868b6fb54f Mon Sep 17 00:00:00 2001
+From: thefriendlyhedgehog <183939401+thefriendlyhedgehog@users.noreply.github.com>
+Date: Mon, 2 Nov 2026 19:42:04 -0500
+Subject: [PATCH] arm64: dts: qcom: sdm845-samsung-star2qlte: add the speakers
+
+---
+ .../dts/qcom/sdm845-samsung-star2qlte.dts     | 63 +++++++++++++++++++
+ 1 file changed, 63 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+index 8d86e2e8b..5dfb63200 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-samsung-star2qlte.dts
+@@ -198,6 +198,13 @@ bt_wake_state: bt-wake-state {
+ 		bias-pull-down;
+ 	};
+ 
++	amp_i2c_state: amp-i2c-state {
++		pins = "gpio62", "gpio63";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	wlan_en_state: wlan-en-state {
+ 		pins = "gpio99";
+ 		function = "gpio";
+@@ -227,3 +234,59 @@ bluetooth {
+ 		pinctrl-names = "default";
+ 	};
+ };
++
++/* Samsung keeps it on for the audio parts; nothing here asks for it */
++&vreg_l22a_2p85 {
++	regulator-always-on;
++};
++
++
++/*
++ * The speakers: two MAX98512 amplifiers on a bit-banged I2C bus, the bottom
++ * speaker (left) and the earpiece (right, Samsung's second stereo channel),
++ * fed together over quaternary MI2S's SD1.
++ */
++/ {
++	i2c-18 {
++		compatible = "i2c-gpio";
++		sda-gpios = <&tlmm 62 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&tlmm 63 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		i2c-gpio,delay-us = <2>;
++		pinctrl-0 = <&amp_i2c_state>;
++		pinctrl-names = "default";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		speaker_amp_left: amplifier@39 {
++			compatible = "maxim,max98512";
++			reg = <0x39>;
++			#sound-dai-cells = <0>;
++			sound-name-prefix = "Left";
++		};
++
++		speaker_amp_right: amplifier@3a {
++			compatible = "maxim,max98512";
++			reg = <0x3a>;
++			#sound-dai-cells = <0>;
++			sound-name-prefix = "Right";
++		};
++	};
++};
++
++&sound {
++	speaker-dai-link {
++		link-name = "Speaker Playback";
++
++		cpu {
++			sound-dai = <&q6afedai QUATERNARY_MI2S_RX>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++
++		codec {
++			sound-dai = <&speaker_amp_left>, <&speaker_amp_right>;
++		};
++	};
++};
+-- 
+2.56.0
+

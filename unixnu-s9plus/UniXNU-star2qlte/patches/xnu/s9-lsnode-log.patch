@@ -1,0 +1,125 @@
+S9+ bring-up diagnostic, with exec-log=1: what getattrlist, fsgetpath and F_GETPATH return for "/" (40 lines) and for a path
+under Batteries.app in lsd, pkd, chronod, SpringBoard and installd (240 lines in all). m4-gpu127: LaunchServices stores
+every plug-in with no parent app, because _LSBundleFindWithNode never matches the app's node (volume ID, path or name).
+--- a/bsd/vfs/vfs_attrlist.c	2026-11-19 12:07:16
++++ b/bsd/vfs/vfs_attrlist.c	2026-11-19 13:06:21
+@@ -3127,6 +3127,75 @@
+     struct vnode_attr *vap, __unused void *fndesc, vfs_context_t ctx)
+ {
+ 	return vfs_attr_pack_ext(NULL, vp, uio, alp, options, vap, fndesc, ctx);
++}
++
++/*
++ * S9+ bring-up diagnostic, with exec-log=1: what a lookup of a path under Batteries.app returns. LaunchServices links an
++ * app extension to its app only if the app's node has the same volume ID (getVolumeIdentifier) as the volume record
++ * stored with the app and the same canonical path as the stored alias. On this board the link is always missing
++ * (m4-gpu127: all 487 plug-ins have parent 0; the one volume record says 0x1_01000022), so log what lookups really get.
++ */
++#include <pexpert/pexpert.h>
++static int s9_lsnode_lines = 0;
++static int s9_lsnode_on = -1;
++/* exec-log=1, under the line cap, and one of the processes that resolve app bundles */
++static int
++s9_lsnode_proc_ok(void)
++{
++	if (s9_lsnode_on < 0) {
++		int exec_log = 0;
++		s9_lsnode_on = PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log >= 1;
++	}
++	if (!s9_lsnode_on || s9_lsnode_lines >= 240) {
++		return 0;
++	}
++	const char *n = proc_best_name(current_proc());
++	return strcmp(n, "lsd") == 0 || strcmp(n, "pkd") == 0 || strcmp(n, "chronod") == 0 || strcmp(n, "SpringBoard") == 0 ||
++	       strcmp(n, "installd") == 0;
++}
++int
++s9_lsnode_want(const char *path)
++{
++	if (path == NULL || !s9_lsnode_proc_ok()) {
++		return 0;
++	}
++	/* m4-gpu129: the Cryptex is mounted on /, so "/" (the volume LaunchServices files every system app under) gets 40 lines */
++	static int s9_lsnode_root_lines = 0;
++	if (strcmp(path, "/") == 0) {
++		if (s9_lsnode_root_lines >= 40) {
++			return 0;
++		}
++		s9_lsnode_root_lines++;
++	} else if (strnstr(path, "Batteries.app", MAXPATHLEN) == NULL) {
++		return 0;
++	}
++	s9_lsnode_lines++;
++	return 1;
++}
++
++static void
++s9_lsnode_getattr(vnode_t vp, struct attrlist *alp, uint64_t options, struct vnode_attr *va, int error)
++{
++	if (vp == NULL || !s9_lsnode_proc_ok()) {
++		return;
++	}
++	char *path = zalloc(ZV_NAMEI);
++	int len = MAXPATHLEN;
++	if (vn_getpath(vp, path, &len) != 0 || !s9_lsnode_want(path)) {
++		zfree(ZV_NAMEI, path);
++		return;
++	}
++	mount_t mp = vp->v_mount;
++	proc_t p = current_proc();
++	printf("s9lsnode: %s[%d] getattrlist \"%s\" cmn 0x%x vol 0x%x opt 0x%llx err %d: mnt fsid %08x:%08x flag 0x%x on \"%s\" from \"%s\"; "
++	    "va fsid64 %s %08x:%08x fsid %s %08x fileid %s %llu\n",
++	    proc_best_name(p), proc_pid(p), path, alp->commonattr, alp->volattr, options, error,
++	    mp ? mp->mnt_vfsstat.f_fsid.val[0] : 0, mp ? mp->mnt_vfsstat.f_fsid.val[1] : 0, mp ? (unsigned)mp->mnt_flag : 0,
++	    mp ? mp->mnt_vfsstat.f_mntonname : "", mp ? mp->mnt_vfsstat.f_mntfromname : "",
++	    (va && VATTR_IS_SUPPORTED(va, va_fsid64)) ? "yes" : "no", va ? va->va_fsid64.val[0] : 0, va ? va->va_fsid64.val[1] : 0,
++	    (va && VATTR_IS_SUPPORTED(va, va_fsid)) ? "yes" : "no", va ? (unsigned)va->va_fsid : 0,
++	    (va && VATTR_IS_SUPPORTED(va, va_fileid)) ? "yes" : "no", va ? (unsigned long long)va->va_fileid : 0ULL);
++	zfree(ZV_NAMEI, path);
+ }
+ 
+ /*
+@@ -3344,6 +3413,7 @@
+ 	    0, vtype, fixedsize);
+ 
+ out:
++	s9_lsnode_getattr(vp, alp, options, va, error);
+ 	if (va_name) {
+ 		zfree(ZV_NAMEI, va_name);
+ 	}
+--- a/bsd/vfs/vfs_syscalls.c	2026-11-19 12:07:16
++++ b/bsd/vfs/vfs_syscalls.c	2026-11-19 12:07:38
+@@ -13746,6 +13746,14 @@
+ 
+ 	error = fsgetpath_internal(ctx, fsid.val[0], objid, bufsize, realpath,
+ 	    options, &length);
++	{
++		/* S9+ bring-up diagnostic (s9-lsnode-log.patch) */
++		extern int s9_lsnode_want(const char *path);
++		if (!error && s9_lsnode_want(realpath)) {
++			printf("s9lsnode: %s[%d] fsgetpath %08x:%08x id %llu opt 0x%x -> \"%s\"\n", proc_best_name(current_proc()),
++			    proc_pid(current_proc()), fsid.val[0], fsid.val[1], objid, options, realpath);
++		}
++	}
+ 
+ 	if (error) {
+ 		goto out;
+--- a/bsd/kern/kern_descrip.c	2026-11-19 12:07:16
++++ b/bsd/kern/kern_descrip.c	2026-11-19 12:07:38
+@@ -3755,6 +3755,16 @@
+ 			error = vn_getpath_ext(vp, NULL, pathbufp,
+ 			    &pathlen, cmd == F_GETPATH_NOFIRMLINK ?
+ 			    VN_GETPATH_NO_FIRMLINK : 0);
++			{
++				/* S9+ bring-up diagnostic (s9-lsnode-log.patch) */
++				extern int s9_lsnode_want(const char *path);
++				if (error == 0 && s9_lsnode_want(pathbufp)) {
++					printf("s9lsnode: %s[%d] F_GETPATH%s -> \"%s\" mnt fsid %08x:%08x\n", proc_best_name(p), proc_pid(p),
++					    cmd == F_GETPATH_NOFIRMLINK ? "_NOFIRMLINK" : "", pathbufp,
++					    vp->v_mount ? vp->v_mount->mnt_vfsstat.f_fsid.val[0] : 0,
++					    vp->v_mount ? vp->v_mount->mnt_vfsstat.f_fsid.val[1] : 0);
++				}
++			}
+ 			(void)vnode_put(vp);
+ 
+ 			if (error == 0) {

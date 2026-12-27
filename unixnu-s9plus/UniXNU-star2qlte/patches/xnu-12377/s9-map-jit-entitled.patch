@@ -1,0 +1,34 @@
+S9+ 24B156 (M8): MAP_JIT for a process signed with dynamic-codesigning.
+
+mmap asks the MAC policies about every anonymous map, and iOS 27's AMFI hands the MAP_JIT decision to the code signing
+monitor. This kernel runs without one (every Image4 TXM call answers ENOTSUP), so MAP_JIT was refused for everyone.
+m4-ios27-g4b: s9jit, entitled dynamic-codesigning (the kernel reports it), got EINVAL from mmap(MAP_JIT, RWX), and
+JavaScriptCore's own reservation failed the same way, so it never stored its write thunk (g_config+0x358) and ran in LLInt.
+When the policies refuse a MAP_JIT map and the task holds dynamic-codesigning, the map goes ahead with VM_PROT_ALL as its
+maximum; the first 8 are logged as "s9 map jit". Every other refusal stands.
+
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -489,6 +489,22 @@
+ 		 */
+ 		error = mac_proc_check_map_anon(p, current_cached_proc_cred(p),
+ 		    user_addr, user_size, prot, flags, &maxprot);
++		if (error && (flags & MAP_JIT) && IOTaskHasEntitlement(current_task(), "dynamic-codesigning")) {
++			/*
++			 * S9+ 24B156 (s9-map-jit-entitled.patch): iOS 27's AMFI leaves MAP_JIT to the code signing monitor, and
++			 * this kernel has none (TXM calls answer ENOTSUP), so every MAP_JIT was refused, even for a process signed
++			 * with dynamic-codesigning: s9jit's mmap(MAP_JIT, RWX) got EINVAL and JavaScriptCore ran without its JIT
++			 * (m4-ios27-g4b). Holding the entitlement is what the monitor would have checked.
++			 */
++			static int s9_jit_logged;
++			if (s9_jit_logged < 8) {
++				s9_jit_logged++;
++				printf("s9 map jit: %d[%s] MAC error %d on MAP_JIT; allowed for dynamic-codesigning\n", proc_pid(p),
++				    proc_best_name(p), error);
++			}
++			maxprot = VM_PROT_ALL;
++			error = 0;
++		}
+ 		if (error) {
+ 			return EINVAL;
+ 		}

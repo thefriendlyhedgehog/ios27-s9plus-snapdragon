@@ -1,0 +1,41 @@
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -73,6 +73,15 @@
+ vm_offset_t gPanicBase = 0;
+ unsigned int gPanicSize;
+ struct embedded_panic_header *panic_info = NULL;
++
++/*
++ * S9+: UniXNU's ADT has no pram node, and without a panic region a panic prints only its first
++ * line (SavePanicInfo needs debug_buf in gPanicBase). This buffer, in RAM outside DarwinBoot's
++ * window that S9Log reserves from UEFI, stands in. Its text also goes to pmsg through the
++ * console, so it needn't survive the reset.
++ */
++#define S9_PANIC_PHYS   0xAA000000ULL
++#define S9_PANIC_SIZE   0x80000
+ 
+ #if (DEVELOPMENT || DEBUG) && defined(XNU_TARGET_OS_BRIDGE)
+ /*
+@@ -129,7 +138,13 @@
+ 	 * embedded-panic-log-size is the maximum amount of data to store in the buffer
+ 	 */
+ 	if (kSuccess != SecureDTLookupEntry(0, "pram", &entry)) {
+-		return;
++		gPanicBase = ml_io_map_wcomb(S9_PANIC_PHYS, S9_PANIC_SIZE);
++		if (!gPanicBase) {
++			return;
++		}
++		panic_text_len = S9_PANIC_SIZE - sizeof(struct embedded_panic_header);
++		gPanicSize = S9_PANIC_SIZE;
++		goto s9_have_panic_region;
+ 	}
+ 
+ 	if (kSuccess != SecureDTGetProperty(entry, "reg", (void const **)&reg_prop, &size) ||
+@@ -172,6 +187,7 @@
+ 	}
+ #endif /* DEVELOPMENT && defined(XNU_TARGET_OS_BRIDGE) */
+ 
++s9_have_panic_region:
+ #endif
+ 	panic_info = (struct embedded_panic_header *)gPanicBase;
+ 

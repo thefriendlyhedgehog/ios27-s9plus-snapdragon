@@ -1,0 +1,26 @@
+S9+ 24B156 (M6 G4): bindfs takes a kernel_mount's source path from the kernel buffer it is.
+
+Sdm845GpuProbe.cpp (gpu-addon=2) mounts /private/var/ngpu/addons over /System/Library/Extensions from a kernel thread once
+launchd has mounted Data, with kernel_mount and native_bindfs_boot_mount set. bindfs_mount read the source path with
+copyinstr, which only takes user addresses, and the mount failed with EFAULT (m4-ios27-g4jit: "bindfs over
+/System/Library/Extensions: 14"). On 21H461 the addon mount was a mount() from a user context (kern_exec.c). Only a kernel
+mount with the boot flag set takes the path directly; every other mount still copies it in.
+
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -147,7 +147,14 @@
+ 	/*
+ 	 * Get argument
+ 	 */
+-	error = copyinstr(user_data, data, MAXPATHLEN - 1, &count);
++	if (native_bindfs_boot_mount && vfs_iskernelmount(mp)) {
++		/* S9+ (s9-bindfs-kernel-mount.patch): Sdm845GpuProbe's late addon mount is a kernel_mount from a kernel thread,
++		 * whose source path is a kernel buffer; copyinstr refuses that (EFAULT, m4-ios27-g4jit). */
++		count = strlcpy(data, (const char *)user_data, MAXPATHLEN - 1) + 1;
++		error = count > MAXPATHLEN - 1 ? ENAMETOOLONG : 0;
++	} else {
++		error = copyinstr(user_data, data, MAXPATHLEN - 1, &count);
++	}
+ 	if (error) {
+ 		BINDFSERROR("error copying data from user %d\n", error);
+ 		goto error;
