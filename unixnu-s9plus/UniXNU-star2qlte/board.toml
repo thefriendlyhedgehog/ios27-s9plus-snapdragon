@@ -206,6 +206,9 @@ text_fixups = [
     # camera ("settings.processedFileType must be present in self.availablePhotoFileTypes") and Camera aborts at the shutter. There is no HEVC encoder
     # here: mov x10, x0 -> mov w10, #0 at 0x1bf6026e4 (CAMCaptureCapabilities initWithHostProcess:) makes the answer no, for photos and videos.
     "dyld_shared_cache_arm64e.15,72026e4,ea0300aa,0a008052",
+    # 24B156's CameraUI: an iPhone held upright starts the front camera at 1.3x (its sensor sees much wider than ours), an iPad doesn't. Here that
+    # only cut the edges off. -[CAMCaptureCapabilities shouldAdjustZoomOnOrientationChangeForDevicePosition:], b.ne -> b at 0x1bf83cfe0: always no.
+    "dyld_shared_cache_arm64e.15,743cfe0,21010054,09000014",
     # 24B156's locationd, which picks the GPS receiver by the model (product-id above): an iPhone 11 has Intel's modem, and
     # its receiver's constructor waits for ever for it (libICEClient), so locationd's own heartbeat ended it every 240 s and Maps' permission
     # prompt timed out (uw64-uw67). cbz w0 -> b at 0x101786e4c, onto CLGnssUnknownDevice, as on an unknown model.

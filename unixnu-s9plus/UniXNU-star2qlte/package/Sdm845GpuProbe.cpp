@@ -2211,8 +2211,11 @@ void gpuGovernor (void *, wait_result_t)
     gGovMs[gGpuLevel & 7] += dark ? tick * 10 : tick;
     const uint64_t waits = native_adreno_wait_outer[4];
     if (boostLevel && waits != lastWaits && quiet < quietAfter) {
-      if (gGpuLevel < boostLevel && vote (boostLevel)) gGovBoosts = gGovBoosts + 1;
-      if (gGpuLevel >= boostLevel) holdUntil = now + uint64_t (holdMs) * 1000000;
+      // Never above the camera's limit: with a limit below the boost this raised the clock and the governor lowered it again 26 times a second, and the
+      // GPU hung within half a minute (cam53, cam54, s9camlimit=12123)
+      const unsigned camMost = native_s9_camera_on ? native_s9_camera_limit % 10 : 0, boost = camMost && camMost < boostLevel ? camMost : boostLevel;
+      if (gGpuLevel < boost && vote (boost)) gGovBoosts = gGovBoosts + 1;
+      if (gGpuLevel >= boost) holdUntil = now + uint64_t (holdMs) * 1000000;
     }
     lastWaits = waits;
     const unsigned bus = native_s9_cpu_bus;

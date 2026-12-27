@@ -189,6 +189,23 @@ cubic(float part, float *w)
 	w[3] = 0.5f * t3 - 0.5f * t2;
 }
 
+static const float SIDE = 0.08f;	/* s9raw_convert_rows, wide */
+/* The same four, for a picture about half as large as the raw one: all of them count, the nearer the more (a tent 0.65 `step` wide each way: wider is softer, not cleaner), so that no
+ * light is thrown away. Between only two, every other sample did nothing: a coarser grain, and stairs along edges. */
+static inline void
+tent(float part, float step, float *w)
+{
+	float all = 0;
+
+	for (int k = 0; k < 4; k++) {
+		w[k] = fmaxf(1 - fabsf((float)(k - 1) - part) / (0.65f * step), 0);
+		all += w[k];
+	}
+	for (int k = 0; k < 4; k++) {
+		w[k] /= all;
+	}
+}
+
 /* Green at the raw picture's full detail, and red and blue as what they differ from it, which changes slowly: read at the picture pixel's own place.
  * (Until cam45 each colour was read between its own samples alone, two raw pixels apart: half the detail.) */
 void
@@ -198,10 +215,17 @@ s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, 
 	/* the whole width of the sensor, whatever it has */
 	const float step = (float)raw_width / (float)width, left = step / 2 - 0.5f,
 	    top = ((float)raw_height - (float)height * step) / 2 + step / 2 - 0.5f;
-	const int k64 = (int)(4095.0f / FULL * 64 * tone->digital), fine = step < 1.3f;
+	const int k64 = (int)(4095.0f / FULL * 64 * tone->digital), fine = step < 1.4f, wide = step > 1.8f;
 	/* a mild colour matrix, rows adding up to 1, so grey stays grey: the sensor's filters overlap. Less of it in the dark, where it adds noise */
 	const int c = (int)(tone->colour * 256);
-	const int rg = -110 * c / 256, rb = -24 * c / 256, gr = -46 * c / 256, gb = -56 * c / 256, bg = -118 * c / 256, br = -10 * c / 256;
+	/* the front one's is stronger: its filters overlap more (about what Samsung's tuning has for lamps) */
+	static const int matrix[2][6] = { { -110, -24, -46, -56, -118, -10 }, { -190, -90, -24, -66, -246, 4 } };
+	const int *m6 = matrix[tone->front != 0];
+	const int rg = m6[0] * c / 256, rb = m6[1] * c / 256, gr = m6[2] * c / 256, gb = m6[3] * c / 256, bg = m6[4] * c / 256, br = m6[5] * c / 256;
+	/* The front lens gives its corners little light: a curve over the distance from the middle (squared, 1 at the full sensor's corner), fitted to the
+	 * table in Samsung's tuning. That mode is the middle 2640x1980 of 3280x2464. */
+	const float shade = tone->front != 0 ? tone->shade : 0, corner = 1640.0f * 1640 + 1232.0f * 1232;
+	int bright[MAX_OUT];
 	const int rr = 256 - rg - rb, gg = 256 - gr - gb, bb = 256 - bg - br;
 	const uint32_t half = raw_width / 2;
 	const float noisy = tone->digital * (2 - tone->colour), same = between(10 * noisy, 0, 200), detail = between(1.5f * tone->colour - 0.5f, 0.25f, 1);
@@ -211,6 +235,7 @@ s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, 
 	struct split split[8];		/* raw row q is in q % 8, and so is what came of it */
 	struct full full[8];
 	int have_split[8], have_full[8];
+	int16_t blend[MAX_WIDTH + 2 * PAD];
 	int16_t mixed[3][MAX_WIDTH + 2 * PAD];	/* green, red's and blue's difference at this picture row */
 	int32_t r[MAX_OUT], g[MAX_OUT], b[MAX_OUT];
 	uint8_t R[2][MAX_OUT], G[2][MAX_OUT], B[2][MAX_OUT];	/* the picture's last even and odd row */
@@ -241,6 +266,9 @@ s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, 
 			taps[k][x] = w[k];
 		}
 	}
+	for (uint32_t x = 0; x < width; x++) {
+		bright[x] = k64;
+	}
 	for (uint32_t y = from; y < to && y < height; y++) {
 		float at = between(top + (float)(turned ? height - 1 - y : y) * step, 0, (float)raw_height - 1.001f), w[4];
 		const struct full *rows[4];	/* from the raw row before the one above this place */
@@ -265,7 +293,21 @@ s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, 
 			fill_green(near, &full[q % 8], raw_width, q % 2 ? 0 : 1, detail, same);
 			have_full[q % 8] = q;
 		}
-		if (fine) {
+		if (wide) {	/* no share is below 0, so sixteen bits hold it */
+			tent(at - (float)first, step, w);
+			const int16_t w0 = (int16_t)(w[0] * 16 + 0.5f), w2 = (int16_t)(w[2] * 16 + 0.5f), w3 = (int16_t)(w[3] * 16 + 0.5f), w1 = (int16_t)(16 - w0 - w2 - w3);
+			const int16_t *a = rows[0]->green, *b1 = rows[1]->green, *b2 = rows[2]->green, *z = rows[3]->green;
+			for (uint32_t i = 0; i < raw_width + 2 * PAD; i += 8) {
+				int16x8_t v = vmlaq_n_s16(vmulq_n_s16(vld1q_s16(b1 + i), w1), vld1q_s16(b2 + i), w2);
+				v = w0 != 0 ? vmlaq_n_s16(v, vld1q_s16(a + i), w0) : v;
+				vst1q_s16(blend + i, w3 != 0 ? vmlaq_n_s16(v, vld1q_s16(z + i), w3) : v);
+			}
+			/* and across, for the whole row at once: SIDE of each neighbour; the read between two samples below does the rest */
+			for (uint32_t i = 8; i < raw_width + PAD; i += 8) {
+				int16x8_t v = vld1q_s16(blend + i), n = vhaddq_s16(vld1q_s16(blend + i - 1), vld1q_s16(blend + i + 1));
+				vst1q_s16(mixed[0] + i, vaddq_s16(v, vqrdmulhq_n_s16(vsubq_s16(n, v), (int16_t)(2 * SIDE * 32768))));
+			}
+		} else if (fine) {
 			cubic(at - (float)first, w);
 			const int w0 = (int)(w[0] * 16), w2 = (int)(w[2] * 16), w3 = (int)(w[3] * 16), w1 = 16 - w0 - w2 - w3;
 			for (uint32_t i = 0; i < raw_width + 2 * PAD; i++) {
@@ -306,14 +348,29 @@ s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, 
 				vst1q_s32(g + x, four(mixed[0] + PAD, all + x, all_part + 2 * x));
 			}
 		}
+		const float across = ((float)(y | 7) - ((float)height - 1) / 2) * step;	/* the same for eight rows: it changes slowly */
+		for (uint32_t x = 0; x < width && shade > 0 && (y == from || y % 8 == 0); x++) {
+			float along = ((float)x - ((float)width - 1) / 2) * step, d = (along * along + across * across) / corner;
+			bright[x] = (int)((float)k64 * (1 + shade * d * (1.45f + d * (3.33f - 3.54f * d))));
+		}
 		for (uint32_t x = 0; x < width; x++) {
-			int vg = (g[x] >> 2) * k64 >> 12, vr = ((r[x] + g[x]) >> 2) * k64 >> 12, vb = ((b[x] + g[x]) >> 2) * k64 >> 12;
+			const int k = bright[x];
+			int vg = (g[x] >> 2) * k >> 12, vr = ((r[x] + g[x]) >> 2) * k >> 12, vb = ((b[x] + g[x]) >> 2) * k >> 12;
 			vr = vr > 4095 ? 4095 : vr;
 			vg = vg > 4095 ? 4095 : vg;
 			vb = vb > 4095 ? 4095 : vb;
 			r[x] = limit((vr * rr + vg * rg + vb * rb) >> 8, 4095);
 			g[x] = limit((vr * gr + vg * gg + vb * gb) >> 8, 4095);
 			b[x] = limit((vr * br + vg * bg + vb * bb) >> 8, 4095);
+			}
+		/* front: what comes near the top loses its colour on the way there, or bright skin turns yellow: green ends first */
+		for (uint32_t x = 0; x < width && tone->front != 0; x++) {
+			int m = r[x] > g[x] ? r[x] : g[x];
+			m = m > b[x] ? m : b[x];
+			int w = m > 3300 ? (m - 3300) * 82 >> 8 : 0;	/* 256 / 795 in 256ths */
+			r[x] += (m - r[x]) * w >> 8;
+			g[x] += (m - g[x]) * w >> 8;
+			b[x] += (m - b[x]) * w >> 8;
 		}
 		for (uint32_t x = 0; x < width; x++) {
 			Ro[x] = curve[r[x]];
@@ -444,6 +501,48 @@ s9raw_steady(const uint16_t *past, uint16_t *next, int dx, int dy, float noise, 
 	}
 }
 
+/* Two neighbours: what each adds. Its difference counts in full up to half of `most`, then less and less, and not at all from `most` on. */
+static inline int8x16_t
+towards(uint8x16_t here, uint8x16_t n, uint8x16_t k, uint8x16_t most)
+{
+	uint8x16_t an = vabdq_u8(n, here), ak = vabdq_u8(k, here);
+	int8x16_t vn = vreinterpretq_s8_u8(vminq_u8(an, vqsubq_u8(most, an))), vk = vreinterpretq_s8_u8(vminq_u8(ak, vqsubq_u8(most, ak)));
+
+	return vaddq_s8(vbslq_s8(vcgeq_u8(n, here), vn, vnegq_s8(vn)), vbslq_s8(vcgeq_u8(k, here), vk, vnegq_s8(vk)));	/* at most 2 * 60 */
+}
+
+void
+s9raw_smooth(const uint8_t *in, uint8_t *out, uint32_t line, uint32_t width, uint32_t height, uint32_t pair, uint32_t apart, float threshold,
+    uint32_t from, uint32_t to)
+{
+	const uint8_t most = (uint8_t)(2 * between(threshold, 0, 60) + 0.5f);
+	const uint32_t off = apart * pair;
+	const uint8x16_t reach = vdupq_n_u8(most);
+
+	for (uint32_t y = from; y < to && y < height; y++) {
+		const uint8_t *v = in + (size_t)y * line, *u = y >= apart ? v - (size_t)apart * line : v, *d = y + apart < height ? v + (size_t)apart * line : v;
+		uint8_t *o = out + (size_t)y * line;
+		if (most < 2 || width < 2 * off + 16) {
+			memcpy(o, v, width);
+			continue;
+		}
+		memcpy(o, v, off);
+		memcpy(o + width - off, v + width - off, off);
+		for (uint32_t x = off; ; x = x + 16 < width - off - 16 ? x + 16 : width - off - 16) {	/* the last sixteen may overlap the ones before */
+			uint8x16_t here = vld1q_u8(v + x);
+			int8x16_t a = towards(here, vld1q_u8(v + x - off), vld1q_u8(v + x + off), reach), b = towards(here, vld1q_u8(u + x), vld1q_u8(d + x), reach),
+			    e = towards(here, vld1q_u8(u + x - off), vld1q_u8(d + x + off), reach), f = towards(here, vld1q_u8(u + x + off), vld1q_u8(d + x - off), reach);
+			int16x8_t low = vaddl_s8(vget_low_s8(a), vget_low_s8(b)), high = vaddl_high_s8(a, b);
+			low = vaddw_s8(vaddw_s8(vaddq_s16(low, low), vget_low_s8(e)), vget_low_s8(f));
+			high = vaddw_high_s8(vaddw_high_s8(vaddq_s16(high, high), e), f);
+			vst1q_u8(o + x, vreinterpretq_u8_s8(vaddq_s8(vreinterpretq_s8_u8(here), vrshrn_high_n_s16(vrshrn_n_s16(low, 4), high, 4))));
+			if (x == width - off - 16) {
+				break;
+			}
+		}
+	}
+}
+
 void
 s9raw_sharpen(const uint8_t *in, uint32_t in_line, uint8_t *out, uint32_t out_line, uint32_t width, uint32_t height, float noise, uint32_t from, uint32_t to)
 {
@@ -484,7 +583,7 @@ s9raw_noise(const uint32_t *offs)
 void
 s9raw_measure(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, uint32_t line, struct s9raw_look *look)
 {
-	double r = 0, g = 0, b = 0, level = 0, weight = 0;
+	double r = 0, g = 0, b = 0, level = 0, weight = 0, middle = 0, inside = 0;
 	uint32_t good = 0, blown = 0, all = 0;
 	uint32_t cols = raw_width / 2, rows = raw_height / 2;
 
@@ -502,6 +601,8 @@ s9raw_measure(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, uint3
 			}
 			float fr = (float)sr / 16, fg = (float)sg / 16, fb = (float)sb / 16;
 			level += w * (0.25 * fr + 0.6 * fg + 0.15 * fb);
+			middle += (w - 1) * (0.25 * fr + 0.6 * fg + 0.15 * fb);
+			inside += w - 1;
 			weight += w;
 			all++;
 			if (fr >= FULL - 20 || fg >= FULL - 20 || fb >= FULL - 20) {
@@ -522,16 +623,28 @@ s9raw_measure(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, uint3
 	}
 	look->level = weight > 0 ? (float)(level / weight) : 0;
 	look->level = look->level < 0 ? 0 : look->level;
+	look->middle = inside > 0 && middle > 0 ? (float)(middle / inside) : 0;
 	look->blown = all != 0 ? (float)blown / (float)all : 0;
 }
 
 int
 s9raw_adjust(struct s9raw_auto *a, const struct s9raw_look *look, uint32_t exposure, uint32_t gain, uint32_t max_exposure, uint32_t slowest)
 {
+	/* a lamp above the head mustn't leave the face dark: the front one goes mostly by the middle */
+	const float level = a->front ? 0.3f * look->level + 0.7f * look->middle : look->level;
+
 	/* white balance: the picture's average is taken as grey, within what daylight and lamps give, and approached slowly */
 	if (!a->fixed && look->r > 2 && look->b > 2 && look->g > 4) {
 		float red = between(look->g / look->r, 1.0f, 3.2f), blue = between(look->g / look->b, 1.0f, 3.2f);
 		float step = a->frames < 8 ? 0.5f : 0.05f;
+		if (a->front) {
+			/* A face makes the average warm in any light: to call that grey takes the colour out of the skin. So only the kinds of light there are
+			 * (red's gain times blue's is about 3.3 for daylight and for lamps), and lamps stay a little warm. */
+			float warm = log2f(blue / red), tint = between(red * blue, 3.0f, 3.65f);
+			warm = -0.2f + 0.75f * (between(warm, -0.6f, 1.6f) + 0.2f);
+			red = sqrtf(tint / exp2f(warm));
+			blue = tint / red;
+		}
 		if (a->red == 0) {
 			a->red = red;
 			a->blue = blue;
@@ -544,12 +657,12 @@ s9raw_adjust(struct s9raw_auto *a, const struct s9raw_look *look, uint32_t expos
 	a->frames++;
 
 	/* the sensor can give no more: brighten what there is, up to eight times */
-	float full = exposure >= slowest && gain >= MAX_GAIN ? between(0.15f * FULL / between(look->level, 1, FULL), 1, 8) : 1;
+	float full = exposure >= slowest && gain >= MAX_GAIN ? between(0.15f * FULL / between(level, 1, FULL), 1, 8) : 1;
 	a->digital = a->digital == 0 ? full : a->digital + (full - a->digital) * 0.2f;
 
 	/* exposure: the average at 16 % of full scale; new values show two frames later, so change on every third frame only */
-	float want = 0.16f * FULL / between(look->level, 1, FULL);
-	if (look->blown > 0.10f) {
+	float want = 0.16f * FULL / between(level, 1, FULL);
+	if (look->blown > (a->front ? 0.2f : 0.10f)) {
 		want = fminf(want, 0.8f);
 	}
 	if (a->frames % 3 != 1 || (want > 0.9f && want < 1.12f)) {
@@ -608,7 +721,7 @@ s9raw_sharpness(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, uin
 	return (float)(sum / n / (light * light));
 }
 
-enum { FAR = 100, NEAR = 420, COARSE = 24, FINE = 8, REST = 172 };
+enum { FAR = 100, NEAR = 420, COARSE = 24, FINE = 8, REST = 172, FRONT_FAR = 220, FRONT_NEAR = 436, FRONT_REST = 269 };
 enum { WAIT, SWEEP, CLOSE, SETTLE, HOLD };
 
 int
@@ -653,6 +766,8 @@ s9raw_refocus(struct s9raw_focus *f, uint64_t frame, uint32_t at, float sharpnes
 		f->count = 0;
 		return 0;
 	}
+	const uint32_t far = f->front ? FRONT_FAR : FAR, nearest = f->front ? FRONT_NEAR : NEAR;
+
 	if (f->state == WAIT) {		/* until the picture is steady, or a second and a half */
 		float change = f->last > 0 ? fabsf(sharpness / f->last - 1) : 1;
 		f->still = change < 0.15f ? f->still + 1 : 0;
@@ -665,14 +780,14 @@ s9raw_refocus(struct s9raw_focus *f, uint64_t frame, uint32_t at, float sharpnes
 		f->best_at = f->previous_at = 0;
 		f->lowest = INFINITY;
 		f->step = COARSE;
-		f->end = NEAR;
+		f->end = nearest;
 		/* a second search looks around the last place first */
-		f->near = f->found != 0 && f->found >= FAR + 2 * COARSE && f->found + 2 * COARSE <= NEAR;
+		f->near = f->found != 0 && f->found >= far + 2 * COARSE && f->found + 2 * COARSE <= nearest;
 		if (f->near) {
 			f->end = f->found + 2 * COARSE;
 			return go(f, SWEEP, f->found - 2 * COARSE);
 		}
-		return go(f, SWEEP, FAR);
+		return go(f, SWEEP, far);
 	}
 	if (at != f->position) {	/* the driver hasn't moved it yet */
 		return 0;
@@ -708,11 +823,11 @@ s9raw_refocus(struct s9raw_focus *f, uint64_t frame, uint32_t at, float sharpnes
 			f->best = f->before = f->after = 0;
 			f->best_at = 0;
 			f->lowest = INFINITY;
-			f->end = NEAR;
-			return go(f, SWEEP, FAR);
+			f->end = nearest;
+			return go(f, SWEEP, far);
 		}
 		if (f->best < 1.2f * f->lowest) {	/* nothing to focus on: Lineage's place in the dark */
-			return go(f, SETTLE, REST);
+			return go(f, SETTLE, f->front ? FRONT_REST : REST);
 		}
 		if (f->state == SWEEP) {
 			uint32_t top = summit(f);

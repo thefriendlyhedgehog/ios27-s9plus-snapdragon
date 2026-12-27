@@ -85,6 +85,8 @@ extern CMIOExtensionProperty const CMIOExtensionPropertyStreamPosition;	/* AVCap
 @end
 
 enum { W = 1280, H = 720, FPS = 30, IN_FLIGHT = 5, EXPOSURE = 1500 /* lines, to begin with */, PHOTO_W = 1920, PHOTO_H = 1080 };
+/* Of the noise s9raw_noise() finds, what is left to smooth away within a picture of the front camera: brightness and colours (experiments/s9raw/selfie.py) */
+static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE = 4;	/* the brightness a second time only above this much noise */
 #define SAY(...) os_log(OS_LOG_DEFAULT, "s9cam: " __VA_ARGS__)
 
 /* A photo iOS asked for: it is made from a few of the sensor's pictures, larger than the stream's, with the light if it should be */
@@ -94,7 +96,7 @@ enum { W = 1280, H = 720, FPS = 30, IN_FLIGHT = 5, EXPOSURE = 1500 /* lines, to 
 	uint32_t frames;			/* seen in this step */
 	uint32_t taken, wanted;			/* pictures put together */
 	uint32_t turn;
-	bool light, searched;
+	bool light, searched, front;
 	uint32_t line_exposure, code;		/* exposure and gain for the flash */
 	float dark;				/* the brightness without any light, for one line and no gain */
 	float first;				/* and in the first picture taken */
@@ -242,6 +244,20 @@ deliver(S9Photo *photo, uint64_t uptime)
 		uint8_t *out = pixels.mutableBytes;
 		uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 
+		if (photo->front && photo->noise[0] > WORTH) {	/* there and back; the third time for the colours ends in `other` */
+			NSMutableData *other = [NSMutableData dataWithLength:photo->picture.length];
+			uint8_t *a = photo->picture.mutableBytes, *b = other.mutableBytes;
+			const float bright = LEFT_BRIGHT * photo->noise[0], coloured = LEFT_COLOUR * photo->noise[1];
+			s9raw_smooth(a, b, PHOTO_W, PHOTO_W, PHOTO_H, 1, 1, bright, 0, PHOTO_H);
+			s9raw_smooth(b, a, PHOTO_W, PHOTO_W, PHOTO_H, 1, 2, bright, 0, PHOTO_H);
+			a += PHOTO_W * PHOTO_H;
+			b += PHOTO_W * PHOTO_H;
+			s9raw_smooth(a, b, PHOTO_W, PHOTO_W, PHOTO_H / 2, 2, 1, coloured, 0, PHOTO_H / 2);
+			s9raw_smooth(b, a, PHOTO_W, PHOTO_W, PHOTO_H / 2, 2, 2, coloured, 0, PHOTO_H / 2);
+			s9raw_smooth(a, b, PHOTO_W, PHOTO_W, PHOTO_H / 2, 2, 4, coloured, 0, PHOTO_H / 2);
+			memcpy(a, b, PHOTO_W * PHOTO_H / 2);
+			memset_s(other.mutableBytes, other.length, 0, other.length);
+		}
 		s9raw_sharpen(l, PHOTO_W, sharp.mutableBytes, PHOTO_W, PHOTO_W, PHOTO_H, photo->noise[0] / 2, 0, PHOTO_H);
 		l = sharp.bytes;
 		for (uint32_t y = 0; y < PHOTO_H; y++) {
@@ -385,6 +401,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 			return 0;	/* not in the middle of a search */
 		}
 		photo->light = _lens == 1 && (photo.flash == 1 || (photo.flash == 2 && used > 6 * most));
+		photo->front = _lens == 0;
 		photo->before = *automatic;
 		photo->exposure = h->exposure;
 		photo->gain = h->gain;
@@ -475,11 +492,11 @@ deliver(S9Photo *photo, uint64_t uptime)
 	uint8_t *data = malloc(size);
 	const struct s9cam_header *h = (const struct s9cam_header *)data;
 	const uint8_t *raw = data + sizeof *h;
-	struct s9raw_auto automatic = { 0 };
-	struct s9raw_focus focus = { 0 };
+	struct s9raw_auto automatic = { .front = _lens == 0 };
+	struct s9raw_focus focus = { .front = _lens == 0 };
 	uint16_t *past = calloc(W * H * 3, sizeof *past);	/* s9raw_steady: brightness, then colours, of the last picture and of this one */
 	struct s9raw_sums *sums = calloc(1, sizeof *sums);
-	uint8_t *work = calloc(W * H * 3 / 2, 1);	/* the picture before it is copied out */
+	uint8_t *work = calloc(W * H * 3, 1);	/* the picture before it is copied out; and again, for s9raw_smooth */
 	static _Atomic(uint64_t) spent[4];	/* processor time since the last line about it: convert, steady, sharpen and copy out, read and measure */
 	__block struct { float of[2]; bool first; int dx, dy; unsigned moves; uint32_t turn; } state = { { 0, 0 }, true, 0, 0, 0, 0 };
 	uint32_t exposure = EXPOSURE, gain = 0, light = 0;	/* what the sensor was last asked for */
@@ -507,7 +524,9 @@ deliver(S9Photo *photo, uint64_t uptime)
 			s9raw_measure(raw, h->width, h->height, h->line, &look);
 			/* less colour above four times the sensor's gain, down to half at its sixteen */
 			float more = log2f(1024.0f / (float)(1024 - (h->gain < 1000 ? h->gain : 1000))) - 2;
-			struct s9raw_tone tones = { automatic.red, automatic.blue, automatic.digital, more <= 0 ? 1 : more >= 2 ? 0.5f : 1 - more / 4 };
+			more = fminf(fmaxf(more, 0), 2);
+			struct s9raw_tone tones = { automatic.red, automatic.blue, automatic.digital, _lens == 0 ? 1 - more * 0.175f : 1 - more / 4, _lens == 0,
+			    1 - more / 4 };
 			S9Photo *photo = _frame > 8 ? [self photo] : nil;
 			bool hold = false, change = false;
 			uint32_t wanted = photo == nil ? 0 : [self advance:photo header:h raw:raw look:&look automatic:&automatic focus:&focus tone:&tones hold:&hold
@@ -515,7 +534,9 @@ deliver(S9Photo *photo, uint64_t uptime)
 			/* not both at once: the search compares frames, which have to be equally bright */
 			if (!hold && !s9raw_focusing(&focus)) {
 				change |= s9raw_adjust(&automatic, &look, h->exposure, h->gain, h->max_exposure,
-				    photo != nil && photo->light ? h->max_exposure : S9CAM_SLOWEST * h->max_exposure);
+				    photo != nil && photo->light ? h->max_exposure :
+				    /* nothing steadies the front one, and it is held in one hand: 1/24 s, not 1/15 */
+				    _lens == 0 ? h->max_exposure * 5 / 4 : S9CAM_SLOWEST * h->max_exposure);
 			}
 			if (change) {
 				exposure = automatic.exposure;
@@ -581,12 +602,26 @@ deliver(S9Photo *photo, uint64_t uptime)
 					    H / 2, from / 2, to / 2);
 					atomic_fetch_add(&spent[1], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t);
 				};
+				uint8_t *l2 = work + W * H * 3 / 2, *c2 = l2 + W * H;
+				const bool smooth = self->_lens == 0 && bright > WORTH;
+				const bool twice = bright > TWICE;
+				const uint8_t *colours = smooth ? c2 : c, *grey = smooth && !twice ? l2 : l;
+				/* round 0: into the second picture; 1: back; 2: the colours once more */
+				void (^calm)(size_t, int) = ^(size_t i, int round) {
+					uint32_t from = (uint32_t)(i * PARTS / BANDS) * 16, to = (uint32_t)((i + 1) * PARTS / BANDS) * 16;
+					uint64_t t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+					if (round == 0 || (round == 1 && twice)) {
+						s9raw_smooth(round ? l2 : l, round ? l : l2, W, W, H, 1, 1u << round, LEFT_BRIGHT * bright, from, to);
+					}
+					s9raw_smooth(round == 1 ? c2 : c, round == 1 ? c : c2, W, W, H / 2, 2, 1u << round, LEFT_COLOUR * coloured, from / 2, to / 2);
+					atomic_fetch_add(&spent[2], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t);
+				};
 				void (^finish)(size_t) = ^(size_t i) {
 					uint32_t from = (uint32_t)(i * PARTS / BANDS) * 16, to = (uint32_t)((i + 1) * PARTS / BANDS) * 16;
 					uint64_t t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-					s9raw_sharpen(l, W, luma, lumaRow, W, H, bright, from, to);
+					s9raw_sharpen(grey, W, luma, lumaRow, W, H, smooth ? bright * 0.4f : bright, from, to);
 					for (uint32_t y = from / 2; y < to / 2; y++) {
-						memcpy(chroma + (size_t)y * chromaRow, c + y * W, W);
+						memcpy(chroma + (size_t)y * chromaRow, colours + y * W, W);
 					}
 					atomic_fetch_add(&spent[2], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t);
 				};
@@ -606,6 +641,9 @@ deliver(S9Photo *photo, uint64_t uptime)
 				state.moves += dx != 0 || dy != 0;
 				atomic_fetch_add(&spent[1], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t);
 				dispatch_apply(BANDS, DISPATCH_APPLY_AUTO, steady);
+				for (int round = 0; smooth && round < 3; round++) {
+					dispatch_apply(BANDS, DISPATCH_APPLY_AUTO, ^(size_t i) { calm(i, round); });
+				}
 				dispatch_apply(BANDS, DISPATCH_APPLY_AUTO, finish);
 				state.turn = 1 - state.turn;
 				for (int k = 0; k < 2; k++) {
@@ -639,7 +677,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 	}
 	free(sums);
 	if (work != NULL) {
-		memset_s(work, W * H * 3 / 2, 0, W * H * 3 / 2);
+		memset_s(work, W * H * 3, 0, W * H * 3);
 	}
 	free(work);
 	free(data);

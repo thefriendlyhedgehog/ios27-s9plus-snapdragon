@@ -454,6 +454,19 @@ index 3ba898a519ff7580db6eb79ade2d5d6c89d88091..0cc579bb6b01e61c1af0839ba55c877d
      NativeAdrenoPreemptStats preemptStats() const {return preempt_.stats();}
      /* The interrupt's side of a switch: the ring the CP moved to is the one whose write pointer is given again. Returns whether a
       * switch completed. Called from the GPU interrupt (native_adreno_preempt_irq). */
+diff --git a/NativeAdrenoUserClient.cpp b/NativeAdrenoUserClient.cpp
+index 44524b8fdc11b0e7913b42166e29daa32d264da8..7306bffac9c05e4fda80e3495c4748667c5ce8e3 100644
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -588,7 +588,7 @@ IOReturn NativeAdrenoUserClient::dispatch(uint32_t method,const void *input,
+         NativeAdrenoAbiBoMapReply reply{};
+         status=mapBo(&request,&reply);
+         if(!status)memcpy(output,&reply,sizeof(reply));
+-        else {
++        else if(vm_) { /* closed (kIOReturnNotReady: its app is leaving) it has none: a panic here on 2026-12-27 */
+             /* Why maps fail (int-135: 55 of 191, and the translator answers each as a device out-of-memory): status, count, and what the table
+              * held and the failed request asked for the last time. */
+             unsigned at=0;while(at<5 && native_adreno_map_fail[at][0] && native_adreno_map_fail[at][0]!=(uint32_t)status)++at;
 diff --git a/NativeAdrenoVm.cpp b/NativeAdrenoVm.cpp
 index dbe1361df4ace5576a9f6fef76133dbd437ab255..160f67948fcd114bcc4264b36c47de00b8dbad23 100644
 --- a/NativeAdrenoVm.cpp

@@ -15,7 +15,7 @@
 //   titan_top_gdsc; MCLK2 on TLMM 15; 8 ms; CCI master 1 (TLMM 19 data, 20 clock), address 0x10, register 0x0016.
 // The rear one, in kRear below: six supplies of a second power chip (S2MPB03, 0x56 on TLMM 11 and 74), reset TLMM 25, MCLK0 on TLMM 13,
 // CCI master 0, address 0x1a. Its lens motor (AK7374, 0x0c on TLMM 89 and 90, Lineage's i2c@890000) has two supplies of the S2MPB02, LDO14 3.3 V
-// and LDO10 1.8 V; it takes a 9-bit position. The stabiliser and the aperture on the same bus stay off.
+// and LDO10 1.8 V; it takes a 9-bit position. The front one has a motor too (AK7372, 0x0c on TLMM 93 and 94, Lineage's i2c@89c000, LDO16 2.8 V).
 // The S2MPB02 is a small power chip at 0x59 on an I2C bus made of two plain pins (TLMM 23 data, 24 clock; i2c-gpio in Lineage). Its LDO n
 // is register 0x1d + n: bit 7 on, bits 6:0 the voltage.
 //
@@ -50,7 +50,7 @@ extern "C" { volatile uint32_t native_s9_camera_on; }   // a sensor streams: Sdm
 
 namespace {
 
-constexpr uint64_t kGcc = 0x00100000, kCamcc = 0x0ad00000, kCci = 0x0ac4a000, kTlmm = 0x0350b000;   // TLMM from pin 11 (east tile) to pin 90 (south tile)
+constexpr uint64_t kGcc = 0x00100000, kCamcc = 0x0ad00000, kCci = 0x0ac4a000, kTlmm = 0x0350b000;   // TLMM from pin 11 (east tile) to pin 94 (south tile)
 constexpr unsigned kCciPins[] = {17, 18, 19, 20};   // master 0's data and clock, master 1's
 
 struct Map {
@@ -89,7 +89,7 @@ void spinUs(uint32_t us)
 }
 
 // ---- TLMM: CFG +0 (pull 1:0, function 5:2, drive 8:6, output enable 9), IN_OUT +4 (in 0, out 1)
-uint32_t at(unsigned pin) { return ((pin >= 12 && pin <= 26) || pin == 89 || pin == 90 ? 0x800000u : 0u) + 0x1000 * pin - 0xb000; }
+uint32_t at(unsigned pin) { return ((pin >= 12 && pin <= 26) || (pin >= 89 && pin <= 96) ? 0x800000u : 0u) + 0x1000 * pin - 0xb000; }
 void pinOut(unsigned pin, bool high)
 {
   gPin.wr(at(pin) + 4, high ? 2 : 0);
@@ -100,7 +100,7 @@ void pinFunc(unsigned pin, uint32_t function, uint32_t pull, uint32_t drive) { g
 // ---- the power chips' buses: open drain, the output held at 0 and its enable switched
 bool gStuck;
 struct Chip { unsigned sda, scl; uint8_t address; };
-constexpr Chip kMain = {23, 24, 0x59}, kSecond = {11, 74, 0x56}, kMotor = {89, 90, 0x0c}, kIris = {89, 90, 0x4c},   // S2MPB02, S2MPB03, the lens, its aperture
+constexpr Chip kMain = {23, 24, 0x59}, kSecond = {11, 74, 0x56}, kMotor = {89, 90, 0x0c}, kFrontMotor = {93, 94, 0x0c}, kIris = {89, 90, 0x4c},   // S2MPB02, S2MPB03, the lens, its aperture
                kSteady = {89, 90, 0x24}, kExpander = {123, 124, 0x22};   // its stabiliser; the PCAL6524 with that one's reset
 unsigned gSda, gScl;
 uint8_t gChip;
@@ -232,8 +232,23 @@ struct Sensor {
   uint32_t lanes, phyLanes, csidLanes;
   uint32_t width, height, frameLines, margin;      // of the mode below; the longest exposure is frameLines - margin
   Table start, mode, streamOn, streamOff, holdOn, holdOff;
-  bool lens;                                       // it has a focus motor
+  const struct Motor *lens;                        // its focus motor
+  bool twoExposures;                               // its mode is an HDR one (0x0220 = 0x61), where half the pixels take their exposure from 0x0224: the
+                                                   // same as the others', as Lineage does. Left at the list's 161 lines they were almost black (to cam51)
 };
+// A focus motor: a 9-bit position, sent as 00 hh ll with the bits at the top. Lineage's order for both: 00 00, 00 and `ready`, 02 00 (active), then
+// positions. Rear: 145 to 240 in the dark, resting at 172. Front (camdbg.txt): 269 first, then 294, 320, 269; its region in the vendor's file is all
+// 511. `park` is what `ready` stands for, where the springs hold the lens without power: it is taken there before the power goes, or it knocks.
+struct Motor {
+  Chip bus;
+  Rail rails[2];
+  unsigned railCount;
+  uint8_t ready;
+  uint32_t rest, park, low;
+  bool rear;                                       // the aperture and the stabiliser are on its bus
+};
+constexpr Motor kRearLens = {kMotor, {{"ldo14", 0x2b, 0x6c}, {"ldo10", 0x27, 0x30}}, 2, 0x2c, 172, 88, 88, true},
+                kFrontLens = {kFrontMotor, {{"ldo16", 0x2d, 0x58}}, 1, 0x90, 269, 288, 88, false};
 #ifdef S9_CAMERA_TABLES
 #define LIST(name) {name, sizeof name / sizeof name[0]}
 #define LISTS(sensor, mode) LIST(sensor##_start), LIST(sensor##_##mode), LIST(sensor##_stream_on), LIST(sensor##_stream_off), LIST(sensor##_hold_on), LIST(sensor##_hold_off)
@@ -241,10 +256,10 @@ struct Sensor {
 #define LISTS(sensor, mode) {}, {}, {}, {}, {}, {}
 #endif
 const Sensor kFront = {"front", 0x320, 0x10, 1, 12, 15, 0x4044, 0x405c, &kMain, {{"ldo13", 0x2a, 0x58}, {"ldo6", 0x23, 0x30}, {"ldo5", 0x22, 0x24}}, 3,
-                       2, 0x5068, 0x504c, 0x5064, 2, 0x05, 0x10, 2640, 1980, 0x0a22, 20, LISTS(cam_imx320, mode0_2640x1980), false};
+                       2, 0x5068, 0x504c, 0x5064, 2, 0x05, 0x10, 2640, 1980, 0x0a22, 20, LISTS(cam_imx320, mode0_2640x1980), &kFrontLens, true};
 const Sensor kRear = {"rear", 0x345, 0x1a, 0, 25, 13, 0x4004, 0x401c, &kSecond,
                       {{"ldo3", 0x05, 0x2c}, {"ldo1", 0x03, 0x18}, {"ldo6", 0x08, 0x2a}, {"ldo2", 0x04, 0x20}, {"ldo5", 0x07, 0x38}, {"ldo4", 0x06, 0x20}}, 6,
-                      0, 0x5020, 0x5004, 0x501c, 4, 0x55, 0x3210, 2016, 1512, 19104, 32, LISTS(cam_imx345, mode5_2016x1512), true};
+                      0, 0x5020, 0x5004, 0x501c, 4, 0x55, 0x3210, 2016, 1512, 19104, 32, LISTS(cam_imx345, mode5_2016x1512), &kRearLens, false};
 const Sensor *const kSensors[] = {&kFront, &kRear};
 const Sensor *gUse = &kFront;                      // the one in use: one at a time
 
@@ -308,16 +323,15 @@ void railsOff()
   convertersOff();
 }
 
-// ---- the lens motor. Lineage's order: 00 00, 00 2c, 02 00 (active), then positions as 00 hh ll, the 9 bits at the top. Lineage used 145 to 240
-// in the dark and rested at 172. It is let down in steps before the power goes, as Linux's ak7375.c does, so that it doesn't knock.
-constexpr Rail kLensRails[] = {{"ldo14", 0x2b, 0x6c}, {"ldo10", 0x27, 0x30}};
-constexpr uint32_t kLensRest = 172, kLensLow = 88, kLensTop = 511;
+// ---- the lens motor of the camera in use. It is let down in steps before the power goes, as Linux's ak7375.c does, so that it doesn't knock.
+constexpr uint32_t kLensTop = 511;
 uint32_t gLens;   // where it is; 0: none, or it doesn't answer
 bool lensMove(uint32_t to)
 {
-  to = to > kLensTop ? kLensTop : to < kLensLow ? kLensLow : to;
+  const Motor &m = *gUse->lens;
+  to = to > kLensTop ? kLensTop : to < m.low ? m.low : to;
   const uint8_t bytes[] = {0x00, uint8_t(to >> 1), uint8_t(to << 7)};
-  use(kMotor);
+  use(m.bus);
   if (!chipSend(bytes, 3)) return false;
   gLens = to;
   return true;
@@ -416,37 +430,49 @@ void steadyOn()   // after the lens's supplies, which it shares; the camera work
 }
 void lensRailsOff()
 {
+  const Motor &m = *gUse->lens;
   use(kMain);
-  for (int i = 1; i >= 0; i--)
-    if (!pmicWrite(kLensRails[i].reg, kLensRails[i].value)) IOLog("s9cam: %s didn't switch off\n", kLensRails[i].name);
+  for (int i = int(m.railCount) - 1; i >= 0; i--)
+    if (!pmicWrite(m.rails[i].reg, m.rails[i].value)) IOLog("s9cam: %s didn't switch off\n", m.rails[i].name);
 }
 void lensOn()   // without it the camera works, at whatever distance the lens rests
 {
-  static const uint8_t first[] = {0x00, 0x00}, second[] = {0x00, 0x2c}, active[] = {0x02, 0x00};
+  const Motor &m = *gUse->lens;
+  const uint8_t first[] = {0x00, 0x00}, second[] = {0x00, m.ready}, active[] = {0x02, 0x00};
   gLens = 0;
   use(kMain);
   bool ok = true;
-  for (const Rail &r : kLensRails) {
-    ok = ok && pmicWrite(r.reg, r.value) && pmicWrite(r.reg, r.value | 0x80);
+  for (unsigned i = 0; i < m.railCount; i++) {
+    ok = ok && pmicWrite(m.rails[i].reg, m.rails[i].value) && pmicWrite(m.rails[i].reg, m.rails[i].value | 0x80);
     IOSleep(2);
   }
   IOSleep(10);
-  if (ok) IOLog("s9cam: aperture %s\n", irisOpen() ? "open" : "doesn't answer");
-  if (ok) steadyOn();
-  use(kMotor);
-  ok = ok && chipSend(first, 2) && chipSend(second, 2) && chipSend(active, 2) && lensMove(kLensRest);
-  if (ok) return;
+  if (ok && m.rear) {
+    IOLog("s9cam: aperture %s\n", irisOpen() ? "open" : "doesn't answer");
+    steadyOn();
+  }
+  use(m.bus);
+  ok = ok && chipSend(first, 2) && chipSend(second, 2) && chipSend(active, 2) && lensMove(m.rest);
+  if (ok) {
+    IOLog("s9cam: %s lens motor on\n", gUse->name);
+    return;
+  }
   gLens = 0;
-  IOLog("s9cam: the lens motor doesn't answer\n");
+  IOLog("s9cam: the %s lens motor doesn't answer\n", gUse->name);
   if (gSteady) steadyOff();
   lensRailsOff();
 }
 void lensOff()
 {
   if (!gLens) return;
+  const Motor &m = *gUse->lens;
   static const uint8_t standby[] = {0x02, 0x40};
-  while (gLens > kLensLow && lensMove(gLens > kLensLow + 32 ? gLens - 32 : kLensLow)) IOSleep(10);
-  use(kMotor);
+  while (gLens != m.park) {
+    const uint32_t next = gLens > m.park + 32 ? gLens - 32 : gLens + 32 < m.park ? gLens + 32 : m.park;
+    if (!lensMove(next)) break;
+    IOSleep(10);
+  }
+  use(m.bus);
   chipSend(standby, 2);
   gLens = 0;
   if (gSteady) steadyOff();
@@ -1109,9 +1135,13 @@ bool expose(const Control &c)
 {
   const uint32_t longest = kSlowest * gUse->frameLines - gUse->margin;
   const uint32_t lines = c.exposure < 4 ? 4 : c.exposure > longest ? longest : c.exposure;
-  const uint32_t frame = lines + gUse->margin > gUse->frameLines ? lines + gUse->margin : gUse->frameLines;
+  // The front one is held to 1/24 s against the hand's shaking (s9cam.m), but each of its pictures costs 105 ms of processor: in dim light 20 a second,
+  // the shutter closed in between
+  const uint32_t least = gUse->twoExposures && lines + gUse->margin > gUse->frameLines ? lines * 6 / 5 : lines;
+  const uint32_t frame = least + gUse->margin > gUse->frameLines ? least + gUse->margin : gUse->frameLines;
   const uint32_t gain = c.gain > kMaxGain ? kMaxGain : c.gain;
   return sensorTable(gUse->holdOn) && sensorWrite(0x0340, uint8_t(frame >> 8)) && sensorWrite(0x0341, uint8_t(frame)) && sensorWrite(0x0202, uint8_t(lines >> 8)) && sensorWrite(0x0203, uint8_t(lines)) &&
+         (!gUse->twoExposures || (sensorWrite(0x0224, uint8_t(lines >> 8)) && sensorWrite(0x0225, uint8_t(lines)))) &&
          sensorWrite(0x0204, uint8_t(gain >> 8)) && sensorWrite(0x0205, uint8_t(gain)) && sensorWrite(0x0600, 0) &&
          sensorWrite(0x0601, c.bars ? 2 : 0) && sensorTable(gUse->holdOff);
 }
@@ -1320,6 +1350,7 @@ void run(const Sensor &sensor, unsigned frames)
 {
   gUse = &sensor;
   const unsigned borrowed[] = {sensor.reset, sensor.mclk, 17, 18, 19, 20, kMain.sda, kMain.scl, kSecond.sda, kSecond.scl, kMotor.sda, kMotor.scl,
+                               kFrontMotor.sda, kFrontMotor.scl,
                                kExpander.sda, kExpander.scl};
   uint32_t saved[sizeof borrowed / sizeof borrowed[0]];
   for (unsigned i = 0; i < sizeof borrowed / sizeof borrowed[0]; i++) saved[i] = gPin.rd(at(borrowed[i]));
@@ -1371,7 +1402,7 @@ void run(const Sensor &sensor, unsigned frames)
 void camThread(void *, wait_result_t)
 {
   IOSleep(20000);   // after the boot's own rush
-  if (gGcc.open(kGcc, 0x10000) && gCam.open(kCamcc, 0x10000) && gBus.open(kCci, 0x1000) && gPin.open(kTlmm, 0x850000)) {
+  if (gGcc.open(kGcc, 0x10000) && gCam.open(kCamcc, 0x10000) && gBus.open(kCci, 0x1000) && gPin.open(kTlmm, 0x854000)) {
 #ifdef S9_CAMERA_TABLES
     if (gStage >= 2 && gLock && gBuffer[kBuffers - 1]) {
       if (gStage < 4) {

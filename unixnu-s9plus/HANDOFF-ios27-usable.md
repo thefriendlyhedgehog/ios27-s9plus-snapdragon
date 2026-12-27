@@ -1982,6 +1982,55 @@ Not done again: the 11 GB from Apple, the boot chain and the carve (sections 2 a
 with an image from `install/make-p30.sh` (main folder's builds: plug-in mic4, GPU bundle 0073). First start: 49 apps, S9Audio opened by audiomxd although its files belong to `mobile` here (`root` on the old #30, where they were copied by hand),
 no MobileGestalt reset needed. **The owner: sound, vibration and recording all work.** Log: recordings of 1160 and 234 buffers, 0 errors; playback 0 errors. ScreenTimeAgent aborted once during the first start, as on earlier fresh installs.
 
+## Front camera: its focus motor (2026-12-27, on the phone since cam50)
+
+- **The owner's verdict on cam50: "still bad".** 130 frames in 8 s: 1/15 s at full gain, hand-held. On the phone since cam51: `out/cam20-24B156` (pinned), all of it for the front camera only, no verdict yet
+  (`experiments/s9raw/selfie.py`: a made-up selfie, old against new, in three lights; the rear camera's scores are the same as before):
+  - *Dark corners:* the lens gives the full sensor's corners about a quarter of the middle's light, by the shading table in Samsung's `imx320tuned.bin` (`lsc34`). `s9raw_convert_rows` makes up for it (`shade`: all of it
+    up to 4x gain, half at 16x). The rear one has much the same falloff (3.4x in `imx345tuned.bin`) and is NOT corrected yet.
+  - *Colours:* a matrix of its own, near Samsung's for lamps (`cc13`). Bright skin fades to white, not yellow. White balance keeps to the kinds of light there are, as a face isn't grey. Samsung's file has no white-balance data.
+  - *Smear:* at most 1/24 s (was 1/15 s), as nothing steadies this lens. *Grain:* `s9raw_smooth`, within a picture, only when there is noise (about 0.8 ms a picture on the Mac, where converting takes 4).
+  - *Focus:* searches 220 to 436 (was 172 to 460), so it is done sooner.
+  - *In cam51 (numbers only, dim room):* 933 frames, none lost, 24 a second; focus at 278 after 3 s; white balance 1.61/2.15. But 117 ms of processor a picture (convert 79, smooth and sharpen 21), some 2.8 cores.
+  - **The owner on cam51: "still bad".** Their photo: a dim room again (level 47 of 959 at full gain and 1/24 s, brightened 3 times, noise 5.2), and 1.67 MB for 1920x1080, which points to grain. Not opened. Checked and
+    not the cause: both sensors have the same colour order in the vendor's files. Under-screen isn't it either: this camera has its own window above the screen.
+- **THE CAUSE (2026-12-27, from the owner's two selfies, opened with their yes and deleted): half of the front sensor's pixels were almost black.** A fine grid lay over the pictures, at 0.3125 and 0.344 of the picture's
+  pixels: a pattern every 2 and 4 sensor pixels. The vendor's mode for this sensor is an HDR one (0x0220 = 0x61, "ZZHDR"): half the pixels, in zigzags, take their exposure from 0x0224, not 0x0202. Lineage always writes both
+  alike; we left 0x0224 at the list's 161 lines, a twentieth of the other. `experiments/s9raw/selfie.py DIR 1 short` makes the same grid. The colour bars can't show it, nor could any number we logged.
+  - *Fix:* `twoExposures`, `expose()` in `Sdm845Camera.cpp`. The rear sensor's mode has 0x0220 = 0.
+  - *Also from the pictures:* the face dark under a bright lamp, so the front camera now meters 70 % by the middle (`look.middle`); strong smear, some of it surely from the grid being taken for noise (`s9raw_steady`).
+  - **On the phone since cam52: this kernel and `out/cam22-24B156` (pinned; cam21 with this metering). The owner's verdict: "Much better" (2026-12-27).** Numbers from 26 to 86 pictures in the owner's hand: level 102 at 1/30 s and gain 10.9, no
+    brightening (cam51: 47 at 1/24 s and gain 16, brightened 3 times; the room's light may differ); focus at 339, 2.1 times the lowest contrast. cam21/22 do the same picture as cam20 for less: front converting 3.6 ms on the Mac (cam20 4.2, before all this 3.1),
+    the rear one's back to what it was (cam20 had made it 15 % slower). **Heat (cam52, 4.3 minutes of
+    front camera, dim room, 24 pictures a second):** battery 34.8 -> 39.0 C, flattening; cam20 went 34.1 -> 38.8 in the same time and 40.0 after six minutes. So the cheaper converting hardly shows: 105 ms of
+    processor a picture (was 117), some 2.4 cores, and iOS's own part grows with the 24 pictures a second (the rear one makes 15 in the dark). No crash, no frame lost. **On the phone since cam53: this
+    kernel and `out/cam23-24B156` (pinned):** 20 pictures a second in dim light with the same 1/24 s (`expose()`), and the brightness smoothed once, not twice, below noise 4 (`TWICE`). **No cooler:** 35.0 -> 39.3 C in the
+    same time, though it made a sixth fewer pictures (none lost). The cores stand at the camera limit's clocks all the time (1324 and 1364 MHz, the drawing boost never ends while the preview draws), and the GPU at
+    520 MHz. What the 20 a second does give is room for a lower limit: 38 ms a picture of the 50 there are (`debug.s9camlimit`, now 14144).
+  - **PANIC in cam53 (17:44, 2026-12-27), set off by trying `debug.s9camlimit=12123` (see the next point), but a bug of its own.** Data abort at far 0x290 in `NativeAdrenoUserClient::dispatch`
+    (`UniXNU/drivers/Adreno740/NativeAdrenoUserClient.cpp`): a GPU map refused with 0xe00002d8 (not ready) because the connection was already closed, and the counters for refused maps then read through `vm_`, null
+    after `close()`. So any app that leaves while it maps GPU memory could restart the phone. *Fix:* `else if(vm_)`. On the phone since cam54.
+  - **Never set the limit's last digit (the GPU's level) below 4 on a kernel older than 2026-12-27 18:30: the GPU hangs.** The governor's boost for a waiting app went to level 4 whatever the camera's limit, the
+    governor back to 3: 264 clock changes in 10 s (cam54; none in the four-minute runs), then a hung job (RBBM hang detect, 0x800000), and backboardd or cameracaptured aborts on the lost device: the home screen
+    restarts. Twice in two tries. That the changes hang the GPU is an inference. *Fix:* the boost keeps to the limit (`Sdm845GpuProbe.cpp`), on the phone since cam55: with 12123, both cameras opened and switched for 90 s, some 10 clock changes and no hang. Level 3 is too slow for the preview anyway: 99.9 % busy.
+  - **`s9camlimit=12124` (cam54, CPU clocks 1132 and 1057 MHz, GPU as before): 33.3 -> 37.3 C in the same four minutes,** 20.2 pictures a second, none lost, 42 ms a picture of 50, hottest core sensor 57 C on average (62). It
+    started 1.5 C cooler than the others, so the 4.0 C against 4.2 and 4.3 proves little. **Left at 14144:** the gain is small and the rear camera, up to 24 pictures a second, needs the speed. Closed here: a real gain needs the
+    converting off the CPU (the ISP, or a GPU shader).
+  - *Reading a panic of this kernel:* native address = printed address - (Kernel text exec base - 0xfffffff00730c000), then `atos` with the dSYM in `out/star2qlte/.../tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837`.
+  - *Lesson:* compare every register Android writes for an exposure, not only the ones the rear sensor needs; and ask for a picture early.
+- **Checked in cam50, by numbers only:** the motor answers, the search ended at 290 with 1.8 times the lowest contrast; 527 frames, none lost; 64 ms of processor a picture for converting (rear 48), 15 pictures a second in
+  that dim room (1/15 s, full gain). **Not judged by the owner yet**, nor has the 1x start been looked at.
+- For tests with the phone lying on its side: `debug.s9tilt=1` before Camera opens, or it turns, taps miss and `s9hid menu` doesn't close it (cam50). Set it back to 0. `s9hid power` always stops the camera.
+- Samsung's tuning for the sensors is in `/vendor/lib*/camera/imx320tuned.bin` and `imx345tuned.bin` (copies in `out/cam`, never in git): read with the index at 0xa4 (as `sensormodule.py` does): black level 64 to 65.5, colours, lens shading.
+
+- **Likely why it was "quite bad": out of focus.** These notes said it had no focus motor. It has: AK7372 at 0x0c on TLMM 93/94 (Lineage's i2c@89c000), supply S2MPB02 LDO16 2.8 V (register 0x2d), which
+  Lineage switches on right after the sensor's reset (`out/cam/trace-i2c-front.txt`, `camdbg.txt`; the vendor's sensor module names it too). `00 00`, `00 90`, `02 00` wake it; Lineage's positions were 269, 294, 320.
+- **Driver:** `Motor`, `kFrontLens` in `Sdm845Camera.cpp`. s9cam searched 172 to 460 in cam50 (`s9raw_refocus`, `front`), a guess around Lineage's positions; look at `focus at` in its log.
+- **Preview:** 2640 -> 1280 read two samples in each direction, so many pixels did nothing. Now four (`tent`): +0.7 to +1.4 dB on made-up scenes, detail 0.91-0.94 (was 0.97-1.01), 3.7 ms a picture (was 3.2, Mac).
+  Photos use the cubic there too. The rear camera's scores are the same. Test: `experiments/s9raw/sharp.py DIR front`.
+- **No 1.3x zoom at the start:** CameraUI fixup in `board.toml` (104 of 105 used).
+- Trust list `out/cam19-24B156` (pinned); only `s9cam` differs from cam18's tools.
+
 ## Cameras: sharper pictures and the stabiliser (2026-12-26, cam46-cam47)
 
 The owner on cam45's build: "not clear at all" (and iOS "feels pretty smooth"). **On the phone since cam47, trust `out/cam18-24B156/owner-trust.bundle` (pinned).**
@@ -2003,7 +2052,7 @@ final refinement: don't work on picture quality before that.**
 - **The GPU stood at 520 MHz on the home screen, with nothing to do (fixed, cam48).** Something there, probably the Clock icon's second hand, draws 10 times a second (0.5 % busy), and each wait on it brought the
   governor's boost. Now waits stop counting after a second below 3 % busy (`quiet`, Sdm845GpuProbe.cpp). Same drawing in cam48: 257 MHz, 1.3 % busy, before and after Camera. What it saves in
   battery hasn't been measured, nor has scrolling been measured again.
-- **For the final refinement, front camera first:** why the front one is worse (it is read from 2640x1980 with no focus motor; nothing here was tuned for it), the sensor's 4032x3024 mode for photos (now 2016x1512, binned), lens shading, the lens position for the stabiliser (register 0x004c, which Lineage sends as the focus moves).
+- **For the final refinement, front camera first:** why the front one is worse (its focus motor had no power until 2026-12-27, see "Front camera: its focus motor"; nothing here was tuned for it), the sensor's 4032x3024 mode for photos (now 2016x1512, binned), lens shading, the lens position for the stabiliser (register 0x004c, which Lineage sends as the focus moves).
 
 ## Cameras: still photos of our own, and the flash (2026-12-24, cam35-cam39)
 
@@ -2147,7 +2196,7 @@ The note below called iOS's side the hard, unknown part. It isn't: iOS can take 
 `package/Sdm845Camera.cpp`, `s9cam=1` (entry `xnu-ios27-cam`, off in the everyday one): 20 s after the start it powers the front camera, reads
 its ID over the camera's own control bus and switches it all off. cam6: `front sensor id 0x320 (IMX320)`.
 
-- **Sensors:** main Sony IMX345, front Sony IMX320, telephoto Samsung S5K3M3, iris S5K5F1SX. The front one is first: no focus motor, no stabiliser.
+- **Sensors:** main Sony IMX345, front Sony IMX320, telephoto Samsung S5K3M3, iris S5K5F1SX. The front one is first: no stabiliser, but a focus motor (found 2026-12-27; "Front camera: its focus motor").
 - **Front wiring:** CSIPHY 2 (0xac67000), CCI master 1 (TLMM 19/20), address 0x10, MCLK2 on TLMM 15, reset on TLMM 12; supplies S2MPB02 LDO13 2.8 V,
   LDO6 1.8 V, LDO5 1.05 V. In Lineage it runs through CSID0/IFE0 and already uses the raw path (RDI0, 2640x1980 RAW10) beside the ISP's.
 - **The trap (cam1-cam5):** the sensor was silent with every LDO reading "on". The S2MPB02's two 1.3 V bucks and its 3.5 V boost, which feed

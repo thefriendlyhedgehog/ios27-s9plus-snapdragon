@@ -88,7 +88,11 @@
 # c5811e4a… (2026-12-19, gps2): the gps bundle plus the devtools again (s9gps restarts the simulation after locationd does) and s9devd,
 # which starts s9gps at boot when the kernel has s9mss=8 (out/gps2-24B156).
 # 41e9584f… (2026-12-26): the clean iOS installed from a fresh clone's build; its files are in out/clean-24B156.
-"trust_cache_sha256" = ["bd24bbae0acf632745e647507784fbe212cdd2794e56daf8ef2f5abd48280b58", "e424d67cab3c26df1ceea96e52628b0ad8779e32221533c88a7d0c90696849a1", "54771b3347f156c378076da0e67ecaa6c00d2cdf12a13b004c2ede40f764f576", "4e0dc668e0111912894a4ca0181232d4a397407fe68893d27b32b886003980ce", "c5bc8d74232ff2ccb4718958f0cede98d5139314322c8e54d7933a89c4513d59",
+"trust_cache_sha256" = ["bd24bbae0acf632745e647507784fbe212cdd2794e56daf8ef2f5abd48280b58",
+                        "8485c7fa7fa62230a2ce5ecf4ba7552199e18e69d9e7bdfed67c6f430a9e76b7",
+                        "24a60a9fc197b4833e2957e01c6d92399fd35d0a5228492df5bb9700ce8abdbf",
+                        "f80e186a4574108d99477782850ebbf1d8bda80bf76a57dd0badaa41df797c93",
+                        "846c1d7db3e83eedb6c7fb4735bceac57b108325b48a48e28377ea60d972ffb1", "e424d67cab3c26df1ceea96e52628b0ad8779e32221533c88a7d0c90696849a1", "54771b3347f156c378076da0e67ecaa6c00d2cdf12a13b004c2ede40f764f576", "4e0dc668e0111912894a4ca0181232d4a397407fe68893d27b32b886003980ce", "c5bc8d74232ff2ccb4718958f0cede98d5139314322c8e54d7933a89c4513d59",
                         "cd68796a5d77a34d066b3eebaaf9f2b29e1266897949d77812d4de9ef5bab744",
                         "41e9584f76a6b4e52ba57736d3904c08a90770d7fa77d939001c988f58d2bb8d",
                         "bdf2316de418e90b970ca38bb1d62a6a310e44d727f435d5c100a6538d0a4a92",

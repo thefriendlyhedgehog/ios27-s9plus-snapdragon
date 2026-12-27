@@ -6,6 +6,7 @@
 struct s9raw_look {		/* what a frame looked like, linear light, 0..1023 after the black level */
 	float r, g, b;		/* averages of the cells that are neither black nor blown out */
 	float level;		/* the brightness exposure goes by: the middle of the picture counts double */
+	float middle;		/* the brightness of the middle alone, half the width and half the height */
 	float blown;		/* the share of cells with a channel at its limit */
 };
 struct s9raw_auto {		/* starts as all zeros */
@@ -13,11 +14,14 @@ struct s9raw_auto {		/* starts as all zeros */
 	float red, blue;		/* white balance against green */
 	float digital;			/* brightening after the sensor's own, in the dark */
 	uint32_t frames, fixed;		/* fixed: no white balance (the colour bars) */
+	uint32_t front;			/* the front camera: a face fills much of its picture */
 };
 
 struct s9raw_tone {
 	float red, blue, digital;	/* gains: white balance against green, and all of them alike */
 	float colour;			/* how much of the colour matrix: 1, less in the dark */
+	uint32_t front;			/* the front camera's colour matrix */
+	float shade;			/* how much of its lens's falloff towards the corners to make up for: 0 to 1, less in the dark */
 };
 
 /* RAW10 (four pixels in five bytes, green-red over blue-green: both the front and the rear sensor) to NV12, video range, BT.709: the sensor's
@@ -40,6 +44,11 @@ void s9raw_moved(struct s9raw_sums *past, const uint8_t *luma, uint32_t line, ui
 enum { S9RAW_OFFS = 512 };
 void s9raw_steady(const uint16_t *past, uint16_t *next, int dx, int dy, float noise, uint32_t *offs, uint8_t *plane, uint32_t line, uint32_t width,
     uint32_t height, uint32_t from, uint32_t to);
+/* Noise reduction within a picture: every sample a little towards those of its eight neighbours, `apart` samples away, that differ from it by less than
+ * about `threshold`; edges stay. One plane into another; pair: 1 for the brightness, 2 for the colours. Once for each of 1, 2 and 4 apart. Reads
+ * `apart` rows above and below from..to. */
+void s9raw_smooth(const uint8_t *in, uint8_t *out, uint32_t line, uint32_t width, uint32_t height, uint32_t pair, uint32_t apart, float threshold,
+    uint32_t from, uint32_t to);
 /* Edges a little stronger, for the brightness. Reads a row above and below from..to. noise: about what is left in the picture. */
 void s9raw_sharpen(const uint8_t *in, uint32_t in_line, uint8_t *out, uint32_t out_line, uint32_t width, uint32_t height, float noise, uint32_t from,
     uint32_t to);
@@ -51,7 +60,8 @@ int s9raw_adjust(struct s9raw_auto *a, const struct s9raw_look *look, uint32_t e
     uint32_t slowest);
 
 /* Focus by contrast: the lens is swept over its range, then in small steps around the sharpest place, and stays there until the picture changes. */
-struct s9raw_focus {		/* starts as all zeros */
+struct s9raw_focus {		/* starts as all zeros, but for front */
+	uint32_t front;		/* the front camera's lens, which has another range */
 	uint32_t position;	/* where the lens should be */
 	uint32_t state, end, step, best_at, arrived, count, still, off;
 	uint32_t found, near, previous_at;	/* the last search's place; looking around that first */

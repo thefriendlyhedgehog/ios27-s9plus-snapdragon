@@ -1,8 +1,8 @@
-# How much fine detail s9raw.c keeps, old against new, on a made-up scene (print, texture, a zone plate) in three lights. usage: sharp.py DIR,
+# How much fine detail s9raw.c keeps, old against new, on a made-up scene (print, texture, a zone plate) in three lights. usage: sharp.py DIR [front],
 # where DIR has rold.dylib and rnew.dylib: cc -O3 -shared -I UniXNU-star2qlte/package/s9tools .../s9raw.c -o DIR/rnew.dylib
 import numpy as np, ctypes as C, sys, time
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
-S=sys.argv[1]+'/'; RW,RH=2016,1512; line=RW*5//4
+S=sys.argv[1]+'/'; RW,RH=(2640,1980) if sys.argv[2:]==['front'] else (2016,1512); line=RW*5//4
 K=2
 im=Image.new('RGB',(RW*K,RH*K),(150,140,125)); d=ImageDraw.Draw(im); F=lambda n:ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc',n*K)
 R=lambda x0,y0,x1,y1,c:d.rectangle((x0*K,y0*K,x1*K,y1*K),fill=c)
@@ -31,7 +31,7 @@ def raw(bright,gain,seed):
   q=dn.reshape(RH,RW//4,4); o=np.empty((RH,RW//4,5),np.uint8); o[...,:4]=q>>2; o[...,4]=(q[...,0]&3)|(q[...,1]&3)<<2|(q[...,2]&3)<<4|(q[...,3]&3)<<6
   return np.ascontiguousarray(o)
 p=lambda a:a.ctypes.data_as(C.POINTER(C.c_uint8))
-class Tone(C.Structure): _fields_=[(n,C.c_float) for n in('red','blue','digital','colour')]
+class Tone(C.Structure): _fields_=[(n,C.c_float) for n in('red','blue','digital','colour')]+[('front',C.c_uint32),('shade',C.c_float)]   # an older library reads only the first four
 libs={n:C.CDLL(S+f) for n,f in(('old','rold.dylib'),('new','rnew.dylib'))}
 def conv(n,r,t,W,H):
   l=np.zeros((H,W),np.uint8); c=np.zeros((H//2,W),np.uint8); libs[n].s9raw_convert_rows(p(r),RW,RH,line,C.byref(t),p(l),W,p(c),W,W,H,0,H,0); return l,c
