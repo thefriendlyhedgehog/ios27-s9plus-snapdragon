@@ -2028,7 +2028,10 @@ no MobileGestalt reset needed. **The owner: sound, vibration and recording all w
 - **Driver:** `Motor`, `kFrontLens` in `Sdm845Camera.cpp`. s9cam searched 172 to 460 in cam50 (`s9raw_refocus`, `front`), a guess around Lineage's positions; look at `focus at` in its log.
 - **Preview:** 2640 -> 1280 read two samples in each direction, so many pixels did nothing. Now four (`tent`): +0.7 to +1.4 dB on made-up scenes, detail 0.91-0.94 (was 0.97-1.01), 3.7 ms a picture (was 3.2, Mac).
   Photos use the cubic there too. The rear camera's scores are the same. Test: `experiments/s9raw/sharp.py DIR front`.
-- **No 1.3x zoom at the start:** CameraUI fixup in `board.toml` (104 of 105 used).
+- **No 1.3x zoom at the start:** CameraUI fixup in `board.toml` (105 of 105 used with the next one: a new one needs room first).
+- **The rear camera opened at 2x, always (found 2026-12-27, the owner's remark).** AVGestalt says yes to an ultra-wide rear lens, whatever `unique-model` says, so Camera took ours for the wide half of a pair: device 6, zoom 2.0,
+  the picture cut to half in each direction. Every rear photo's sharpness was judged at that crop. *Seen* with the colour bars (`cam-bars`) and numbers from the screen: a bar 293 pixels high, and 146 (1x) in the same app after its
+  two flags (`isBackSuperWideSupported` at +0x99, wide dual at +0xa0) were set to 0 through debugserver; the 2x button was gone too. *Fix:* fixup 0x72029fc in `board.toml`, on the phone since cam56: 146 pixels a bar from a fresh start, no button. The owner on rear photos at 1x: "Looks good" (2026-12-27).
 - Trust list `out/cam19-24B156` (pinned); only `s9cam` differs from cam18's tools.
 
 ## Cameras: sharper pictures and the stabiliser (2026-12-26, cam46-cam47)
@@ -2158,7 +2161,7 @@ What stood in the way, in the order it was met. The fixups are in `board.toml`, 
 
 1. **The app died choosing a format** (cam12): AVFCapture wants the preset's format in the app's own pixel format. Fixup at 0x1ae153ffc.
 2. **Camera saw no rear camera:** it asks MobileGestalt for the model, which comes from the device tree's `/product unique-model`, missing here.
-   Now `D79AP` (iPhone SE 2: one rear lens). `N104AP` (iPhone 11) made Camera open at 2x and want an ultra-wide lens.
+   Now `D79AP` (iPhone SE 2: one rear lens). `N104AP` (iPhone 11) made Camera open at 2x and want an ultra-wide lens. **It still opened at 2x with `D79AP`** (until 2026-12-27, below).
 3. **The session was refused, -12780** (cam13): a handler for depth on a stream without depth. Fixup at 0x1b0ada850.
 4. **cameracaptured crashed 1-2 s after each start** (cam13), preparing the portrait shaders in CoreImage. Fixup at 0x1b0db8ce8.
 5. **`s9cam` lacked two entitlements:** `iokit-user-client-class` IOSurfaceRootUserClient, and `tcc.manager.check-by-audit-token` for the camera, which
@@ -2174,6 +2177,10 @@ What stood in the way, in the order it was met. The fixups are in `board.toml`, 
 - **Seen once each:** cameracaptured crashed in AudioSession's `HandlePing` (cam15) and restarted by itself; tccd logged a non-fatal fault as Camera opened (cam19).
 - **Profile:** entry `xnu-ios27-cam-prof` (`s9prof=cameracaptured`), then `experiments/scroll/prof.py`.
 - **Next:** the look by eye; the front camera in iOS (port type at 0x1b10208cc), photos, telephoto (S5K3M3).
+- **Telephoto (S5K3M3), what its driver needs (2026-12-27, from Lineage's device tree and register reads):** `kTele` in `Sdm845Camera.cpp` asks for its ID only, once, on `debug.s9tele=1` with no camera on. Built, NOT run on the phone. CCI master 1, address 0x5a >> 1 = 0x2d, 16-bit values, ID register 0x0000 = 0x30d3; MCLK0 (TLMM 13, shared with
+  the rear one, so never both at once); CSIPHY1; reset on the PCAL6524's port 1, bit 5 (the stabiliser's is bit 6). Supplies, all of the S2MPB02: LDO11 2.8 V (reg 0x28, 0x58), LDO7 1.8 V (0x24, 0x30), LDO3 1.0 V
+  (0x20, **0x20**), LDO6 1.8 V (0x23, 0x30), in this order. Its LDO1-5 step 12.5 mV from 0.6 V, the others 25 mV: read from the chip under Lineage with `i2cget`, all 18 agree. Focus motor at 0x1e (8-bit) on the front one's bus.
+  Modes in `out/cam/s5k3m3.h` (2016x1512 is regSetting_466). Open: how Camera would pick it (a 2x step needs a second device).
 
 ## Cameras: how iOS takes one (2026-12-23; run since, see above)
 

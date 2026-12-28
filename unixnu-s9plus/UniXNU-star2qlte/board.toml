@@ -209,6 +209,10 @@ text_fixups = [
     # 24B156's CameraUI: an iPhone held upright starts the front camera at 1.3x (its sensor sees much wider than ours), an iPad doesn't. Here that
     # only cut the edges off. -[CAMCaptureCapabilities shouldAdjustZoomOnOrientationChangeForDevicePosition:], b.ne -> b at 0x1bf83cfe0: always no.
     "dyld_shared_cache_arm64e.15,743cfe0,21010054,09000014",
+    # 24B156's CameraUI: AVGestalt answers yes to RearFacingCameraSuperWideCameraCapability (the iPhone 11's second lens; unique-model doesn't change
+    # it), so the rear camera was taken for the wide half of a pair and opened at zoom 2, the picture cut to half. bl _AVGestaltGetBoolAnswer ->
+    # mov w0, #0 at 0x1bf6029fc (-[CAMCaptureCapabilities initWithHostProcess:]): one rear lens, 1x. The 2x button goes with it.
+    "dyld_shared_cache_arm64e.15,72029fc,f1502c94,00008052",
     # 24B156's locationd, which picks the GPS receiver by the model (product-id above): an iPhone 11 has Intel's modem, and
     # its receiver's constructor waits for ever for it (libICEClient), so locationd's own heartbeat ended it every 240 s and Maps' permission
     # prompt timed out (uw64-uw67). cbz w0 -> b at 0x101786e4c, onto CLGnssUnknownDevice, as on an unknown model.
