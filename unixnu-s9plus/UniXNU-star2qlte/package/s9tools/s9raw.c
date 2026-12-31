@@ -212,8 +212,9 @@ void
 s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, uint32_t line, const struct s9raw_tone *tone, uint8_t *luma,
     uint32_t luma_line, uint8_t *chroma, uint32_t chroma_line, uint32_t width, uint32_t height, uint32_t from, uint32_t to, int turned)
 {
-	/* the whole width of the sensor, whatever it has */
-	const float step = (float)raw_width / (float)width, left = step / 2 - 0.5f,
+	/* the whole width of the sensor, whatever it has; zoomed, the middle of it */
+	const float zoom = tone->zoom > 1 ? tone->zoom : 1, step = (float)raw_width / (float)width / zoom,
+	    left = (zoom > 1 ? ((float)raw_width - (float)width * step) / 2 : 0) + step / 2 - 0.5f,
 	    top = ((float)raw_height - (float)height * step) / 2 + step / 2 - 0.5f;
 	const int k64 = (int)(4095.0f / FULL * 64 * tone->digital), fine = step < 1.4f, wide = step > 1.8f;
 	/* a mild colour matrix, rows adding up to 1, so grey stays grey: the sensor's filters overlap. Less of it in the dark, where it adds noise */
@@ -627,6 +628,27 @@ s9raw_measure(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, uint3
 	look->blown = all != 0 ? (float)blown / (float)all : 0;
 }
 
+float
+s9raw_louder(float zoom)
+{
+	return between(zoom, 1, 2);
+}
+
+uint32_t
+s9raw_rounds(float zoom)
+{
+	return zoom >= 2.95f ? 4 : zoom > 1.2f ? 3 : 0;
+}
+
+uint32_t
+s9raw_lens(uint32_t lens, float zoom, float light)
+{
+	if (lens == 2) {	/* back a little later than there, or a hand on the edge would change them all the time */
+		return zoom < 1.98f || light > 245 ? 1 : 2;
+	}
+	return zoom >= 1.995f && light < 42 ? 2 : 1;
+}
+
 int
 s9raw_adjust(struct s9raw_auto *a, const struct s9raw_look *look, uint32_t exposure, uint32_t gain, uint32_t max_exposure, uint32_t slowest)
 {
@@ -721,7 +743,8 @@ s9raw_sharpness(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, uin
 	return (float)(sum / n / (light * light));
 }
 
-enum { FAR = 100, NEAR = 420, COARSE = 24, FINE = 8, REST = 172, FRONT_FAR = 220, FRONT_NEAR = 436, FRONT_REST = 269 };
+enum { COARSE = 24, FINE = 8 };
+static const struct { uint32_t far, near, rest; } RANGE[] = { { 100, 420, 172 }, { 220, 436, 269 }, { 64, 472, 256 } };	/* the telephoto's: nearly all it can */
 enum { WAIT, SWEEP, CLOSE, SETTLE, HOLD };
 
 int
@@ -766,7 +789,7 @@ s9raw_refocus(struct s9raw_focus *f, uint64_t frame, uint32_t at, float sharpnes
 		f->count = 0;
 		return 0;
 	}
-	const uint32_t far = f->front ? FRONT_FAR : FAR, nearest = f->front ? FRONT_NEAR : NEAR;
+	const uint32_t far = RANGE[f->lens].far, nearest = RANGE[f->lens].near;
 
 	if (f->state == WAIT) {		/* until the picture is steady, or a second and a half */
 		float change = f->last > 0 ? fabsf(sharpness / f->last - 1) : 1;
@@ -827,7 +850,7 @@ s9raw_refocus(struct s9raw_focus *f, uint64_t frame, uint32_t at, float sharpnes
 			return go(f, SWEEP, far);
 		}
 		if (f->best < 1.2f * f->lowest) {	/* nothing to focus on: Lineage's place in the dark */
-			return go(f, SETTLE, f->front ? FRONT_REST : REST);
+			return go(f, SETTLE, RANGE[f->lens].rest);
 		}
 		if (f->state == SWEEP) {
 			uint32_t top = summit(f);

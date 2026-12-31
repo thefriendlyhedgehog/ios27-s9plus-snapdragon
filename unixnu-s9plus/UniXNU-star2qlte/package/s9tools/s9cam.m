@@ -46,10 +46,12 @@ extern CMIOExtensionProperty const CMIOExtensionPropertyStreamPosition;	/* AVCap
 @end
 @interface CMIOExtensionPropertyState : NSObject
 + (instancetype)propertyStateWithValue:(id)v;
+@property(nonatomic, readonly) id value;
 @end
 @interface CMIOExtensionStreamProperties : NSObject
 - (void)setPropertyState:(CMIOExtensionPropertyState *)s forProperty:(CMIOExtensionProperty)p;
 - (instancetype)initWithDictionary:(NSDictionary *)d;
+@property(atomic, copy) NSDictionary<CMIOExtensionProperty, CMIOExtensionPropertyState *> *propertiesDictionary;
 @property(atomic, strong) NSNumber *activeFormatIndex;
 @property(atomic, strong) NSDictionary *frameDuration;
 @end
@@ -86,6 +88,7 @@ extern CMIOExtensionProperty const CMIOExtensionPropertyStreamPosition;	/* AVCap
 
 enum { W = 1280, H = 720, FPS = 30, IN_FLIGHT = 5, EXPOSURE = 1500 /* lines, to begin with */, PHOTO_W = 1920, PHOTO_H = 1080 };
 /* Of the noise s9raw_noise() finds, what is left to smooth away within a picture of the front camera: brightness and colours (experiments/s9raw/selfie.py) */
+static const float ZOOM_BRIGHT = 0.9f, ZOOM_COLOUR = 1.1f;	/* the same for a zoomed picture of the rear ones (experiments/s9raw/zoomed.py) */
 static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE = 4;	/* the brightness a second time only above this much noise */
 #define SAY(...) os_log(OS_LOG_DEFAULT, "s9cam: " __VA_ARGS__)
 
@@ -105,6 +108,7 @@ static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE =
 	NSMutableData *picture, *past;
 	struct s9raw_sums sums;
 	float noise[2];
+	float zoom;				/* when it was asked for */
 	size_t width, height;			/* what iOS wants at most; 0: anything */
 }
 @property(nonatomic, copy) void (^reply)(CMSampleBufferRef, NSError *);
@@ -127,6 +131,7 @@ static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE =
 	uint64_t _spent;	/* ns spent on converting since the last line about it */
 	dispatch_queue_t _reader;	/* the sensor's frames: a loop that waits in the kernel, so not on _queue */
 	_Atomic(bool) _live;
+	_Atomic(float) _zoom;	/* what iOS asks for, if it leaves that to us; 0: nothing yet, which is 1 */
 	NSMutableArray<S9Photo *> *_photos;	/* asked for; behind @synchronized */
 }
 @end
@@ -167,6 +172,18 @@ photos(void)
 	return yes;
 }
 
+/* The rear camera's zoom is ours to do: iOS leaves all of it to a stream that has this property, for the preview, the videos and the photos alike
+ * (-[BWFigVideoCaptureDevice setZoomFactor:continueExistingRamp:]). Only with a file yet, until it is known to work. Asked once. */
+static NSString *
+zoom_property(void)
+{
+	static NSString *name;
+	if (name == nil) {
+		name = access("/private/var/s9dev/cam-zoom", F_OK) == 0 ? property("CMIOExtensionPropertyStreamZoom") : @"";
+	}
+	return name;
+}
+
 /* the driver runs one camera at a time: both share the queues, and the one that is on is here (on the frames' queue) */
 static dispatch_queue_t frames, sensor;
 static S9Camera *running;
@@ -183,7 +200,9 @@ static S9Camera *running;
 		(id)kCVPixelBufferWidthKey: @(W), (id)kCVPixelBufferHeightKey: @(H), (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
 		(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
 	};
-	CMTime tick = CMTimeMake(1, FPS);
+	/* In the dark the sensors go down to 15 (S9CAM_SLOWEST), and iOS has to know: Camera's time-lapse asks for 15 there without looking whether the
+	 * format has it, and aborts when it hasn't */
+	CMTime tick = CMTimeMake(1, FPS), slowest = CMTimeMake(S9CAM_SLOWEST, FPS);
 
 	_queue = frames;
 	_reader = sensor;
@@ -191,7 +210,7 @@ static S9Camera *running;
 	    CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)pixels, &_pool) != kCVReturnSuccess) {
 		return nil;
 	}
-	_format = [[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_description maxFrameDuration:tick minFrameDuration:tick
+	_format = [[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_description maxFrameDuration:slowest minFrameDuration:tick
 	    validFrameDurations:nil];
 	/* fixed IDs, the same on every phone: they name this program's cameras, not the hardware */
 	_stream = [[S9Stream alloc] initWithLocalizedName:lens == 1 ? @"Back Camera" : @"Front Camera"
@@ -256,6 +275,23 @@ deliver(S9Photo *photo, uint64_t uptime)
 			s9raw_smooth(b, a, PHOTO_W, PHOTO_W, PHOTO_H / 2, 2, 2, coloured, 0, PHOTO_H / 2);
 			s9raw_smooth(a, b, PHOTO_W, PHOTO_W, PHOTO_H / 2, 2, 4, coloured, 0, PHOTO_H / 2);
 			memcpy(a, b, PHOTO_W * PHOTO_H / 2);
+			memset_s(other.mutableBytes, other.length, 0, other.length);
+		}
+		uint32_t rounds = photo->front || photo->noise[0] <= WORTH ? 0 : s9raw_rounds(photo->zoom);
+		if (rounds != 0) {
+			NSMutableData *other = [NSMutableData dataWithLength:photo->picture.length];
+			uint8_t *a = photo->picture.mutableBytes, *b = other.mutableBytes;
+			for (uint32_t round = 0; round < rounds; round++) {
+				s9raw_smooth(a, b, PHOTO_W, PHOTO_W, PHOTO_H, 1, 1u << round, ZOOM_BRIGHT * photo->noise[0], 0, PHOTO_H);
+				s9raw_smooth(a + PHOTO_W * PHOTO_H, b + PHOTO_W * PHOTO_H, PHOTO_W, PHOTO_W, PHOTO_H / 2, 2, 1u << round, ZOOM_COLOUR * photo->noise[1], 0,
+				    PHOTO_H / 2);
+				uint8_t *t = a;
+				a = b;
+				b = t;
+			}
+			if (rounds % 2 != 0) {
+				memcpy(photo->picture.mutableBytes, a, photo->picture.length);
+			}
 			memset_s(other.mutableBytes, other.length, 0, other.length);
 		}
 		s9raw_sharpen(l, PHOTO_W, sharp.mutableBytes, PHOTO_W, PHOTO_W, PHOTO_H, photo->noise[0] / 2, 0, PHOTO_H);
@@ -350,6 +386,11 @@ deliver(S9Photo *photo, uint64_t uptime)
 	enum { BANDS = 4, AREA = PHOTO_W * PHOTO_H, ALL = AREA * 3 / 2 };
 	static uint32_t counts[BANDS][2][S9RAW_OFFS];
 	int turned = _lens == 0, dx = 0, dy = 0;
+	struct s9raw_tone same = *tone;
+
+	/* its pictures are put together, so all alike */
+	same.zoom = h->camera == 2 ? photo->zoom / S9RAW_TELE : photo->zoom;
+	tone = &same;
 
 	if (photo->picture == nil) {
 		photo->picture = [NSMutableData dataWithLength:ALL];
@@ -373,7 +414,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 		s9raw_steady(before != NULL ? before + AREA : NULL, next + AREA, dx / 2 * 2, dy / 2, coloured, count[i][1], c, PHOTO_W, PHOTO_W, PHOTO_H / 2,
 		    half, end);
 	});
-	float most = 0.75f * sqrtf(tone->digital * 1024 / (float)(1024 - (h->gain < 1000 ? h->gain : 1000)));
+	float most = 0.75f * s9raw_louder(photo->zoom) * sqrtf(tone->digital * 1024 / (float)(1024 - (h->gain < 1000 ? h->gain : 1000)));
 	for (int k = 0; k < 2; k++) {
 		for (int i = 1; i < BANDS; i++) {
 			for (int n = 0; n < S9RAW_OFFS; n++) {
@@ -407,6 +448,9 @@ deliver(S9Photo *photo, uint64_t uptime)
 		photo->gain = h->gain;
 		photo->dark = look->level / used;
 		photo->wanted = used > 8 * most ? 8 : used > 2 * most ? 5 : 3;
+		if (photo->zoom > 1.5f && used > most) {
+			photo->wanted = 8;	/* enlarged noise is worse */
+		}
 		photo->step = photo->light ? LAMP : TAKING;
 		photo->frames = 0;
 		if (photo->light) {
@@ -493,7 +537,12 @@ deliver(S9Photo *photo, uint64_t uptime)
 	const struct s9cam_header *h = (const struct s9cam_header *)data;
 	const uint8_t *raw = data + sizeof *h;
 	struct s9raw_auto automatic = { .front = _lens == 0 };
-	struct s9raw_focus focus = { .front = _lens == 0 };
+	uint32_t lens = _lens;			/* the one in use: the rear camera is two, the telephoto from twice on */
+	bool no_tele = access("/private/var/s9dev/cam-notele", F_OK) == 0;
+	struct s9raw_focus focus = { .lens = _lens == 0 };
+	struct s9raw_auto other = { 0 };	/* what the lens not in use had */
+	uint64_t since = 0;			/* pictures since the lens changed */
+	uint32_t main_lines = 0;		/* the main lens's max_exposure */
 	uint16_t *past = calloc(W * H * 3, sizeof *past);	/* s9raw_steady: brightness, then colours, of the last picture and of this one */
 	struct s9raw_sums *sums = calloc(1, sizeof *sums);
 	uint8_t *work = calloc(W * H * 3, 1);	/* the picture before it is copied out; and again, for s9raw_smooth */
@@ -501,6 +550,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 	__block struct { float of[2]; bool first; int dx, dy; unsigned moves; uint32_t turn; } state = { { 0, 0 }, true, 0, 0, 0, 0 };
 	uint32_t exposure = EXPOSURE, gain = 0, light = 0;	/* what the sensor was last asked for */
 	unsigned missed = 0;
+	float before_zoom = _zoom;
 
 	while (data != NULL && past != NULL && work != NULL && sums != NULL && _live) {
 		size_t got = size;
@@ -511,6 +561,21 @@ deliver(S9Photo *photo, uint64_t uptime)
 				if (e == EAGAIN && ++missed < 6) {
 					continue;	/* it is still starting */
 				}
+				if (lens == 2 && _live) {	/* then without it */
+					SAY("the telephoto doesn't start: error %d", e);
+					no_tele = true;
+					missed = 0;
+					lens = 1;
+					automatic = other;
+					focus = (struct s9raw_focus){ 0 };
+					exposure = automatic.exposure;
+					gain = automatic.gain;
+					since = 0;
+					before_zoom = -1;
+					if (control(lens, true, exposure, gain, 0, 0) == 0) {
+						continue;
+					}
+				}
 				SAY("no frame: error %d", e);
 				break;
 			}
@@ -520,14 +585,54 @@ deliver(S9Photo *photo, uint64_t uptime)
 				break;
 			}
 			missed = 0;
+			if (h->camera != lens) {
+				continue;	/* the last ones of the lens before */
+			}
+			since++;
 			struct s9raw_look look;
 			s9raw_measure(raw, h->width, h->height, h->line, &look);
 			/* less colour above four times the sensor's gain, down to half at its sixteen */
 			float more = log2f(1024.0f / (float)(1024 - (h->gain < 1000 ? h->gain : 1000))) - 2;
 			more = fminf(fmaxf(more, 0), 2);
 			struct s9raw_tone tones = { automatic.red, automatic.blue, automatic.digital, _lens == 0 ? 1 - more * 0.175f : 1 - more / 4, _lens == 0,
-			    1 - more / 4 };
+			    1 - more / 4, lens == 2 ? _zoom / S9RAW_TELE : _zoom };
+			bool zoomed = tones.zoom != before_zoom;	/* what the last picture showed is somewhere else now */
+			before_zoom = tones.zoom;
 			S9Photo *photo = _frame > 8 ? [self photo] : nil;
+			float light_used = (float)h->exposure * 1024 / (float)(1024 - (h->gain < 1000 ? h->gain : 1000)) / (float)h->max_exposure;
+			uint32_t better = _lens == 1 && !no_tele && zoom_property().length != 0 && photo == nil && since > 15 && light == 0 ?
+			    s9raw_lens(lens, _zoom, light_used * fmaxf(automatic.digital, 1)) : lens;
+			if (better != lens && _live) {	/* the picture stands still for as long as that takes */
+				struct s9raw_auto now = automatic;
+				/* the same light on the other one's pixels, for a start; its colours are its own */
+				float total = light_used * fmaxf(automatic.digital, 1) * (better == 2 ? 5 : 0.2f), most = (float)(better == 2 ? S9CAM_TELE_LINES : main_lines);
+				main_lines = lens == 1 ? h->max_exposure : main_lines;
+				automatic = other;
+				automatic.exposure = (uint32_t)fmaxf(fminf(total < 16 ? fminf(total, 1) : total / 16, S9CAM_SLOWEST) * most, 4);
+				automatic.gain = total > 1 ? (uint32_t)fminf(1024 - 1024 / total, 960) : 0;
+				automatic.frames = 0;
+				if (automatic.digital == 0) {
+					automatic.red = now.red;
+					automatic.blue = now.blue;
+				}
+				automatic.digital = fminf(fmaxf(total / (16 * S9CAM_SLOWEST), 1), 8);
+				SAY("zoom %.2f: from lens %u to %u", (double)_zoom, lens, better);
+				int e = control(better, true, automatic.exposure, automatic.gain, 0, 0);
+				if (e != 0) {
+					SAY("no lens %u: error %d", better, e);
+					no_tele = true;
+					automatic = now;
+				} else {
+					other = now;
+					lens = better;
+					focus = (struct s9raw_focus){ .lens = lens == 2 ? 2 : 0 };
+					exposure = automatic.exposure;
+					gain = automatic.gain;
+					since = 0;
+					before_zoom = -1;
+					continue;
+				}
+			}
 			bool hold = false, change = false;
 			uint32_t wanted = photo == nil ? 0 : [self advance:photo header:h raw:raw look:&look automatic:&automatic focus:&focus tone:&tones hold:&hold
 			    change:&change];
@@ -550,7 +655,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 				SAY("focus at %u, contrast %.1f times the lowest", focus.position, focus.best / fmaxf(focus.lowest, 1e-9f));
 			}
 			if ((change || wanted != light) && _live) {
-				(void)control(_lens, true, exposure, gain, focus.position, wanted);
+				(void)control(lens, true, exposure, gain, focus.position, wanted);
 				light = wanted;
 			}
 			atomic_fetch_add(&spent[3], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began);
@@ -585,7 +690,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 				_Static_assert(W % 8 == 0 && H % 16 == 0, "the size fits s9raw_steady");
 				/* in memory of our own, then copied: the picture's is shared with iOS, and s9raw_steady reads as much as it writes */
 				uint8_t *l = work, *c = work + W * H;
-				const uint16_t *before = start ? NULL : past + state.turn * (W * H * 3 / 2);
+				const uint16_t *before = start || zoomed ? NULL : past + state.turn * (W * H * 3 / 2);
 				uint16_t *next = past + (1 - state.turn) * (W * H * 3 / 2);
 				void (^convert)(size_t) = ^(size_t i) {
 					uint32_t from = (uint32_t)(i * PARTS / BANDS) * 16, to = (uint32_t)((i + 1) * PARTS / BANDS) * 16;
@@ -603,17 +708,19 @@ deliver(S9Photo *photo, uint64_t uptime)
 					atomic_fetch_add(&spent[1], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t);
 				};
 				uint8_t *l2 = work + W * H * 3 / 2, *c2 = l2 + W * H;
-				const bool smooth = self->_lens == 0 && bright > WORTH;
-				const bool twice = bright > TWICE;
-				const uint8_t *colours = smooth ? c2 : c, *grey = smooth && !twice ? l2 : l;
-				/* round 0: into the second picture; 1: back; 2: the colours once more */
+				const bool front = self->_lens == 0;
+				/* how often the brightness and the colours are smoothed: from the one picture into the other and back */
+				const int rounds = bright <= WORTH ? 0 : front ? 3 : (int)s9raw_rounds(lens == 2 ? _zoom : tones.zoom), greys = front && rounds != 0 ? bright > TWICE ? 2 : 1 : rounds;
+				const bool smooth = rounds != 0;
+				const float less = (front ? LEFT_BRIGHT : ZOOM_BRIGHT) * bright, paler = (front ? LEFT_COLOUR : ZOOM_COLOUR) * coloured;
+				const uint8_t *colours = rounds % 2 ? c2 : c, *grey = greys % 2 ? l2 : l;
 				void (^calm)(size_t, int) = ^(size_t i, int round) {
 					uint32_t from = (uint32_t)(i * PARTS / BANDS) * 16, to = (uint32_t)((i + 1) * PARTS / BANDS) * 16;
 					uint64_t t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-					if (round == 0 || (round == 1 && twice)) {
-						s9raw_smooth(round ? l2 : l, round ? l : l2, W, W, H, 1, 1u << round, LEFT_BRIGHT * bright, from, to);
+					if (round < greys) {
+						s9raw_smooth(round % 2 ? l2 : l, round % 2 ? l : l2, W, W, H, 1, 1u << round, less, from, to);
 					}
-					s9raw_smooth(round == 1 ? c2 : c, round == 1 ? c : c2, W, W, H / 2, 2, 1u << round, LEFT_COLOUR * coloured, from / 2, to / 2);
+					s9raw_smooth(round % 2 ? c2 : c, round % 2 ? c : c2, W, W, H / 2, 2, 1u << round, paler, from / 2, to / 2);
 					atomic_fetch_add(&spent[2], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t);
 				};
 				void (^finish)(size_t) = ^(size_t i) {
@@ -634,6 +741,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 				}
 				uint64_t t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
 				int dx, dy;
+				sums->any = zoomed ? 0 : sums->any;
 				s9raw_moved(sums, l, W, W, H, &dx, &dy);
 				/* whole pixels only, which softens a clean picture more than it helps */
 				state.dx = dx = bright > 1.5f ? dx : 0;
@@ -641,7 +749,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 				state.moves += dx != 0 || dy != 0;
 				atomic_fetch_add(&spent[1], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t);
 				dispatch_apply(BANDS, DISPATCH_APPLY_AUTO, steady);
-				for (int round = 0; smooth && round < 3; round++) {
+				for (int round = 0; round < rounds; round++) {
 					dispatch_apply(BANDS, DISPATCH_APPLY_AUTO, ^(size_t i) { calm(i, round); });
 				}
 				dispatch_apply(BANDS, DISPATCH_APPLY_AUTO, finish);
@@ -653,14 +761,14 @@ deliver(S9Photo *photo, uint64_t uptime)
 						}
 					}
 					/* no more than the gains can make: a hand-held phone moves the whole picture, which counted as noise and smeared it (cam33) */
-					state.of[k] = start ? 0 : fminf(s9raw_noise(offs[0][k]), 0.75f * sqrtf(tones.digital * 1024 / (float)(1024 - (h->gain < 1000 ? h->gain : 1000))));
+					state.of[k] = start ? 0 : zoomed ? state.of[k] : fminf(s9raw_noise(offs[0][k]), 0.75f * s9raw_louder(lens == 2 ? _zoom : tones.zoom) * sqrtf(tones.digital * 1024 / (float)(1024 - (h->gain < 1000 ? h->gain : 1000))));
 				}
 				state.first = false;
 				CVPixelBufferUnlockBaseAddress(buffer, 0);
 			}];
 		}
 	}
-	(void)control(_lens, false, 0, 0, 0, 0);
+	(void)control(lens, false, 0, 0, 0, 0);
 	for (S9Photo *photo; (photo = [self photo]) != nil; ) {	/* none is left without an answer */
 		[self drop:photo];
 		photo.reply(NULL, [NSError errorWithDomain:NSPOSIXErrorDomain code:ECANCELED userInfo:nil]);
@@ -784,6 +892,10 @@ deliver(S9Photo *photo, uint64_t uptime)
 	if ([wanted containsObject:CMIOExtensionPropertyStreamPosition]) {
 		[p setPropertyState:[CMIOExtensionPropertyState propertyStateWithValue:_lens == 1 ? @1 : @2] forProperty:CMIOExtensionPropertyStreamPosition];
 	}
+	if (_lens == 1 && zoom_property().length != 0 && [wanted containsObject:zoom_property()]) {
+		float z = _zoom;
+		[p setPropertyState:[CMIOExtensionPropertyState propertyStateWithValue:@(z > 1 ? z : 1)] forProperty:zoom_property()];
+	}
 	if (photos()) {
 		if ([wanted containsObject:property("CMIOExtensionPropertyStreamAsyncStillCaptureEnabled")]) {
 			[p setPropertyState:[CMIOExtensionPropertyState propertyStateWithValue:@YES]
@@ -802,6 +914,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 	S9Photo *photo = [S9Photo new];
 
 	photo.reply = reply;
+	photo->zoom = _zoom;
 	photo.flash = number_in(options, @"FlashMode");
 	photo->width = (size_t)number_in(options, @"MaxPhotoDimensionsWidth");
 	photo->height = (size_t)number_in(options, @"MaxPhotoDimensionsHeight");
@@ -817,7 +930,12 @@ deliver(S9Photo *photo, uint64_t uptime)
 }
 - (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)p error:(NSError **)error
 {
-	(void)p; (void)error;	/* one format, one rate */
+	(void)error;	/* one format, one rate */
+	id zoom = zoom_property().length != 0 ? p.propertiesDictionary[zoom_property()].value : nil;
+	if (_lens == 1 && [zoom isKindOfClass:NSNumber.class]) {
+		float z = [zoom floatValue];
+		_zoom = z >= 1 && z <= 32 ? z : 1;	/* not a number is no answer to either */
+	}
 	return YES;
 }
 - (BOOL)authorizedToStartStreamForClient:(CMIOExtensionClient *)client
@@ -839,6 +957,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 		}
 		running = self;
 		self->_frame = self->_spent = self->_dropped = 0;
+		self->_zoom = 0;
 		int e = control(self->_lens, true, EXPOSURE, 0, 0, 0);
 		if (e == 0) {
 			SAY("stream on, from sensor %u", self->_lens);
@@ -888,7 +1007,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 		set = [set setByAddingObjectsFromArray:@[ property("CMIOExtensionPropertyStreamAsyncStillCaptureEnabled"),
 		    property("CMIOExtensionPropertyStreamAsyncStillCaptureConfigurations"), property("CMIOExtensionPropertyStreamFlashSupported") ]];
 	}
-	return set;
+	return _lens == 1 && zoom_property().length != 0 ? [set setByAddingObject:zoom_property()] : set;
 }
 @end
 
@@ -898,6 +1017,14 @@ main(void)
 	static S9Camera *rear, *front;
 	static CMIOExtensionProvider *provider;
 
+	/* Never idle for iOS: launchd's limit for the program we stand in for is 6 MB, and a hard one once it has been idle for some minutes. The first
+	 * picture takes more, so iOS killed us as Camera opened, and Camera stayed black (2026-12-28) */
+	void (*begin)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "xpc_transaction_begin");	/* not in the iOS SDK, but there */
+	if (begin != NULL) {
+		begin();
+	} else {
+		SAY("no transaction");
+	}
 	@autoreleasepool {
 		NSError *error = nil;
 		frames = dispatch_queue_create("s9cam.frames", DISPATCH_QUEUE_SERIAL);

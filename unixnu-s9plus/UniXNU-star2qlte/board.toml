@@ -213,6 +213,19 @@ text_fixups = [
     # it), so the rear camera was taken for the wide half of a pair and opened at zoom 2, the picture cut to half. bl _AVGestaltGetBoolAnswer ->
     # mov w0, #0 at 0x1bf6029fc (-[CAMCaptureCapabilities initWithHostProcess:]): one rear lens, 1x. The 2x button goes with it.
     "dyld_shared_cache_arm64e.15,72029fc,f1502c94,00008052",
+    # 24B156's CameraUI, two things Camera offered that this phone can't do (the user, 2026-12-28). Portrait needs a picture of the depth, and without
+    # one it says "move closer" for ever: tbz w20 -> b at 0x1bf603548 (initWithHostProcess:), no Portrait mode, front or rear. The lamp in the
+    # video modes: iOS has no way to ask a camera of ours for it, and says the phone is too hot: -[CAMCaptureCapabilities isBackTorchSupported], ldrb w0
+    # -> mov w0, #0 at 0x1bf83f960. The flash for photos is another question (isBackFlashSupported) and stays.
+    "dyld_shared_cache_arm64e.15,7203548,94010036,0c000014",
+    "dyld_shared_cache_arm64e.15,743f960,00644039,00008052",
+    # 24B156's ACTFramework, Camera's panorama: it won't start unless MobileGestalt's PanoramaCameraCapability is yes (/product/camera "panorama", which
+    # we don't have, and the no is kept in MobileGestalt's cache): b.ne -> nop at 0x252d5ed3c. Its sizes come from com.apple.act (install/make-p30.sh).
+    "dyld_shared_cache_arm64e.48,295ed3c,a1230054,1f2003d5",
+    # 24B156's CameraUI, in nebulad: the time-lapse's movie. -[CAMTimelapseSettings outputSettingsForWidth:...] gives the encoder three hints (SourceFrameCount,
+    # ExpectedFrameRate, ExpectedDuration); iOS's software H.264 encoder, the only one here, doesn't know ExpectedDuration, and AVAssetWriterInput throws. Past
+    # all three: ldr x0 -> b 0x1bf8661e0 at 0x1bf866150.
+    "dyld_shared_cache_arm64e.15,7466150,00a345f9,24000014",
     # 24B156's locationd, which picks the GPS receiver by the model (product-id above): an iPhone 11 has Intel's modem, and
     # its receiver's constructor waits for ever for it (libICEClient), so locationd's own heartbeat ended it every 240 s and Maps' permission
     # prompt timed out (uw64-uw67). cbz w0 -> b at 0x101786e4c, onto CLGnssUnknownDevice, as on an unknown model.

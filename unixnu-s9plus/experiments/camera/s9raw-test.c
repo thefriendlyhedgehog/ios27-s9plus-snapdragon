@@ -59,6 +59,62 @@ static void colours(void)
 		expect(names[i], (int)(((i + 0.5f) * (float)W / 8 - x0) / step), want, 6);
 	}
 }
+/* Zoomed, the picture's middle: every place must show what the raw picture has there, whatever the size and the turn; and 1 is as good as nothing */
+static void zooming(void)
+{
+	static uint8_t plain[VW * VH * 3 / 2], out[1920 * 1080], uv[1920 * 540];
+	for (int y = 0; y < H; y++)
+		for (int x = 0; x < W; x++) put(x, y, 64 + (int)(300 + 150 * sinf((float)x / 60) + 120 * sinf((float)y / 45 + 1)));
+	struct s9raw_tone tone = { 1, 1, 1, 1 };
+	convert(1, 1);
+	memcpy(plain, luma, sizeof luma);
+	memcpy(plain + sizeof luma, chroma, sizeof chroma);
+	tone.zoom = 1;
+	s9raw_convert_rows(raw, (uint32_t)W, (uint32_t)H, (uint32_t)LINE, &tone, luma, VW, chroma, VW, VW, VH, 0, VH, 0);
+	int ok = memcmp(plain, luma, sizeof luma) == 0 && memcmp(plain + sizeof luma, chroma, sizeof chroma) == 0;
+	bad += !ok;
+	printf("zoom 1 is the same picture as none  %s\n", ok ? "ok" : "WRONG");
+	for (int n = 0; n < 10; n++) {
+		float z = (float[]){ 1.1f, 1.5f, 2, 5, 10 }[n % 5], most = 0;
+		int w = n < 5 ? VW : 1920, h = w * 9 / 16, turned = n % 2;
+		tone.zoom = z;
+		struct timespec t0, t1;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		for (int part = 0; part < 4; part++)	/* in bands, as s9cam does */
+			s9raw_convert_rows(raw, (uint32_t)W, (uint32_t)H, (uint32_t)LINE, &tone, out, (uint32_t)w, uv, (uint32_t)w, (uint32_t)w, (uint32_t)h,
+			    (uint32_t)(h / 8 * part / 4 * 8), (uint32_t)(h / 8 * (part + 1) / 4 * 8), turned);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		for (int y = 4; y < h - 4; y += 7)
+			for (int x = 4; x < w - 4; x += 7) {
+				float step = (float)W / (float)w / z, sign = turned ? -1 : 1;
+				float rx = ((float)W - 1) / 2 + sign * ((float)x - (float)(w - 1) / 2) * step, ry = ((float)H - 1) / 2 + sign * ((float)y - (float)(h - 1) / 2) * step;
+				float light = (300 + 150 * sinf(rx / 60) + 120 * sinf(ry / 45 + 1)) / 959;
+				float want = 16 + 219 * (light <= 0.0031308f ? 12.92f * light : 1.055f * powf(light, 1 / 2.4f) - 0.055f);
+				most = fmaxf(most, fabsf((float)out[y * w + x] - want));
+			}
+		bad += most > 3;
+		printf("zoom %4.1f to %d x %d%s: at most %.1f of 219 off, %.1f ms  %s\n", z, w, h, turned ? ", turned" : "", most,
+		    ((double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6), most > 3 ? "WRONG" : "ok");
+	}
+}
+/* The lens for a zoom, on a finger's way up, about the edge and back, by day, in a room and in the dark */
+static void lenses(void)
+{
+	struct { float zoom, light; uint32_t want; } way[] = { { 1, 0.1f, 1 }, { 1.9f, 0.1f, 1 }, { 2, 0.1f, 2 }, { 1.985f, 0.5f, 2 }, { 1.97f, 0.5f, 1 }, { 1.985f, 0.1f, 1 },
+	    { 3, 1, 2 }, { 3, 5, 2 }, { 3, 240, 2 }, { 3, 250, 1 }, { 3, 50, 1 }, { 3, 43, 1 }, { 3, 41, 2 }, { 0, 1, 1 }, { 10, 10, 2 } };
+	uint32_t lens = 1;
+	int ok = 1;
+	for (unsigned i = 0; i < sizeof way / sizeof way[0]; i++) {
+		lens = s9raw_lens(lens, way[i].zoom, way[i].light);
+		ok &= lens == way[i].want;
+	}
+	/* what it does to the light must not send it straight back */
+	for (float z = 1; z < 4; z += 0.01f)
+		for (float light = 0.01f; light < 256; light *= 1.1f)
+			ok &= s9raw_lens(1, z, light) == 1 || s9raw_lens(2, z, light * 5) == 2;
+	bad += !ok;
+	printf("the lens for a zoom  %s\n", ok ? "ok" : "WRONG");
+}
 static void speed(void)
 {
 	struct timespec t0, t1;
@@ -102,10 +158,13 @@ static void focusing(const char *what, float contrast, int noise, int sharp1, in
 
 int main(void)
 {
+	lenses();
 	colours();
 	speed();
+	zooming();
 	W = 2016; H = 1512; LINE = 2528;
 	colours();
+	zooming();
 	speed();
 	/* a grey wall under a lamp: red strong, blue weak; it must come out grey at sRGB's value for its light */
 	struct s9raw_look look;

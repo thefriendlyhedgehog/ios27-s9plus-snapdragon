@@ -1,25 +1,43 @@
-s9-text-fixup-dense: room for 105 text fixups instead of 64 in the same 7 KB (the kernel's __DATA is full). A name here is at most
-a cache file's 27 characters and an offset is under 4 GB, so an entry takes 68 bytes instead of 112. CoreAudio's 24 MHz host clock
+s9-text-fixup-dense: room for 111 text fixups instead of 64 in the same 7 KB (the kernel's __DATA is full). A name here is at most
+a cache file's 27 characters and an offset is under 4 GB, so an entry takes 64 bytes instead of 112. CoreAudio's 24 MHz host clock
 needs the room (UniXNU-star2qlte/board.toml, text_fixups).
 
 --- a/bsd/kern/ubc_subr.c
 +++ b/bsd/kern/ubc_subr.c
-@@ -6282,11 +6282,11 @@
+@@ -6181,14 +6181,14 @@
   * the original bytes match, so a different file or build is left alone.
   */
  #include <pexpert/device_tree.h>
 -#define CS_TEXT_FIXUP_MAX 64
-+#define CS_TEXT_FIXUP_MAX 105
++#define CS_TEXT_FIXUP_MAX 111
  #define CS_TEXT_FIXUP_BYTES 16
  struct cs_text_fixup {
 -	char            name[64];
 -	uint64_t        offset;
-+	char            name[28];
++	char            name[27];     /* without a 0 when it is that long */
++	uint8_t         length;
 +	uint32_t        offset;
  	uint8_t         original[CS_TEXT_FIXUP_BYTES];
  	uint8_t         replacement[CS_TEXT_FIXUP_BYTES];
- 	uint32_t        length;
-@@ -6352,7 +6352,7 @@
+-	uint32_t        length;
+ };
+ static TUNABLE_STR(cs_text_fixup_arg0, 160, "text-fixup0", "");
+ static TUNABLE_STR(cs_text_fixup_arg1, 160, "text-fixup1", "");
+@@ -6240,10 +6240,11 @@
+ cs_text_fixup_parse(const char *arg, struct cs_text_fixup *f)
+ {
+ 	const char *comma = strchr(arg, ',');
+-	if (comma == NULL || comma == arg || (size_t)(comma - arg) >= sizeof(f->name)) {
++	if (comma == NULL || comma == arg || (size_t)(comma - arg) > sizeof(f->name)) {
+ 		return false;
+ 	}
+-	strlcpy(f->name, arg, (size_t)(comma - arg) + 1);
++	memset(f->name, 0, sizeof(f->name));
++	memcpy(f->name, arg, (size_t)(comma - arg));
+ 	const char *s = comma + 1;
+ 	f->offset = 0;
+ 	for (; *s && *s != ','; s++) {
+@@ -6251,7 +6252,7 @@
  		if (v < 0) {
  			return false;
  		}
@@ -28,12 +46,31 @@ needs the room (UniXNU-star2qlte/board.toml, text_fixups).
  	}
  	if (*s++ != ',') {
  		return false;
-@@ -6435,7 +6435,7 @@
+@@ -6264,7 +6265,7 @@
+ 	if ((f->offset & PAGE_MASK) + n > PAGE_SIZE) {
+ 		return false;
+ 	}
+-	f->length = n;
++	f->length = (uint8_t)n;
+ 	return true;
+ }
+ 
+@@ -6324,7 +6325,8 @@
+ 		if (f->offset < page_offset || f->offset + f->length > page_offset + PAGE_SIZE) {
+ 			continue;
+ 		}
+-		if (vp == NULLVP || vp->v_name == NULL || strcmp(vp->v_name, f->name) != 0) {
++		if (vp == NULLVP || vp->v_name == NULL || strlen(vp->v_name) > sizeof(f->name) ||
++		    strncmp(vp->v_name, f->name, sizeof(f->name)) != 0) {
+ 			continue;
+ 		}
+ 		uint8_t *at = (uint8_t *)kva + (f->offset - page_offset);
+@@ -6334,7 +6336,7 @@
  		memcpy(at, f->replacement, f->length);
  		written++;
  		if (os_atomic_inc(&cs_text_fixup_applied, relaxed) <= 16) {
 -			printf("text-fixup: %s+0x%llx (%u bytes) applied\n", f->name, f->offset, f->length);
-+			printf("text-fixup: %s+0x%llx (%u bytes) applied\n", f->name, (uint64_t)f->offset, f->length);
++			printf("text-fixup: %.27s+0x%llx (%u bytes) applied\n", f->name, (uint64_t)f->offset, f->length);
  		}
  	}
  	return written;

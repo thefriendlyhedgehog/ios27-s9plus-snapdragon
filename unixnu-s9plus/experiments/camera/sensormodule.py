@@ -31,11 +31,12 @@ def table(blob):
     out = []
     for i in range(0, len(blob) - 33, 34):
         reg, count, node, awidth, dwidth, op, dcount, dnode = struct.unpack_from('<8I', blob, i + 2)
-        if op != 0:
+        if op not in (0, 1):
             return None   # not plain writes (an EEPROM's read sequence)
         values = words(nodes[node][1])[:count]
         delay = words(nodes[dnode][1])[0] if dcount and len(nodes[dnode][1]) >= 4 else 0
-        out += [(reg + k, v, dwidth, delay if k == count - 1 else 0) for k, v in enumerate(values)]
+        # operation 1: all to one register, Samsung's data port 0x6f12, behind which the sensor counts up by itself
+        out += [(reg if op else reg + k, v, dwidth, delay if k == count - 1 else 0) for k, v in enumerate(values)]
     return out
 
 

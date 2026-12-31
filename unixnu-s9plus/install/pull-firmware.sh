@@ -3,7 +3,7 @@
 # Samsung's and Qualcomm's, and the sensor registry holds this phone's calibration). Without it the build still succeeds,
 # but with empty blobs: no GPU (GMU, SQE and zap firmware), no light sensor (the SLPI's registry and configs) and no
 # Bluetooth patch file.
-# It also makes cam/imx320.h and cam/imx345.h next to OUT, the front and rear camera sensors' register lists, from the vendor's own files.
+# It also makes cam/imx320.h, imx345.h and s5k3m3.h next to OUT, the front, rear and telephoto camera sensors' register lists, from the vendor's own files.
 # It also lays out the Wi-Fi firmware for iOS in wifi/fw-put next to OUT, which make-p30.sh puts on #30. That holds a MAC address.
 #
 #   ANDROID_SERIAL=<the S9+'s adb serial> install/pull-firmware.sh [OUT]     (OUT defaults to out/firmware)
@@ -37,10 +37,10 @@ mkdir "$tmp/wifi"
 for f in bcmdhd_sta.bin_b2 nvram.txt_murata_r041_b2 bcmdhd_clm.blob; do adb pull "/vendor/etc/wifi/$f" "$tmp/wifi/" >/dev/null; done
 python3 "$here/UniXNU-star2qlte/scripts/make-wifi-fw.py" "$tmp/wifi" "$(dirname "$out")/wifi/fw-put" >/dev/null
 
-# The front and the main rear camera: their sensors' register lists, for Sdm845Camera.cpp. A build without them can only read the sensors' IDs.
+# The front, the main rear and the telephoto camera: their sensors' register lists, for Sdm845Camera.cpp. A build without them can only read the sensors' IDs.
 cam=$(dirname "$out")/cam
 mkdir -p "$cam"
-for f in 1_imx320 0_imx345; do
+for f in 1_imx320 0_imx345 3_s5k3m3; do
   adb pull "/vendor/lib/camera/com.qti.sensormodule.$f.bin" "$cam/" >/dev/null
   python3 "$here/experiments/camera/sensormodule.py" "$cam/com.qti.sensormodule.$f.bin" "$cam/${f#*_}.h" >/dev/null
 done

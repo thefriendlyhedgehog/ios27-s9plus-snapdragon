@@ -42,6 +42,9 @@ extern "C" void native_s9_cam_start(void);
 #ifdef S9_CAMERA_TABLES
 #include S9_IMX320_TABLES
 #include S9_IMX345_TABLES
+#ifdef S9_S5K3M3_TABLES
+#include S9_S5K3M3_TABLES
+#endif
 #else
 struct s9cam_reg { unsigned short reg, value; unsigned char bytes; unsigned short delay_us; };
 #endif
@@ -100,7 +103,7 @@ void pinFunc(unsigned pin, uint32_t function, uint32_t pull, uint32_t drive) { g
 // ---- the power chips' buses: open drain, the output held at 0 and its enable switched
 bool gStuck;
 struct Chip { unsigned sda, scl; uint8_t address; };
-constexpr Chip kMain = {23, 24, 0x59}, kSecond = {11, 74, 0x56}, kMotor = {89, 90, 0x0c}, kFrontMotor = {93, 94, 0x0c}, kIris = {89, 90, 0x4c},   // S2MPB02, S2MPB03, the lens, its aperture
+constexpr Chip kMain = {23, 24, 0x59}, kSecond = {11, 74, 0x56}, kMotor = {89, 90, 0x0c}, kFrontMotor = {93, 94, 0x0c}, kTeleMotor = {93, 94, 0x0f}, kIris = {89, 90, 0x4c},   // S2MPB02, S2MPB03, the lens, its aperture
                kSteady = {89, 90, 0x24}, kExpander = {123, 124, 0x22};   // its stabiliser; the PCAL6524 with that one's reset
 unsigned gSda, gScl;
 uint8_t gChip;
@@ -236,6 +239,7 @@ struct Sensor {
   bool twoExposures;                               // its mode is an HDR one (0x0220 = 0x61), where half the pixels take their exposure from 0x0224: the
                                                    // same as the others', as Lineage does. Left at the list's 161 lines they were almost black (to cam51)
   uint16_t idRegister = 0x0016;
+  bool samsung = false;                            // 16-bit registers, and a gain of 32 for 1x where Sony's is 1024 - 1024 / x
   uint8_t expanderReset = 0;                       // the reset is this bit of the pin expander's port 1, not a pin of the SoC's
 };
 // A focus motor: a 9-bit position, sent as 00 hh ll with the bits at the top. Lineage's order for both: 00 00, 00 and `ready`, 02 00 (active), then
@@ -250,7 +254,9 @@ struct Motor {
   bool rear;                                       // the aperture and the stabiliser are on its bus
 };
 constexpr Motor kRearLens = {kMotor, {{"ldo14", 0x2b, 0x6c}, {"ldo10", 0x27, 0x30}}, 2, 0x2c, 172, 88, 88, true},
-                kFrontLens = {kFrontMotor, {{"ldo16", 0x2d, 0x58}}, 1, 0x90, 269, 288, 88, false};
+                kFrontLens = {kFrontMotor, {{"ldo16", 0x2d, 0x58}}, 1, 0x90, 269, 288, 88, false},
+                // the telephoto's (ak7374_t): where Lineage takes it is not known, so from the middle
+                kTeleLens = {kTeleMotor, {{"ldo12", 0x29, 0x58}}, 1, 0x80, 256, 256, 40, false};
 #ifdef S9_CAMERA_TABLES
 #define LIST(name) {name, sizeof name / sizeof name[0]}
 #define LISTS(sensor, mode) LIST(sensor##_start), LIST(sensor##_##mode), LIST(sensor##_stream_on), LIST(sensor##_stream_off), LIST(sensor##_hold_on), LIST(sensor##_hold_off)
@@ -262,13 +268,23 @@ const Sensor kFront = {"front", 0x320, 0x10, 1, 12, 15, 0x4044, 0x405c, &kMain, 
 const Sensor kRear = {"rear", 0x345, 0x1a, 0, 25, 13, 0x4004, 0x401c, &kSecond,
                       {{"ldo3", 0x05, 0x2c}, {"ldo1", 0x03, 0x18}, {"ldo6", 0x08, 0x2a}, {"ldo2", 0x04, 0x20}, {"ldo5", 0x07, 0x38}, {"ldo4", 0x06, 0x20}}, 6,
                       0, 0x5020, 0x5004, 0x501c, 4, 0x55, 0x3210, 2016, 1512, 19104, 32, LISTS(cam_imx345, mode5_2016x1512), &kRearLens, false};
-// The telephoto, S5K3M3: only its ID yet, on request (debug.s9tele=1). It shares MCLK0 with the rear one and LDO6 with the front one, so one at a time
+// The telephoto, S5K3M3: camera 2 for s9cam, and a test on request (debug.s9tele). It shares MCLK0 with the rear one and LDO6 with the front one, so one at a time
 // as ever. LDO3 is a 12.5 mV step one: 0x20 is 1.0 V, read from the chip under Lineage.
+#ifdef S9_S5K3M3_TABLES
+#define TELE_LISTS LISTS(cam_s5k3m3, mode4_2016x1512)
+#else
+#define TELE_LISTS {}, {}, {}, {}, {}, {}
+#endif
 const Sensor kTele = {"telephoto", 0x30d3, 0x2d, 1, 13, 13, 0x4004, 0x401c, &kMain,
                       {{"ldo11", 0x28, 0x58}, {"ldo7", 0x24, 0x30}, {"ldo3", 0x20, 0x20}, {"ldo6", 0x23, 0x30}}, 4,
-                      1, 0x5044, 0x5028, 0x5040, 4, 0x55, 0x3210, 2016, 1512, 0x0665, 200, {}, {}, {}, {}, {}, {}, nullptr, false, 0x0000, 0x20};
-bool gAskTele;                                     // under gLock
+                      1, 0x5044, 0x5028, 0x5040, 4, 0x55, 0x3210, 2016, 1512, 0x0665, 28, TELE_LISTS, &kTeleLens, false, 0x0000, true, 0x20};
+int gAskTele;                                      // under gLock: 1 its ID, 2 also five seconds of its colour bars, as numbers
+#ifdef S9_S5K3M3_TABLES
+const Sensor *const kSensors[] = {&kFront, &kRear, &kTele};
+#else
 const Sensor *const kSensors[] = {&kFront, &kRear};
+#endif
+uint32_t numberOf(const Sensor *sensor) { return sensor == &kFront ? 0 : sensor == &kRear ? 1 : 2; }   // s9camera.h's camera
 const Sensor *gUse = &kFront;                      // the one in use: one at a time
 
 // The converters that feed the low-voltage LDOs: Lineage's driver keeps all three on, the firmware leaves them off, and an LDO without its
@@ -872,6 +888,11 @@ bool sensorRun(uint16_t reg, const uint8_t *data, unsigned count)
   return false;
 }
 bool sensorWrite(uint16_t reg, uint8_t value) { return sensorRun(reg, &value, 1); }
+bool sensorWrite16(uint16_t reg, uint16_t value)
+{
+  const uint8_t b[] = {uint8_t(value >> 8), uint8_t(value)};
+  return sensorRun(reg, b, 2);
+}
 bool sensorTable(const Table &t)
 {
   uint8_t run[8];
@@ -880,13 +901,19 @@ bool sensorTable(const Table &t)
   for (size_t i = 0; i < t.count; i++) {
     const s9cam_reg &r = t.list[i];
     if (r.bytes != 1 && r.bytes != 2) return false;
-    if (n && (r.reg != first + n || n + r.bytes > sizeof run)) {
+    // Samsung's sensor writes a run of registers all into the first one, so there each goes by itself
+    if (n && (gUse->samsung || r.reg != first + n || n + r.bytes > sizeof run)) {
       if (!sensorRun(uint16_t(first), run, n)) return false;
       n = 0;
     }
     if (!n) first = r.reg;
     if (r.bytes == 2) run[n++] = uint8_t(r.value >> 8);
     run[n++] = uint8_t(r.value);
+    if (gUse->samsung && r.reg == 0x6010) {   // its reset; the vendor's list has no wait here
+      if (!sensorRun(uint16_t(first), run, n)) return false;
+      n = 0;
+      IOSleep(10);
+    }
     if (r.delay_us) {
       if (!sensorRun(uint16_t(first), run, n)) return false;
       n = 0;
@@ -900,7 +927,7 @@ bool sensorTable(const Table &t)
 void phyOn(uint32_t lanes)
 {
   // settle: 85 ns + 6 UI (681 MHz link: 734 ps; the rear's 675 MHz gives the same) in 240 MHz ticks, less 6
-  constexpr uint32_t kSettle = (85000 + 6 * 734) / 4167 - 6;
+  const uint32_t kSettle = (85000 + 6 * 734) / 4167 - 6 + (gUse->samsung ? 2 : 0);   // the telephoto's: 594 MHz by its list
   gPhy.wr(0x800, 1);
   IOSleep(6);
   gPhy.wr(0x800, 0);
@@ -1155,6 +1182,9 @@ bool expose(const Control &c)
   const uint32_t least = gUse->twoExposures && lines + gUse->margin > gUse->frameLines ? lines * 6 / 5 : lines;
   const uint32_t frame = least + gUse->margin > gUse->frameLines ? least + gUse->margin : gUse->frameLines;
   const uint32_t gain = c.gain > kMaxGain ? kMaxGain : c.gain;
+  if (gUse->samsung)
+    return sensorTable(gUse->holdOn) && sensorWrite16(0x0340, uint16_t(frame)) && sensorWrite16(0x0202, uint16_t(lines)) &&
+           sensorWrite16(0x0204, uint16_t(32 * 1024 / (1024 - gain))) && sensorWrite16(0x0600, c.bars ? 2 : 0) && sensorTable(gUse->holdOff);
   return sensorTable(gUse->holdOn) && sensorWrite(0x0340, uint8_t(frame >> 8)) && sensorWrite(0x0341, uint8_t(frame)) && sensorWrite(0x0202, uint8_t(lines >> 8)) && sensorWrite(0x0203, uint8_t(lines)) &&
          (!gUse->twoExposures || (sensorWrite(0x0224, uint8_t(lines >> 8)) && sensorWrite(0x0225, uint8_t(lines)))) &&
          sensorWrite(0x0204, uint8_t(gain >> 8)) && sensorWrite(0x0205, uint8_t(gain)) && sensorWrite(0x0600, 0) &&
@@ -1178,6 +1208,61 @@ bool filled(unsigned i)
   return *mark(i) != kMark;
 }
 
+// The telephoto's test: registers to change before it streams (debug.s9telex, one per write: register << 16 | value; 0 forgets them), and what it sends
+uint32_t gExtra[32];
+unsigned gExtras;                    // both under gLock
+bool teleExtras()
+{
+  if (!gUse->samsung) return true;
+  for (unsigned i = 0; i < gExtras; i++) {
+    IOLog("s9cam: telephoto: %#06x = %#06x\n", gExtra[i] >> 16, gExtra[i] & 0xffff);
+    if (!sensorWrite16(uint16_t(gExtra[i] >> 16), uint16_t(gExtra[i]))) return false;
+  }
+  gCsid.wr(0x108, 3u | 0x2bu << 4);   // the CSID keeps the last packets' headers. Its line counters (0x370) stay off: with them no frame ever ended (cam59)
+  return true;
+}
+void teleLook()   // while it streams
+{
+  static const uint16_t kRegs[] = {0x0100, 0x0104, 0x0110, 0x0112, 0x0114, 0x0136, 0x0200, 0x0202, 0x0204, 0x0300, 0x0302, 0x0304, 0x0306, 0x0308, 0x030a, 0x030c, 0x030e,
+                                   0x0340, 0x0342, 0x0344, 0x0346, 0x0348, 0x034a, 0x034c, 0x034e, 0x0380, 0x0382, 0x0384, 0x0386, 0x0400, 0x0404, 0x0600, 0x0900, 0x0b0e, 0x3000, 0x30e2, 0x30e4};
+  char text[200] = "";
+  size_t n = 0;
+  for (size_t i = 0; i < sizeof kRegs / sizeof kRegs[0]; i++) {
+    uint32_t status = 0;
+    n += size_t(snprintf(text + n, sizeof text - n, " %04x=%x", kRegs[i], unsigned(sensorRead(gUse->master, gUse->address, kRegs[i], &status))));
+    if (n > 150 || i + 1 == sizeof kRegs / sizeof kRegs[0]) {
+      IOLog("s9cam: telephoto has%s\n", text);
+      n = 0;
+    }
+  }
+  const uint32_t packet = gCsid.rd(0x130);
+  IOLog("s9cam: link: %u packets, %u bad; the last long one %u bytes, type %#x channel %u; short %#x; bytes %u %u\n", gCsid.rd(0x160),
+        gCsid.rd(0x168), packet & 0xffff, packet >> 16 & 0x3f, packet >> 22 & 3, gCsid.rd(0x128), gCsid.rd(0x3e0),
+        gCsid.rd(0x3e4));
+}
+void teleMeasure(const uint8_t *b)   // the picture's real size, from a buffer that was zeros
+{
+  uint32_t last = kFrameBytes;
+  while (last && !b[last - 1]) last--;
+  uint32_t best[3] = {~0u, ~0u, ~0u}, at[3] = {};
+  if (last > 200000)
+    for (uint32_t pair = 2000; pair <= 13000; pair++) {   // the Bayer pattern repeats every second row
+      uint32_t sum = 0;
+      for (uint32_t i = 0; i < 13000; i += 7) {
+        const int d = int(b[100000 + i]) - int(b[100000 + pair + i]);
+        sum += uint32_t(d < 0 ? -d : d);
+      }
+      for (unsigned k = 0; k < 3; k++)
+        if (sum < best[k]) {
+          for (unsigned j = 2; j > k; j--) best[j] = best[j - 1], at[j] = at[j - 1];
+          best[k] = sum;
+          at[k] = pair;
+          break;
+        }
+    }
+  IOLog("s9cam: the last byte that isn't zero is %u; two rows are %u bytes (off by %u), or %u (%u), or %u (%u)\n", last, at[0], best[0], at[1], best[1], at[2], best[2]);
+}
+
 bool gFailed;
 // From the sensor's start to its stop. test: this many frames, for the log; otherwise until the program stops it or goes away.
 void stream(unsigned test)
@@ -1189,6 +1274,11 @@ void stream(unsigned test)
   for (uint8_t &state : gState)
     if (state != kReading) state = kFree;
   IOLockUnlock(gLock);
+  if (test)   // so that what arrives can be told from what was there
+    for (unsigned i = 0; i < kBuffers; i++) {
+      bzero(bytes(i), kFrameBytes);
+      clean(bytes(i), kFrameBytes);
+    }
   Seen seen = {};
   uint64_t frames = 0, begun = 0, last = 0, longest = 0;
   unsigned order[2] = {}, unfilled = 0, swapped = 0, starved = 0;
@@ -1204,7 +1294,7 @@ void stream(unsigned test)
     queue(order[1]);
     phyOn(gUse->phyLanes);
     csidOn(gUse->csidLanes);
-    bool ok = sensorTable(gUse->streamOn);
+    bool ok = teleExtras() && sensorTable(gUse->streamOn);
     native_s9_camera_on = 1;
     last = nowNs();
     while (ok) {
@@ -1238,7 +1328,7 @@ void stream(unsigned test)
         } else {
           if (gNewest >= 0 && gState[gNewest] == kReady) gState[gNewest] = kFree;
           gState[done] = kReady;
-          gHeader[done] = {3, picture(), gUse->width, gUse->height, step(), c.exposure, c.gain, maxExposure(), gUse == &kRear, gLens, frames, now};
+          gHeader[done] = {3, picture(), gUse->width, gUse->height, step(), c.exposure, c.gain, maxExposure(), numberOf(gUse), gLens, frames, now};
           gNewest = int(done);
           IOLockWakeup(gLock, &gNewest, false);
         }
@@ -1266,10 +1356,11 @@ void stream(unsigned test)
         IOLog("s9cam: the lens motor stopped answering at %u\n", gLens);
         lensOff();
       }
-      if (c.light != old.light && gUse == &kRear) light(c.light <= kFlash ? c.light : kDark, now);
+      if (c.light != old.light && gUse != &kFront) light(c.light <= kFlash ? c.light : kDark, now);
       lightTime(now);
       IOSleep(2);
     }
+    if (ok && test && gUse->samsung) teleLook();
     native_s9_camera_on = 0;
     if (gLight != kDark) light(kDark, nowNs());
     sensorTable(gUse->streamOff);
@@ -1290,6 +1381,7 @@ void stream(unsigned test)
   IOLockWakeup(gLock, &gNewest, false);
   IOLockUnlock(gLock);
   if (test && newest >= 0) {
+    if (gUse->samsung) teleMeasure(bytes(unsigned(newest)));
     report(bytes(unsigned(newest)));
     // the bars stand still: every buffer that took a frame must hold the same picture
     unsigned alike = 0;
@@ -1423,7 +1515,7 @@ void camThread(void *, wait_result_t)
       if (gStage < 4) {
         for (const Sensor *sensor : kSensors) {
           IOLockLock(gLock);
-          gControl = {3, 1, 1000, 0, 1, sensor == &kRear, 0, 0};
+          gControl = {3, 1, 1000, 0, 1, numberOf(sensor), 0, 0};
           IOLockUnlock(gLock);
           run(*sensor, 150);
         }
@@ -1437,9 +1529,14 @@ void camThread(void *, wait_result_t)
         gFailed = false;
         while (!gControl.on && !gAskTele) IOLockSleep(gLock, &gControl, THREAD_UNINT);
         if (!gControl.on) {
-          gAskTele = false;
+          const unsigned test = gAskTele > 1 && kTele.mode.count ? 150 : 0;
+          gAskTele = 0;
+          if (test) gControl = {3, 1, 1000, 0, 1, numberOf(&kTele), 0, 0};
           IOLockUnlock(gLock);
-          run(kTele, 0);
+          run(kTele, test);
+          IOLockLock(gLock);
+          gControl.on = 0;
+          IOLockUnlock(gLock);
           continue;
         }
         const Sensor &sensor = *kSensors[gControl.camera];
@@ -1464,22 +1561,39 @@ void camThread(void *, wait_result_t)
 }  // namespace
 
 #ifdef S9_CAMERA_TABLES
-int askTele(struct sysctl_oid *, void *, int, struct sysctl_req *req)   // debug.s9tele=1: the telephoto's ID, once, when no camera is on
+int askTele(struct sysctl_oid *, void *, int, struct sysctl_req *req)   // debug.s9tele: the telephoto's test, once, when no camera is on
 {
   int v = 0;
   const int e = SYSCTL_OUT(req, &v, sizeof v);
   if (e || !req->newptr) return e;
   if (req->newlen != sizeof v) return EINVAL;
   const int in = SYSCTL_IN(req, &v, sizeof v);
-  if (in || !v) return in;
+  if (in) return in;
+  if (v != 1 && v != 2) return EINVAL;
   IOLockLock(gLock);
-  gAskTele = true;
+  gAskTele = v;
   IOLockWakeup(gLock, &gControl, false);
   IOLockUnlock(gLock);
   return 0;
 }
+int teleExtra(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+  int v = int(gExtras);
+  const int e = SYSCTL_OUT(req, &v, sizeof v);
+  if (e || !req->newptr) return e;
+  if (req->newlen != sizeof v) return EINVAL;
+  const int in = SYSCTL_IN(req, &v, sizeof v);
+  if (in) return in;
+  IOLockLock(gLock);
+  const bool full = v && gExtras == sizeof gExtra / sizeof gExtra[0];
+  if (!v) gExtras = 0;
+  else if (!full) gExtra[gExtras++] = uint32_t(v);
+  IOLockUnlock(gLock);
+  return full ? ENOSPC : 0;
+}
 SYSCTL_DECL(_debug);
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9tele, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, askTele, "I", "1: look for the telephoto sensor once");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9telex, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, teleExtra, "I", "the telephoto's test: register << 16 | value, one a write; 0: none");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9tele, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, askTele, "I", "look for the telephoto sensor once (1), and test its colour bars (2)");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9camois, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gSteadyWant, 0, sysctl_handle_int, "I",
                   "the rear camera's stabiliser, from its next start on: 0 off, 1 holds the lens, 2 steadies");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9cam, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_MASKED, nullptr, 0, frames, "S",
@@ -1515,7 +1629,7 @@ extern "C" void native_s9_cam_start(void)
   }
   if (gStage >= 2) {
     gLock = IOLockAlloc();
-    if (gLock && gBuffer[kBuffers - 1]) { sysctl_register_oid(&sysctl__debug_s9cam); sysctl_register_oid(&sysctl__debug_s9camois); sysctl_register_oid(&sysctl__debug_s9tele); }
+    if (gLock && gBuffer[kBuffers - 1]) { sysctl_register_oid(&sysctl__debug_s9cam); sysctl_register_oid(&sysctl__debug_s9camois); sysctl_register_oid(&sysctl__debug_s9tele); sysctl_register_oid(&sysctl__debug_s9telex); }
   }
 #else
   if (gStage >= 2) IOLog("s9cam: built without the sensor's tables: stage 1 only\n");

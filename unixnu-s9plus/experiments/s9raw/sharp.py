@@ -31,7 +31,7 @@ def raw(bright,gain,seed):
   q=dn.reshape(RH,RW//4,4); o=np.empty((RH,RW//4,5),np.uint8); o[...,:4]=q>>2; o[...,4]=(q[...,0]&3)|(q[...,1]&3)<<2|(q[...,2]&3)<<4|(q[...,3]&3)<<6
   return np.ascontiguousarray(o)
 p=lambda a:a.ctypes.data_as(C.POINTER(C.c_uint8))
-class Tone(C.Structure): _fields_=[(n,C.c_float) for n in('red','blue','digital','colour')]+[('front',C.c_uint32),('shade',C.c_float)]   # an older library reads only the first four
+class Tone(C.Structure): _fields_=[(n,C.c_float) for n in('red','blue','digital','colour')]+[('front',C.c_uint32),('shade',C.c_float),('zoom',C.c_float)]   # an older library reads only the first four
 libs={n:C.CDLL(S+f) for n,f in(('old','rold.dylib'),('new','rnew.dylib'))}
 def conv(n,r,t,W,H):
   l=np.zeros((H,W),np.uint8); c=np.zeros((H//2,W),np.uint8); libs[n].s9raw_convert_rows(p(r),RW,RH,line,C.byref(t),p(l),W,p(c),W,W,H,0,H,0); return l,c

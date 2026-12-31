@@ -14,6 +14,7 @@
 #define S9CAM_ENTITLEMENT "org.unixnu.s9cam.frames"
 #define S9CAM_VERSION 3
 #define S9CAM_SLOWEST 2
+#define S9CAM_TELE_LINES 1609	/* the telephoto's max_exposure, to start it with; the header has it for each camera */
 #define S9CAM_MAX_BYTES (3328 * 2048)	/* room to have behind the header, whatever the camera */
 
 struct s9cam_control {
@@ -22,7 +23,7 @@ struct s9cam_control {
 	uint32_t exposure;	/* lines: up to the header's max_exposure at 30 pictures a second, up to S9CAM_SLOWEST times that at fewer */
 	uint32_t gain;		/* the sensor's code: the picture is 1024 / (1024 - code) times as bright; up to 960 */
 	uint32_t bars;		/* the sensor's own colour bars instead of a picture */
-	uint32_t camera;	/* 0 front, 1 main rear */
+	uint32_t camera;	/* 0 front, 1 main rear, 2 telephoto (EINVAL from a driver without it) */
 	uint32_t focus;		/* the lens: 88 (far) to 511 (near); 0 leaves it where it is. The front one: 269 far (Lineage) */
 	uint32_t light;		/* the light by the rear cameras: 0 off, 1 lamp (8 s at most), 2 flash (0.4 s at most, then 2 s of rest) */
 };

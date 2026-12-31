@@ -34,7 +34,7 @@ whole guide once before you run anything.
 | Settings icons | works | Every row in Settings' sidebar and on the General, Screen Time and other pages checked has its full icon (2026-12-19). It needs a GPU bundle built from this tree: older ones told iOS the wrong row alignment for IOSurface textures, and some icons lost their symbol. iOS caches icons, so a phone that ran an older bundle keeps the blank ones until LaunchServices' icon cache is reset once (`experiments/icons/reset.sh`); one restored from an older install also needs MobileGestalt's reset (HANDOFF-ios27-usable.md, mg2 and iconreset2). A fresh install needs neither. |
 | GPS | not yet | In the test entry `xnu-ios27-mss` the kernel starts the modem, and its GPS engine runs and searches for satellites. It has heard none so far, but Android on the same phone in the same spot (indoors, at a window) heard none either. `s9gps` (in the devtools, entry `xnu-ios27-gps`) passes positions to iOS: a made-up place reached Location Services correctly (2026-12-19). It has to be started by hand, and Location Services switched on in Settings. |
 | Cellular | not yet | The same test entry brings the modem up: it hears LTE and waits for a SIM. iOS has no driver for it. |
-| Camera | partly, test entry only | In the entry `xnu-ios27-cam` (section 9): the main rear and the front lens, photos (1920x1080), videos (1280x720, with sound), the flash, focus and the rear lens's stabiliser. The owner's verdict (2026-12-26): the rear camera is good enough for now, the front one still quite poor. 15 (dark) to 25-30 pictures a second; about half the processor while it is open, with the clocks limited so it warms only slowly. It needs GPU bundle 0070 or later. Not working: the telephoto lens (no driver yet), Live Photos (only the still is saved: the moving part needs a video encoder driver to be worth its heat). |
+| Camera | partly, test entry only | In the entry `xnu-ios27-cam` (section 9): the main rear and the front lens, photos (1920x1080), videos (1280x720, with sound), the flash, focus and the rear lens's stabiliser. From 2x on the telephoto takes over (a pause of about a second), except in near darkness. Panorama and time-lapse work. The owner's verdicts (2026-12-27 and 28): rear photos "looks good", front camera and zoom "much better", "pano is fine". 15 (dark) to 25-30 pictures a second; about half the processor while it is open, with the clocks limited so it warms only slowly. It needs GPU bundle 0070 or later. Not there: Portrait (hidden: nothing measures depth), the video modes' lamp (hidden), real slow motion (Slo-mo says 240 pictures a second, the cameras give 30), Live Photos (only the still is saved: the moving part needs a video encoder driver to be worth its heat). |
 | Sleep | partial | The screen switches off fully when iOS locks (Power button or auto-lock) and comes back on the next press (`s9dispoff=5`). Don't use the older modes: with `s9dispoff=3` it stays black after waking, and `s9dispoff=1` could show a bright white and green screen and heat up while locked. `s9dispoff=4` keeps the panel on at a dim level. With the screen off, storage and Wi-Fi sleep and work moves to the small cores: about 5 % of the battery an hour, half of what it was (measured over minutes, not yet over a night). The phone still doesn't suspend, so it drains faster than Android when locked. |
 
 The everyday entry, `xnu-ios27-user`, has no time limit: the kernel feeds the hardware watchdog for as long as it runs, so a
@@ -398,16 +398,17 @@ Safari needs three things that this port has to provide:
 ## 9. The camera (optional, a test entry)
 
 Nothing more to install: step 4 builds the camera program (`s9cam`, one of the tools), step 5 puts it on #30, and `install/pull-firmware.sh` made the sensors' register lists
-(`out/cam/imx345.h`, `imx320.h`) that the kernel build packs in. The kernel must have been built after that script ran.
+(`out/cam/imx345.h`, `imx320.h`, `s5k3m3.h`) that the kernel build packs in. The kernel must have been built after that script ran.
 
 1. In UniXNU's menu pick **`xnu-ios27-cam`** in place of `xnu-ios27-user`. It is the everyday entry with the camera switched on.
-2. Open Camera. The main rear lens and the front one work, with photos (1920x1080), videos (1280x720, with sound) and the flash button.
+2. Open Camera. All three lenses work, with photos (1920x1080), videos (1280x720, with sound), panoramas, time-lapses and the flash button.
+   Zoom is the port's own while the file `/private/var/s9dev/cam-zoom` is there (step 5 makes it): the telephoto from 2x on. A file `cam-notele` beside it keeps to the main lens. Restart iOS after changing either.
 3. To leave Camera, swipe up twice from the edge that is the bottom as you hold the phone.
 
 To test without photographing anything, make the file `/private/var/s9dev/cam-bars` (`./dev-ssh.sh "touch /private/var/s9dev/cam-bars"`) *before* Camera opens: the sensor then sends colour bars.
 Remove it afterwards. With Camera already open the file does nothing, and a photo shows the real scene.
 
-Checked on a fresh install (2026-12-26) with the colour bars: the rear camera and its stabiliser start. No photo has been taken on one yet.
+Checked on a fresh install (2026-12-26) with the colour bars: the rear camera and its stabiliser start. No photo has been taken on one yet, and the telephoto, panorama and time-lapse are newer than that check.
 
 ## 10. Sound, vibration and the microphone
 

@@ -222,6 +222,8 @@ if FILESET:
             cam = next((d / 'unixnu-s9plus/out/cam' for d in [ROOT, *ROOT.parents] if (d / 'unixnu-s9plus').is_dir()), None)
             if cam and all((cam / f'{n}.h').is_file() for n in ('imx320', 'imx345')):
                 extra = [*extra, '-DS9_CAMERA_TABLES', *(f'-DS9_{n.upper()}_TABLES="{cam}/{n}.h"' for n in ('imx320', 'imx345'))]
+                if (cam / 's5k3m3.h').is_file():   # the telephoto; without it zoom is the main lens's alone
+                    extra.append(f'-DS9_S5K3M3_TABLES="{cam}/s5k3m3.h"')
         compile_unit(ROOT / f'kits/star2qlte/{name}.cpp', out / f'{name}.o', record, extra=extra)
         objects.append(out / f'{name}.o')
     # The owned AppleKeyStore (m4-ios27-root27): UniXNU's AppleKeyStoreState (NativeKeyStoreEvents.cpp, staged by the 24B156

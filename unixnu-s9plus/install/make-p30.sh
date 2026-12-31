@@ -100,6 +100,7 @@ trap 'diskutil unmount "$mnt" >/dev/null 2>&1 || true; hdiutil detach "$dev" >/d
 mkdir -p "$mnt/s9dev" "$mnt/ngpu"
 ditto "$DEVROOT" "$mnt/s9dev"
 ditto "$DEVTOOLS" "$mnt/s9dev"
+touch "$mnt/s9dev/cam-zoom"   # s9cam does the rear camera's zoom itself, with the telephoto from 2x on
 if [ -f "$WIFI_FW/brcmfmac4361-pcie.bin" ]; then ditto "$WIFI_FW" "$mnt/s9dev/firmware"
 else echo "warning: no Wi-Fi firmware in $WIFI_FW (install/pull-firmware.sh): iOS won't find the radio" >&2; fi
 ditto "$GPU" "$mnt/ngpu"
@@ -129,6 +130,8 @@ prefs.mkdir(parents=True, exist_ok=True)
 for d in (home / 'Library', prefs):
     os.chmod(d, 0o755)
 values = {
+    # Camera's panorama (ACTFramework): it is set up for an iPhone 11's 4032 x 3024 pictures, and would crash on ours
+    'com.apple.act': {'ACTFrameWidth': 1280, 'ACTFrameHeight': 720, 'ACTPanoramaSliceWidth': 96, 'ACTPanoramaMaxWidth': 5200},
     'com.apple.purplebuddy': {'SetupDone': True, 'SetupFinishedAllSteps': True, 'SetupVersion': 11, 'daemonizeNeedsToRun': False},
     'com.apple.purplebuddy.notbackedup': {k: False for k in ('ShouldRunDiagnosticsMiniBuddy', 'ShouldRunHSA2MiniBuddy',
         'ShouldRunKeychainSyncMiniBuddy', 'ShouldRunMesaMiniBuddy', 'ShouldRunPaymentMiniBuddy', 'ShouldRunStandardMiniBuddy',

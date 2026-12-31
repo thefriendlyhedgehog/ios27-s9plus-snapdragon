@@ -34,7 +34,7 @@ def raw(k,frames,gain):   # frames: exposure in thirtieths of a second
   return np.ascontiguousarray(o)
 u8=lambda a:a.ctypes.data_as(C.c_void_p); F=C.c_float
 class ToneO(C.Structure): _fields_=[(n,F) for n in('red','blue','digital','colour')]
-class ToneN(C.Structure): _fields_=[(n,F) for n in('red','blue','digital','colour')]+[('front',C.c_uint32),('shade',F)]
+class ToneN(C.Structure): _fields_=[(n,F) for n in('red','blue','digital','colour')]+[('front',C.c_uint32),('shade',F),('zoom',F)]
 class AutoO(C.Structure): _fields_=[('exposure',C.c_uint32),('gain',C.c_uint32),('red',F),('blue',F),('digital',F),('frames',C.c_uint32),('fixed',C.c_uint32)]
 class AutoN(C.Structure): _fields_=AutoO._fields_+[('front',C.c_uint32)]
 class Look(C.Structure): _fields_=[(n,F) for n in('r','g','b','level','middle','blown')]
