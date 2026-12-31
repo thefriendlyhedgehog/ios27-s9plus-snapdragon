@@ -67,3 +67,4 @@ s9-dark.patch
 s9-cam-preset.patch
 s9-objc-torn-hit.patch
 s9-text-fixup-dense.patch
+s9-wl-inner-attach.patch

@@ -8,7 +8,7 @@ This project boots **iOS 27.2.1 (24B156)** on a Snapdragon Galaxy S9+, with Andr
 > cost you your data or the phone. Use it at your own risk; there is no warranty.
 
 **Works:** the home screen and Apple's own apps, touch, GPU drawing, Wi-Fi (WPA2), Safari, sound, vibration, the main microphone, charging, motion sensors, automatic brightness.
-The rear, telephoto and front cameras work in a test entry, with photos, videos, panoramas and time-lapses. Portrait and real slow motion don't.
+The rear, telephoto and front cameras work in a test entry, with photos, videos, panoramas and time-lapses. Portrait and slow motion aren't offered: the port can't do them.
 
 **Doesn't work:** signing in to an Apple Account, dictation, calls and mobile data, GPS, Live Photos, wired headphones, WPA3-only networks. Don't expect apps from the App Store.
 

@@ -10,7 +10,7 @@
 //   domain 1 (CPUs 4-7) at 0x17d45800; 0x0 enable, 0x110 the table (32-byte rows, bits 31:30 source, 7:0 the multiple of 19.2
 //   MHz, source 0 = 300 MHz; it ends where a frequency repeats), 0x920 the step asked for, 0x704 bits 9:0 as a multiple of
 //   19.2 MHz (Linux's qcom_lmh_get_throttle_freq; logged as "vote"). On this phone 0x704 reads 2995 MHz all the time, above
-//   both tables' top step (therm1, therm2): it is LMh's ceiling, not the running frequency, and LMh never throttled;
+//   both tables' top step (therm1, therm2), also while the hardware halves single cores' clocks at about 70 C (cam74): debug.s9clock measures;
 // - the thermal limit: a cap step per cluster. At or above the trip (s9therm=<C>, default 75) the hottest CPU sensor (TSENS0
 //   1-10) lowers the big cluster's cap by one step every 500 ms, then the little one's once the big cap is at its bottom; at the
 //   trip + 10 C both caps go to the bottom at once; below the trip - 5 C a cap comes back one step a second, little first;
@@ -32,6 +32,7 @@
 // - the camera limit (s9camlimit=LLBBG, 2026-12-24 cam44; sysctl debug.s9camlimit): while a sensor streams, the little cores stay at or below LL00 MHz,
 //   the big ones at or below BB00 and the GPU at or below level G (Sdm845GpuProbe.cpp). The viewfinder redraws all the time, so the frame boost held
 //   2.4-2.8 GHz and 710 MHz for 15-20 pictures a second, and the battery went from 41 to 45.6 C in 8.5 minutes. 0: no limit.
+//   While a video is recorded the big ones may do 1.8 GHz: the encoder is software here, and at 1.4 GHz it lost one picture in six (cam69).
 //
 // Logged as "s9therm:" lines: the tables at the start, every cap change, and every 10 s a line with each sensor group, each
 // cluster's step, cap, LMh vote, average MHz and busiest share over those 10 s, and the time spent throttled.
@@ -65,9 +66,12 @@ extern struct processor *processor_array[];
 extern unsigned int real_ncpus;
 extern uint32_t hz_tick_interval;
 void processor_cpu_load_info(struct processor *processor, unsigned int ticks[4]);   // CPU_STATE_USER, SYSTEM, IDLE, NICE
+struct processor *thread_bind(struct processor *processor);
+boolean_t ml_set_interrupts_enabled(boolean_t enable);
 }
 
 namespace {
+constexpr unsigned kRecordingMhz = 1800;   // the big cores' limit while a video is recorded, instead of s9camlimit's
 constexpr unsigned kTickMs = 100, kSteps = 40;
 constexpr uint64_t kDomainBase[2] = {0x17d43000, 0x17d45800};
 
@@ -419,6 +423,81 @@ int s9camLimitSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
   IOLog("s9therm: s9camlimit %d (camera %s)\n", v, native_s9_camera_on ? "on" : "off");
   return 0;
 }
+// debug.s9clock: a read runs on each CPU in turn for 0.2 ms and logs the clock it really has, by its cycle counter, beside the step asked for. The step
+// says nothing if the hardware holds a cluster back by itself, and 0x704 never shows that here.
+int s9clockSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+  int v = 0;
+  if (req->oldptr && !req->newptr) {
+    unsigned mhz[8] = {};
+    const uint64_t hz = ({ uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); f; });
+    for (unsigned i = 0; i < 8 && i < real_ncpus; i++) {
+      if (!processor_array[i]) continue;
+      struct processor *const was = thread_bind(processor_array[i]);
+      thread_block(THREAD_CONTINUE_NULL);
+      const boolean_t on = ml_set_interrupts_enabled(false);
+      uint64_t control, enabled, filter, c0, c1, t0, t1;
+      __asm__ volatile("mrs %0, pmcr_el0\n\tmrs %1, pmcntenset_el0\n\tmrs %2, pmccfiltr_el0" : "=r"(control), "=r"(enabled), "=r"(filter));
+      __asm__ volatile("msr pmccfiltr_el0, %0\n\tmsr pmcntenset_el0, %1\n\tmsr pmcr_el0, %2\n\tisb" ::"r"(1ull << 27), "r"(1ull << 31), "r"(control | 1u << 6 | 1));
+      __asm__ volatile("isb\n\tmrs %0, cntvct_el0\n\tmrs %1, pmccntr_el0" : "=r"(t0), "=r"(c0));
+      do __asm__ volatile("isb\n\tmrs %0, cntvct_el0\n\tmrs %1, pmccntr_el0" : "=r"(t1), "=r"(c1));
+      while (t1 - t0 < hz / 5000);
+      if (!(enabled >> 31 & 1)) __asm__ volatile("msr pmcntenclr_el0, %0" ::"r"(1ull << 31));
+      __asm__ volatile("msr pmccfiltr_el0, %0\n\tmsr pmcr_el0, %1\n\tisb" ::"r"(filter), "r"(control));
+      ml_set_interrupts_enabled(on);
+      thread_bind(was);
+      mhz[i] = unsigned((c1 - c0) * (hz / 1000) / (t1 - t0) / 1000);
+    }
+    thread_block(THREAD_CONTINUE_NULL);
+    IOLog("s9clock: %u %u %u %u of %u, %u %u %u %u of %u MHz\n", mhz[0], mhz[1], mhz[2], mhz[3], gDom[0].steps ? gDom[0].mhz[gDom[0].step] : 0, mhz[4],
+          mhz[5], mhz[6], mhz[7], gDom[1].steps ? gDom[1].mhz[gDom[1].step] : 0);
+    v = int(mhz[4]);
+  }
+  return SYSCTL_OUT(req, &v, sizeof v);
+}
+// The chip's own limiter, LMh. Left alone it halves single cores' clocks at about 70 C (cam74), below our own trip, which lowers a cluster step by step. Linux
+// gives it 95 C on this SoC (sdm845.dtsi: arm 65, low 94.5, high 95). The owner agreed to that on 2026-12-31; we take 80: a recording stays below it, and
+// with 95 the start of iOS reached 84 C (cam76) before our own trip at 75 C, which acts step by step, had caught it.
+// s9lmh=<C>, 60 to 95, 0 leaves it alone; debug.s9lmh sets it while running (a restart brings the firmware's own back).
+extern "C" int64_t s9_lmh_set(unsigned cluster, uint32_t function, uint32_t which, uint32_t value), s9_lmh_profile(unsigned profile);   // Sdm845Slpi.cpp
+int gLmh;
+void lmhSet(int c)
+{
+  if (c < 60 || c > 95) return;
+  int64_t e[2][3];
+  if (!gLmh) {   // once, in Linux's order: its current, reliability, battery and heat functions on, then profile 1
+    static const uint32_t functions[] = {0x43524e54, 0x52454c00, 0x42434c00, 0x54484d4c};
+    int64_t on[2][4];
+    for (unsigned d = 0; d < 2; d++)
+      for (unsigned i = 0; i < 4; i++) on[d][i] = s9_lmh_set(d, functions[i], 0x454e424c, 1);
+    const int64_t profile = s9_lmh_profile(1);
+    IOLog("s9therm: LMh on: %lld %lld %lld %lld, %lld %lld %lld %lld; profile 1: %lld\n", on[0][0], on[0][1], on[0][2], on[0][3], on[1][0], on[1][1],
+          on[1][2], on[1][3], profile);
+  }
+  for (unsigned d = 0; d < 2; d++) {
+    e[d][0] = s9_lmh_set(d, 0x54484d4c, 0x41524d00, c > 65 ? 65000 : uint32_t(c - 1) * 1000);
+    e[d][1] = s9_lmh_set(d, 0x54484d4c, 0x48494748, uint32_t(c) * 1000);
+    e[d][2] = s9_lmh_set(d, 0x54484d4c, 0x4c4f5700, uint32_t(c) * 1000 - 500);
+  }
+  gLmh = c;
+  IOLog("s9therm: the chip's own limit (LMh) at %d C: %lld %lld %lld, %lld %lld %lld\n", c, e[0][0], e[0][1], e[0][2], e[1][0], e[1][1], e[1][2]);
+}
+int s9lmhSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+  int v = gLmh;
+  const int e = SYSCTL_OUT(req, &v, sizeof v);
+  if (e || !req->newptr) return e;
+  if (req->newlen != sizeof v) return EINVAL;
+  const int in = SYSCTL_IN(req, &v, sizeof v);
+  if (in) return in;
+  if (v < 60 || v > 95) return EINVAL;
+  lmhSet(v);
+  return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9lmh, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, s9lmhSysctl, "I",
+  "the chip's own heat limit in C, 60 to 95; 0: the firmware's");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9clock, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, s9clockSysctl, "I",
+  "measure each CPU's real clock now and log it; CPU 4's in MHz");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9camlimit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, s9camLimitSysctl, "I",
   "the camera limit, LLBBG: little and big cores in 100 MHz, the GPU's level; 0 none");
 namespace {
@@ -472,6 +551,10 @@ void thermThread(void *, wait_result_t)
   PE_parse_boot_argn("s9camlimit", &camLimit, sizeof camLimit);
   native_s9_camera_limit = camLimit > 0 && camLimit < 100000 ? uint32_t(camLimit) : 0;
   sysctl_register_oid(&sysctl__debug_s9camlimit);
+  sysctl_register_oid(&sysctl__debug_s9clock);
+  sysctl_register_oid(&sysctl__debug_s9lmh);
+  int lmh = 80;
+  PE_parse_boot_argn("s9lmh", &lmh, sizeof lmh);
   boxOpen();
   const uint64_t start = mach_absolute_time();
   gThermStart = start;
@@ -545,7 +628,7 @@ void thermThread(void *, wait_result_t)
       if (boostUntilMs < nowMs + 500) boostUntilMs = nowMs + 500;
     }
     const bool boosting = nowMs < boostUntilMs;
-    const uint32_t camLimitNow = native_s9_camera_on ? native_s9_camera_limit : 0;
+    const uint32_t camLimitNow = native_s9_camera_on && native_s9_camera_on != 3 ? native_s9_camera_limit : 0;   // 3: Camera changes its mode, for a second
     for (unsigned d = 0; d < 2; d++) {
       Domain &dom = gDom[d];
       unsigned want = !gov || (gMemFollow & 4) ? dom.top : decide ? govern(dom) : dom.step;
@@ -556,7 +639,8 @@ void thermThread(void *, wait_result_t)
       }
       unsigned cap = dom.cap;
       if (camLimitNow) {
-        const unsigned mhzMax = (d ? camLimitNow / 10 % 100 : camLimitNow / 1000) * 100;
+        unsigned mhzMax = (d ? camLimitNow / 10 % 100 : camLimitNow / 1000) * 100;
+        if (d && native_s9_camera_on == 2 && mhzMax < kRecordingMhz) mhzMax = kRecordingMhz;
         while (cap > 0 && dom.mhz[cap] > mhzMax) cap--;
       }
       if (want > cap) want = cap;
@@ -595,6 +679,10 @@ void thermThread(void *, wait_result_t)
 
     memoryFollow(gDom[1].mhz[gDom[1].step] >= 1500);
 
+    if (lmh && s >= 45) {   // after the boot's own calls to TrustZone
+      lmhSet(lmh);
+      lmh = 0;
+    }
     if (s >= lastReport + 10) {
       lastReport = s;
       IOLog("s9therm: %llu s: L3 step %u %u MHz, %u changes, cpu bus %u\n", s, gL3.step, gL3.steps ? gL3.mhz[gL3.step] : 0, gL3Changes, native_s9_cpu_bus);

@@ -23,6 +23,7 @@ struct s9raw_tone {
 	uint32_t front;			/* the front camera's colour matrix */
 	float shade;			/* how much of its lens's falloff towards the corners to make up for: 0 to 1, less in the dark */
 	float zoom;			/* only the middle of the picture, this many times as large; 0 or 1: all of it */
+	uint32_t tele;			/* the telephoto's falloff, not the main lens's */
 };
 
 /* RAW10 (four pixels in five bytes, green-red over blue-green: both the front and the rear sensor) to NV12, video range, BT.709: the sensor's

@@ -139,6 +139,7 @@ void scmProbe() {
     }
 }
 
+constexpr uint64_t kLmhPage = 0xaa1e0000;   // S9Log's UFS_DMA reserve, unused there: TrustZone takes 32-bit addresses
 // Mainline smem.c: the partition table in the last 4 KiB ("$TOC", version, entries, 48-byte entries), partition headers ("$PRT",
 // hosts, size, free offsets; 32 bytes), uncached private entries (canary 0xa5a5, item, size, padding; 16 bytes).
 void smemProbe() {
@@ -3847,6 +3848,29 @@ static int s9micgainSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9micgain, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, s9micgainSysctl, "I", "the microphone's gain in dB");
+// For Sdm845Thermal.cpp: one setting of a cluster's LMh, the chip's own limiter, as Linux's drivers/thermal/qcom/lmh.c and qcom_scm_lmh_dcvsh do:
+// service 0x13, command 0x10, a payload of five words, arginfo QCOM_SCM_ARGS(5, RO, VAL, VAL, VAL, VAL), the arguments past the third in memory.
+// function 'THML', 'CRNT', 'REL\0' or 'BCL\0'; which: 'ENBL' (1), or for THML 'HIGH', 'LOW\0', 'ARM\0' (millicelsius). 0, TrustZone's status, or -1000 (no mapping), -1001 (it doesn't know the call).
+extern "C" int64_t s9_lmh_set(unsigned cluster, uint32_t function, uint32_t which, uint32_t value) {
+    uint64_t available = 0, result = 0;
+    if (smcFast(fast(0x06, 0x01), 1, fnid(0x13, 0x10), &available) || !available) return -1001;
+    Window page;
+    if (!mapWindow(page, kLmhPage, 0x1000)) return -1000;
+    volatile uint32_t *p = reinterpret_cast<volatile uint32_t *>(page.va);
+    const uint32_t payload[5] = {function, 0, which, 1, value};
+    for (unsigned i = 0; i < 5; i++) p[i] = payload[i];
+    p[16] = cluster ? 0x6370312d : 0x6370302d;   // the node; its upper half, and the version (0)
+    for (unsigned i = 17; i < 20; i++) p[i] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    const uint64_t status = smcStd(standard(0x13, 0x10), 0x15, kLmhPage, &result, nullptr, 20, 0x44435653 /* DCVS */, kLmhPage + 64);
+    unmapWindow(page);
+    return status ? (int64_t)status : (int64_t)result;
+}
+extern "C" int64_t s9_lmh_profile(unsigned profile) {   // qcom_scm_lmh_profile_change
+    uint64_t result = 0;
+    const uint64_t status = smcStd(standard(0x13, 0x01), 1, profile, &result);
+    return status ? (int64_t)status : (int64_t)result;
+}
 // For S9Audio. Listening starts with the first s9_mic_listen(1); it ends with s9_mic_listen(0) or half a second without a read.
 extern "C" int s9_mic_listen(int on) {
     if (!gMicOut.lock || !gMicOut.ring) return ENXIO;

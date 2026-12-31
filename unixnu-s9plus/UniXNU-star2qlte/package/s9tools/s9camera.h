@@ -14,12 +14,15 @@
 #define S9CAM_ENTITLEMENT "org.unixnu.s9cam.frames"
 #define S9CAM_VERSION 3
 #define S9CAM_SLOWEST 2
+#define S9CAM_RECORDING 2
+#define S9CAM_QUICK 3
 #define S9CAM_TELE_LINES 1609	/* the telephoto's max_exposure, to start it with; the header has it for each camera */
 #define S9CAM_MAX_BYTES (3328 * 2048)	/* room to have behind the header, whatever the camera */
 
 struct s9cam_control {
 	uint32_t version;
-	uint32_t on;
+	uint32_t on;		/* 0 off, 1 on, S9CAM_RECORDING: on, and a video is being recorded, so the clocks may go higher (Sdm845Thermal.cpp);
+				 * S9CAM_QUICK: on, and iOS is busy opening Camera or changing its mode: no limit on the processors for that moment */
 	uint32_t exposure;	/* lines: up to the header's max_exposure at 30 pictures a second, up to S9CAM_SLOWEST times that at fewer */
 	uint32_t gain;		/* the sensor's code: the picture is 1024 / (1024 - code) times as bright; up to 960 */
 	uint32_t bars;		/* the sensor's own colour bars instead of a picture */

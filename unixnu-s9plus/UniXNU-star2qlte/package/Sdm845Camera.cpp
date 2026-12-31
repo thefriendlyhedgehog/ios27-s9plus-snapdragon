@@ -49,7 +49,7 @@ extern "C" void native_s9_cam_start(void);
 struct s9cam_reg { unsigned short reg, value; unsigned char bytes; unsigned short delay_us; };
 #endif
 
-extern "C" { volatile uint32_t native_s9_camera_on; }   // a sensor streams: Sdm845Thermal's and Sdm845GpuProbe's limits (s9camlimit)
+extern "C" { volatile uint32_t native_s9_camera_on; }   // a sensor streams (2: for a video that is being recorded, 3: iOS is changing Camera's mode): Sdm845Thermal's and Sdm845GpuProbe's limits (s9camlimit)
 
 namespace {
 
@@ -268,8 +268,8 @@ const Sensor kFront = {"front", 0x320, 0x10, 1, 12, 15, 0x4044, 0x405c, &kMain, 
 const Sensor kRear = {"rear", 0x345, 0x1a, 0, 25, 13, 0x4004, 0x401c, &kSecond,
                       {{"ldo3", 0x05, 0x2c}, {"ldo1", 0x03, 0x18}, {"ldo6", 0x08, 0x2a}, {"ldo2", 0x04, 0x20}, {"ldo5", 0x07, 0x38}, {"ldo4", 0x06, 0x20}}, 6,
                       0, 0x5020, 0x5004, 0x501c, 4, 0x55, 0x3210, 2016, 1512, 19104, 32, LISTS(cam_imx345, mode5_2016x1512), &kRearLens, false};
-// The telephoto, S5K3M3: camera 2 for s9cam, and a test on request (debug.s9tele). It shares MCLK0 with the rear one and LDO6 with the front one, so one at a time
-// as ever. LDO3 is a 12.5 mV step one: 0x20 is 1.0 V, read from the chip under Lineage.
+// The telephoto, S5K3M3: camera 2 for s9cam, and a test on request (debug.s9tele). It shares MCLK0 with the rear one and LDO6 with the front one. It may be on beside the
+// rear one (gBeside), never beside the front one. LDO3 is a 12.5 mV step one: 0x20 is 1.0 V, read from the chip under Lineage.
 #ifdef S9_S5K3M3_TABLES
 #define TELE_LISTS LISTS(cam_s5k3m3, mode4_2016x1512)
 #else
@@ -349,7 +349,8 @@ void railsOff()
 
 // ---- the lens motor of the camera in use. It is let down in steps before the power goes, as Linux's ak7375.c does, so that it doesn't knock.
 constexpr uint32_t kLensTop = 511;
-uint32_t gLens;   // where it is; 0: none, or it doesn't answer
+uint32_t gLenses[3];   // where each camera's is; 0: none, or it doesn't answer
+uint32_t &lens() { return gLenses[numberOf(gUse)]; }
 bool lensMove(uint32_t to)
 {
   const Motor &m = *gUse->lens;
@@ -357,7 +358,7 @@ bool lensMove(uint32_t to)
   const uint8_t bytes[] = {0x00, uint8_t(to >> 1), uint8_t(to << 7)};
   use(m.bus);
   if (!chipSend(bytes, 3)) return false;
-  gLens = to;
+  lens() = to;
   return true;
 }
 // The main camera's aperture: f/1.5 or f/2.4, pushed over by a pulse and staying where it is without power. Samsung's driver closes it when the
@@ -470,7 +471,7 @@ void lensOn()   // without it the camera works, at whatever distance the lens re
 {
   const Motor &m = *gUse->lens;
   const uint8_t first[] = {0x00, 0x00}, second[] = {0x00, m.ready}, active[] = {0x02, 0x00};
-  gLens = 0;
+  lens() = 0;
   use(kMain);
   bool ok = true;
   for (unsigned i = 0; i < m.railCount; i++) {
@@ -488,25 +489,25 @@ void lensOn()   // without it the camera works, at whatever distance the lens re
     IOLog("s9cam: %s lens motor on\n", gUse->name);
     return;
   }
-  gLens = 0;
+  lens() = 0;
   IOLog("s9cam: the %s lens motor doesn't answer\n", gUse->name);
-  if (gSteady) steadyOff();
+  if (gSteady && m.rear) steadyOff();
   lensRailsOff();
 }
 void lensOff()
 {
-  if (!gLens) return;
+  if (!lens()) return;
   const Motor &m = *gUse->lens;
   static const uint8_t standby[] = {0x02, 0x40};
-  while (gLens != m.park) {
-    const uint32_t next = gLens > m.park + 32 ? gLens - 32 : gLens + 32 < m.park ? gLens + 32 : m.park;
+  while (lens() != m.park) {
+    const uint32_t next = lens() > m.park + 32 ? lens() - 32 : lens() + 32 < m.park ? lens() + 32 : m.park;
     if (!lensMove(next)) break;
     IOSleep(10);
   }
   use(m.bus);
   chipSend(standby, 2);
-  gLens = 0;
-  if (gSteady) steadyOff();
+  lens() = 0;
+  if (gSteady && m.rear) steadyOff();
   lensRailsOff();
 }
 
@@ -1263,6 +1264,128 @@ void teleMeasure(const uint8_t *b)   // the picture's real size, from a buffer t
   IOLog("s9cam: the last byte that isn't zero is %u; two rows are %u bytes (off by %u), or %u (%u), or %u (%u)\n", last, at[0], best[0], at[1], best[1], at[2], best[2]);
 }
 
+// ---- the telephoto beside the main rear camera. From cold the change to it, or back, took 0.9 s of a picture that stood still: supplies, reset and up to
+// 3500 registers. So both stay on while the rear camera is in use: the telephoto gets ready between the main one's pictures (its supplies, control
+// bus and PHY aren't the other's, and MCLK0, which they share, runs already), waits without streaming, starts while the other still gives the picture, and the decoder changes from one PHY to
+// the other after a whole picture. If anything of that fails, the change goes the old way, by run().
+enum class Beside : uint8_t { kOff, kHold, kSupplies, kReset, kId, kTables, kReady, kBroken };
+struct {
+  Beside at;
+  bool motor;            // it was tried
+  unsigned n;            // the supply, or the table
+  size_t next;           // the table's next register
+  uint64_t wait, began;
+} gBeside;
+constexpr uint64_t kMs = 1000000;
+void turnTo(const Sensor &sensor)
+{
+  gUse = &sensor;
+  gPhy.va = gPhys.va + 0x1000 * sensor.phy;
+}
+struct With {            // for a while the functions above are about this one
+  const Sensor *was;
+  explicit With(const Sensor &sensor) : was(gUse) { turnTo(sensor); }
+  ~With() { turnTo(*was); }
+};
+bool besideStart()       // the one that waits
+{
+  gCam.set(gUse->phyCbcr, 1);
+  if (!rate("csiphytimer", gUse->timerRcg, 0x103)) return false;
+  gCam.set(gUse->timerCbcr, 1);
+  spinUs(20);
+  if (off(gCam.rd(gUse->phyCbcr)) || off(gCam.rd(gUse->timerCbcr))) return false;
+  phyOn(gUse->phyLanes);
+  return sensorTable(gUse->streamOn);
+}
+void besideStop()
+{
+  sensorTable(gUse->streamOff);
+  if (!off(gCam.rd(gUse->phyCbcr))) phyOff();   // without its clock the PHY's registers mustn't be touched
+}
+void besideOff(Beside then)
+{
+  if (gBeside.at != Beside::kOff && gBeside.at != Beside::kBroken) {
+    With with(kTele);
+    lensOff();
+    gCam.clr(gUse->timerCbcr, 1);
+    gCam.clr(gUse->phyCbcr, 1);
+    crystal(gUse->timerRcg);
+    sensorReset(*gUse, false);
+    use(*gUse->chip);
+    for (int i = int(gUse->railCount) - 1; i >= 0; i--) {
+      if (!pmicWrite(gUse->rails[i].reg, gUse->rails[i].value)) IOLog("s9cam: %s didn't switch off\n", gUse->rails[i].name);
+      IOSleep(2);
+    }
+  }
+  gBeside.at = then;
+}
+void besideFailed(const char *what)
+{
+  IOLog("s9cam: the telephoto doesn't get ready beside the rear one: %s\n", what);
+  besideOff(Beside::kBroken);
+}
+void besideStep(uint64_t now)   // a few milliseconds of it: the IFE has two buffers, 66 ms
+{
+  if (now < gBeside.wait || gBeside.at == Beside::kOff || gBeside.at >= Beside::kReady) return;
+  const char *failed = nullptr;
+  {
+    With with(kTele);
+    switch (gBeside.at) {
+    case Beside::kHold:
+      gBeside.began = now;
+      gBeside.n = 0;
+      gBeside.motor = false;
+      if (!sensorReset(*gUse, false)) failed = "its reset";
+      gBeside.at = Beside::kSupplies;
+      break;
+    case Beside::kSupplies: {   // as railsOn, but the converters run already, and what they were is the other camera's to put back
+      const Rail &r = gUse->rails[gBeside.n];
+      use(*gUse->chip);
+      const int before = pmicRead(r.reg);
+      if (before < 0 || (!(before & 0x80) && before != r.value && !pmicWrite(r.reg, r.value)) || !pmicWrite(r.reg, r.value | 0x80)) failed = r.name;
+      gBeside.wait = nowNs() + 4 * kMs;
+      if (++gBeside.n == gUse->railCount) gBeside.at = Beside::kReset;
+      break;
+    }
+    case Beside::kReset:
+      if (!sensorReset(*gUse, true)) failed = "its reset";
+      gBeside.wait = nowNs() + 13 * kMs;
+      gBeside.at = Beside::kId;
+      break;
+    case Beside::kId: {
+      uint32_t status = 0;
+      if (sensorRead(gUse->master, gUse->address, gUse->idRegister, &status) != int(gUse->id)) failed = "no answer";
+      gBeside.n = 0;
+      gBeside.next = 0;
+      gBeside.at = Beside::kTables;
+      break;
+    }
+    case Beside::kTables: {
+      const Table &t = gBeside.n ? gUse->mode : gUse->start;
+      for (unsigned most = 40; most && gBeside.next < t.count && !failed; most--) {   // each register by itself, as in sensorTable
+        const s9cam_reg &r = t.list[gBeside.next++];
+        if (!(r.bytes == 2 ? sensorWrite16(r.reg, r.value) : sensorWrite(r.reg, uint8_t(r.value)))) failed = "a register";
+        const uint32_t ms = r.reg == 0x6010 ? 10 : r.delay_us ? r.delay_us / 1000 + 1 : 0;
+        if (ms) {
+          gBeside.wait = nowNs() + ms * kMs;
+          break;
+        }
+      }
+      if (gBeside.next < t.count) break;
+      gBeside.next = 0;
+      if (gBeside.n++) {
+        gBeside.at = Beside::kReady;
+        IOLog("s9cam: the telephoto is ready beside the rear one, after %llu ms\n", (nowNs() - gBeside.began) / kMs);
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  if (failed) besideFailed(failed);
+}
+
 bool gFailed;
 // From the sensor's start to its stop. test: this many frames, for the log; otherwise until the program stops it or goes away.
 void stream(unsigned test)
@@ -1282,6 +1405,17 @@ void stream(unsigned test)
   Seen seen = {};
   uint64_t frames = 0, begun = 0, last = 0, longest = 0;
   unsigned order[2] = {}, unfilled = 0, swapped = 0, starved = 0;
+  const Sensor *const base = gUse, *other = &kTele;
+  enum { kNone, kAsked, kRuns } change = kNone;   // to `other`: asked for; it streams, and the next whole picture is this one's last
+  Control ask = {}, given = {};   // what is asked of it; what it was started with
+  uint64_t askedAt = 0, runsFrom = 0, number = 0, gapFrom = 0;
+  bool again = false;    // it didn't work here: the other camera by run()
+  gBeside.at = Beside::kOff;
+  const auto pair = [&](uint32_t camera) { return base == &kRear && !test && kTele.mode.count && camera && gBeside.at != Beside::kBroken; };
+  const auto summary = [&](const char *when) {
+    IOLog("s9cam: %s%s: %llu frames in %llu ms, longest gap %llu ms; %u unfilled, %u out of turn, %u given up; rx %#x overflow %u violation %#x, smmu fsr %#x\n",
+          gUse->name, when, frames, frames > 1 ? (last - begun) / kMs : 0, longest / kMs, unfilled, swapped, starved, seen.rx, seen.overflow, seen.violation, cbRd(0x58));
+  };
   if (captureReady() && sensorTable(gUse->start) && sensorTable(gUse->mode) && expose(c)) {
     unsigned n = 0;
     IOLockLock(gLock);
@@ -1295,7 +1429,7 @@ void stream(unsigned test)
     phyOn(gUse->phyLanes);
     csidOn(gUse->csidLanes);
     bool ok = teleExtras() && sensorTable(gUse->streamOn);
-    native_s9_camera_on = 1;
+    native_s9_camera_on = c.on <= 3 ? c.on : 1;
     last = nowNs();
     while (ok) {
       const uint32_t before = seen.done;
@@ -1306,6 +1440,11 @@ void stream(unsigned test)
         if (!frames) begun = now;
         last = now;
         frames++;
+        number++;
+        if (gapFrom) {
+          IOLog("s9cam: %s camera: changed over in %llu ms, %llu ms from picture to picture\n", gUse->name, (now - askedAt) / kMs, (now - gapFrom) / kMs);
+          gapFrom = 0;
+        }
         IOLockLock(gLock);
         if (!filled(order[0])) {
           if (filled(order[1])) {
@@ -1328,7 +1467,7 @@ void stream(unsigned test)
         } else {
           if (gNewest >= 0 && gState[gNewest] == kReady) gState[gNewest] = kFree;
           gState[done] = kReady;
-          gHeader[done] = {3, picture(), gUse->width, gUse->height, step(), c.exposure, c.gain, maxExposure(), numberOf(gUse), gLens, frames, now};
+          gHeader[done] = {3, picture(), gUse->width, gUse->height, step(), c.exposure, c.gain, maxExposure(), numberOf(gUse), lens(), number, now};
           gNewest = int(done);
           IOLockWakeup(gLock, &gNewest, false);
         }
@@ -1336,6 +1475,36 @@ void stream(unsigned test)
         order[1] = unsigned(next);
         queue(unsigned(next));
         IOLockUnlock(gLock);
+        if (change == kRuns && now > runsFrom + (ask.exposure > other->frameLines ? 110 : 60) * kMs) {
+          csidOff();
+          gIfe.wr(0x2208, 0);
+          spinUs(500);
+          summary(" so far");
+          const Sensor *const before = gUse;
+          turnTo(*other);
+          other = before;
+          ok = ifeReset() && csidReset();
+          ifeOn();
+          IOLockLock(gLock);
+          queue(order[0]);
+          queue(order[1]);
+          IOLockUnlock(gLock);
+          csidOn(gUse->csidLanes);
+          if (ask.exposure != given.exposure || ask.gain != given.gain || ask.bars != given.bars) ok = ok && expose(ask);
+          if (ask.focus && ask.focus != given.focus && lens()) lensMove(ask.focus);
+          if (ask.light != c.light) light(ask.light <= kFlash ? ask.light : kDark, now);
+          c = ask;
+          change = kNone;
+          gapFrom = last;
+          last = nowNs();
+          seen = {};
+          frames = longest = 0;
+          unfilled = swapped = starved = 0;
+          With with(*other);
+          besideStop();
+          if (!ok) IOLog("s9cam: the decoder didn't change over\n");
+          continue;
+        }
       } else if (now - last > 500000000ull) {
         IOLog("s9cam: no frame for half a second\n");
         break;
@@ -1343,17 +1512,51 @@ void stream(unsigned test)
       IOLockLock(gLock);
       const bool changed = count != gControlCount;
       const Control old = c;
-      if (changed) {
-        c = gControl;
-        count = gControlCount;
-      }
+      const Control wanted = gControl;
+      count = gControlCount;
       const bool gone = !test && now > gLastUse + 2000000000ull;
       IOLockUnlock(gLock);
       if (gone) IOLog("s9cam: nobody reads any more\n");
-      if (gone || !c.on || (!test && kSensors[c.camera] != gUse) || (test && frames >= test)) break;
+      if (changed) {
+        native_s9_camera_on = wanted.on && wanted.on <= 3 ? wanted.on : 1;
+        if (wanted.on && kSensors[wanted.camera] != gUse && pair(wanted.camera)) {   // this one goes on as it is until the other gives pictures
+          if (change == kNone) {
+            askedAt = now;
+            change = kAsked;
+          }
+          ask = wanted;
+        } else {
+          if (change == kRuns) {
+            With with(*other);
+            besideStop();
+          }
+          change = kNone;
+          c = wanted;
+        }
+      }
+      if (base == &kRear && !test && kTele.mode.count && gBeside.at == Beside::kOff && (number >= 20 || change == kAsked)) gBeside.at = Beside::kHold;
+      besideStep(now);
+      if (change == kAsked && gBeside.at == Beside::kBroken) again = true;
+      if (change == kAsked && gBeside.at == Beside::kReady) {
+        With with(*other);
+        if (gUse == &kTele && !gBeside.motor) {
+          gBeside.motor = true;
+          lensOn();
+        } else if (expose(ask) && besideStart()) {
+          given = ask;
+          given.focus = 0;
+          runsFrom = nowNs();
+          change = kRuns;
+        } else {
+          IOLog("s9cam: the %s camera doesn't start beside the other\n", gUse->name);
+          besideStop();
+          again = true;
+        }
+      }
+      if (again || gone || !c.on || (!test && kSensors[c.camera] != gUse) || (test && frames >= test)) break;
       if (c.exposure != old.exposure || c.gain != old.gain || c.bars != old.bars) ok = expose(c);
-      if (c.focus && c.focus != old.focus && gLens && !lensMove(c.focus)) {
-        IOLog("s9cam: the lens motor stopped answering at %u\n", gLens);
+      if (c.focus && c.focus != old.focus && lens() && !lensMove(c.focus)) {
+        IOLog("s9cam: the lens motor stopped answering at %u\n", lens());
         lensOff();
       }
       if (c.light != old.light && gUse != &kFront) light(c.light <= kFlash ? c.light : kDark, now);
@@ -1369,15 +1572,19 @@ void stream(unsigned test)
     csidOff();
     gIfe.wr(0x2208, 0);
     phyOff();
-    const uint64_t ms = (last - begun) / 1000000;
-    IOLog("s9cam: %s: %llu frames in %llu ms, longest gap %llu ms; %u unfilled, %u out of turn, %u given up; rx %#x overflow %u violation %#x, smmu fsr %#x\n",
-          gUse->name, frames, frames > 1 ? ms : 0, longest / 1000000, unfilled, swapped, starved, seen.rx, seen.overflow, seen.violation, cbRd(0x58));
+    summary("");
+    if (change == kRuns) {
+      With with(*other);
+      besideStop();
+    }
+    turnTo(*base);
   }
+  besideOff(gBeside.at == Beside::kBroken ? Beside::kBroken : Beside::kOff);
   captureEnd();
   IOLockLock(gLock);
   const int newest = gNewest;
   gNewest = -1;
-  if (test || kSensors[gControl.camera] == gUse) gControl.on = 0;   // else it goes on with the other camera
+  if (!again && (test || pair(gControl.camera) || kSensors[gControl.camera] == gUse)) gControl.on = 0;   // else it goes on with the other camera
   IOLockWakeup(gLock, &gNewest, false);
   IOLockUnlock(gLock);
   if (test && newest >= 0) {

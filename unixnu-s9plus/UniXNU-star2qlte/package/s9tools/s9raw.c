@@ -223,9 +223,13 @@ s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, 
 	static const int matrix[2][6] = { { -110, -24, -46, -56, -118, -10 }, { -190, -90, -24, -66, -246, 4 } };
 	const int *m6 = matrix[tone->front != 0];
 	const int rg = m6[0] * c / 256, rb = m6[1] * c / 256, gr = m6[2] * c / 256, gb = m6[3] * c / 256, bg = m6[4] * c / 256, br = m6[5] * c / 256;
-	/* The front lens gives its corners little light: a curve over the distance from the middle (squared, 1 at the full sensor's corner), fitted to the
-	 * table in Samsung's tuning. That mode is the middle 2640x1980 of 3280x2464. */
-	const float shade = tone->front != 0 ? tone->shade : 0, corner = 1640.0f * 1640 + 1232.0f * 1232;
+	/* The lenses give their corners little light: a curve over the distance from the middle (squared, 1 at the full sensor's corner), fitted to the
+	 * tables in Samsung's tuning. The front one's mode is the middle 2640x1980 of 3280x2464. The rear one's table isn't the same all round (up to an
+	 * eighth off this curve), so it gets 85 % of it: a corner a little dark looks right, one too bright doesn't. The telephoto's is small and round to 2 %.
+	 * experiments/camera/shading.py shows them. */
+	static const float curves[3][3] = { { 0.85f * 1.79f, 0.85f * -0.49f, 0.85f * 0.97f }, { 1.45f, 3.33f, -3.54f }, { 0.54f, -0.10f, 0.10f } };
+	const float *f3 = curves[tone->tele != 0 ? 2 : tone->front != 0];
+	const float shade = tone->shade, corner = tone->front != 0 ? 1640.0f * 1640 + 1232.0f * 1232 : 1008.0f * 1008 + 756.0f * 756;
 	int bright[MAX_OUT];
 	const int rr = 256 - rg - rb, gg = 256 - gr - gb, bb = 256 - bg - br;
 	const uint32_t half = raw_width / 2;
@@ -352,7 +356,7 @@ s9raw_convert_rows(const uint8_t *raw, uint32_t raw_width, uint32_t raw_height, 
 		const float across = ((float)(y | 7) - ((float)height - 1) / 2) * step;	/* the same for eight rows: it changes slowly */
 		for (uint32_t x = 0; x < width && shade > 0 && (y == from || y % 8 == 0); x++) {
 			float along = ((float)x - ((float)width - 1) / 2) * step, d = (along * along + across * across) / corner;
-			bright[x] = (int)((float)k64 * (1 + shade * d * (1.45f + d * (3.33f - 3.54f * d))));
+			bright[x] = (int)((float)k64 * (1 + shade * d * (f3[0] + d * (f3[1] + d * f3[2]))));
 		}
 		for (uint32_t x = 0; x < width; x++) {
 			const int k = bright[x];

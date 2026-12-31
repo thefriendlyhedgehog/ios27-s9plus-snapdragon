@@ -1153,12 +1153,13 @@ args = "-v s9usb=2 s9usb3=2 deny-exec=@ exec-waive=@@ s9devmode=1 IOUSBDeviceCon
 
 # 2026-12-23: the everyday entry with the camera driver's first stage. Once the s9cam program is on #30, deny-exec=@c here runs it (HANDOFF-ios27-usable.md, "Cameras").
 [[entry]]
-# xnu-ios27-cam with cameracaptured's CPU time sampled (s9-prof.patch; prof.py KLOG). Without exec-log, exec-waive and s9bt for the 1024-byte cap.
+# xnu-ios27-cam with the load by process every 5 s (s9cputop), without exec-log for the 1024-byte cap. Keep s9bt: without it
+# bluetoothd aborts over and over, and each time iOS restarts Camera's session (cam71, 2026-12-31).
 id = "xnu-ios27-cam-prof"
 title = "iOS 27.2.1 test: the rear camera in iOS, with cameracaptured profiled"
 type = "xnu"
 path = "Payloads/kernel-ios27.macho"
-args = "s9cam=4 -v s9usb=2 s9usb3=2 deny-exec=@c s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=3 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9cputop=5 s9slpi=4 s9prof=cameracaptured"
+args = "s9cam=4 -v s9usb=2 s9usb3=2 deny-exec=@c exec-waive=@@ s9devmode=1 IOUSBDeviceController-debug=0x40000001 smp=1 armcpu-self-ipi=1 s9syncsoft=1 s9cpufreq=99 s9ufsblock=1 s9rootauth=1 s9ufsspin=1 s9ufscache=1 s9wdog=99999999 s9rootwrite=2 offline-key-events=1 aks=1 aks-sls=3 interrupt-masked-debug-mode=1 sched_preemption_disable_debug_mode=1 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 fb-wc=1 fb-noflush=1 offline-legacy-unit-scale=3 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 s9touch=4 sheng-touch-hid=1 offline-hid-input=1 offline-hid-home=1 dpu-scanout=2 dpu-ctl-flush=0x1018 dpu-boot-iova=0x9d400000 dpu-boot-stride=0x1680 s9buttons=1 s9gpu=7 s9gpustop=0 gpu-addon=2 s9gpumetal=1 metal-publish=1 fb-gpu=1 s9rtc=1790712371 s9gpugrant=* fb-bgra=1 s9ipipoll-dark=20000 s9dispoff=5 s9bt=6 s9autorefresh=1 s9cpuboost=300 m2v-dontcare=discard m2v-gmemdrop=8 s9wifi=7 s9adsp=5 s9slpi=4 s9cputop=5"
 
 [[entry]]
 # 2026-12-16 scroll3/4: s9autorefresh=1, the panel refreshed every TE (60 Hz) instead of every second: home page swipes 16.1 ->

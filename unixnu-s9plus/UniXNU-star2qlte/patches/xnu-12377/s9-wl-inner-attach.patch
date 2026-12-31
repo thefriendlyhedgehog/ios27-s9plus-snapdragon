@@ -1,0 +1,64 @@
+Don't let iOS 27's inner-lane DISCOVER leave a woken knote for a thread that isn't waiting (s9wlinner=0 for stock; iOS 27.2.1, 24B156).
+
+s9-wl-inner-discover.patch covers the touch (fflags 0x388) of a knote whose thread is blocked in SYNC_WAIT. When the inner lane's owner
+has no knote on the workloop yet, the same event attaches one: SYNC_WAKE, the owner's ident, and nobody deletes it. The owner's next
+SYNC_WAIT there returns at once and its on-stack context stays queued; a drainer then calls through it. Suspected of searchd's two crashes on
+2026-12-31 (SIGBUS in _dispatch_lane_serial_drain, "MQ: Set Attributes scheduler", no "left waiting" line for that process). Such an
+attach now fails silently, as with a hidden ESTALE; the event only pushes a priority. Prints "s9wl inner-discover: ... nobody waits".
+searchd is watched like locationd (s9-wlsync-log.patch).
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -2077,7 +2077,9 @@
+ static bool
+ s9_wl_watched(void)
+ {
+-	return strcmp(proc_best_name(current_proc()), "locationd") == 0;
++	const char *name = proc_best_name(current_proc());
++
++	return strcmp(name, "locationd") == 0 || strcmp(name, "searchd") == 0;
+ }
+ 
+ static uint64_t
+@@ -2641,6 +2643,32 @@
+ out:
+ 	filt_wlunlock(kqwl);
+ 	return error;
++}
++
++/*
++ * S9+: the same inner-lane DISCOVER (see s9_wl_inner_discover_skip) when the lane's owner has no knote here, as it isn't
++ * waiting. Attaching it would leave a SYNC_WAKE knote with the owner's ident that nobody deletes: the owner's next
++ * SYNC_WAIT on this workloop finds itself already woken and returns at once, its context still queued.
++ */
++static bool
++s9_wl_inner_discover_new(struct knote *kn, struct kevent_qos_s *kev)
++{
++	if ((kev->fflags & (S9_NOTE_WL_INNER_DISCOVER | NOTE_WL_IGNORE_ESTALE)) !=
++	    (S9_NOTE_WL_INNER_DISCOVER | NOTE_WL_IGNORE_ESTALE)) {
++		return false;
++	}
++	uint32_t on = os_atomic_load(&s9_wl_inner, relaxed);
++	if (on == UINT32_MAX) {
++		on = 1;
++		PE_parse_boot_argn("s9wlinner", &on, sizeof(on));
++		os_atomic_store(&s9_wl_inner, on, relaxed);
++	}
++	if (os_atomic_inc(&s9_wl_inner_logs, relaxed) <= 400) {
++		printf("s9wl inner-discover: pid %d %s tid %llu ident 0x%llx -> nobody waits, fflags 0x%x: %s\n",
++		    proc_getpid(current_proc()), proc_best_name(current_proc()), thread_tid(current_thread()),
++		    (unsigned long long)kn->kn_id, kev->fflags, on ? "dropped" : "attached (stock)");
++	}
++	return on != 0;
+ }
+ 
+ static int
+@@ -2710,6 +2738,8 @@
+ 
+ 	if (command == NOTE_WL_SYNC_IPC) {
+ 		error = filt_wlupdate_sync_ipc(kqwl, kn, kev, FILT_WLATTACH);
++	} else if (command == NOTE_WL_SYNC_WAKE && s9_wl_inner_discover_new(kn, kev)) {
++		error = ESTALE; /* S9+: with NOTE_WL_IGNORE_ESTALE no error for userland, and no knote */
+ 	} else {
+ 		error = filt_wlupdate(kqwl, kn, kev, qos_index, FILT_WLATTACH);
+ 	}

@@ -219,6 +219,10 @@ text_fixups = [
     # -> mov w0, #0 at 0x1bf83f960. The flash for photos is another question (isBackFlashSupported) and stays.
     "dyld_shared_cache_arm64e.15,7203548,94010036,0c000014",
     "dyld_shared_cache_arm64e.15,743f960,00644039,00008052",
+    # 24B156's CameraUI: Slo-mo offered 720p at 240 pictures a second (AVGestalt's answer for the iPhone 11), but s9cam gives 30 at most: a picture takes
+    # it about 40 ms, so real slow motion is out of reach. bl -> b 0x1bf60207c at 0x1bf602060 (initWithHostProcess:), past the two places that note
+    # HFR for the rear and the front camera: both stay no, in the mode dial and in the icon's shortcuts.
+    "dyld_shared_cache_arm64e.15,7202060,58532c94,07000014",
     # 24B156's ACTFramework, Camera's panorama: it won't start unless MobileGestalt's PanoramaCameraCapability is yes (/product/camera "panorama", which
     # we don't have, and the no is kept in MobileGestalt's cache): b.ne -> nop at 0x252d5ed3c. Its sizes come from com.apple.act (install/make-p30.sh).
     "dyld_shared_cache_arm64e.48,295ed3c,a1230054,1f2003d5",

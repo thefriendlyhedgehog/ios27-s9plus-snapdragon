@@ -13,10 +13,13 @@
 #import <CoreVideo/CoreVideo.h>
 #import <ImageIO/ImageIO.h>
 #import <os/log.h>
+#include <pthread.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
@@ -130,7 +133,11 @@ static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE =
 	unsigned _dropped;	/* pictures not sent since that line, as iOS was behind */
 	uint64_t _spent;	/* ns spent on converting since the last line about it */
 	dispatch_queue_t _reader;	/* the sensor's frames: a loop that waits in the kernel, so not on _queue */
-	_Atomic(bool) _live;
+	_Atomic(bool) _live;	/* iOS has the stream on */
+	_Atomic(uint64_t) _until;	/* uptime in ns: how long the sensor stays on without it, see stopStream */
+	_Atomic(uint32_t) _starts;	/* how often it was turned on again meanwhile */
+	bool _reading;		/* readSensor goes on; behind `turns` */
+	pthread_mutex_t _sending;	/* held while a picture is made and sent: none after iOS stopped the stream */
 	_Atomic(float) _zoom;	/* what iOS asks for, if it leaves that to us; 0: nothing yet, which is 1 */
 	NSMutableArray<S9Photo *> *_photos;	/* asked for; behind @synchronized */
 }
@@ -138,7 +145,7 @@ static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE =
 
 /* 0, or the errno of the driver's answer */
 static int
-control(uint32_t lens, bool on, uint32_t exposure, uint32_t gain, uint32_t focus, uint32_t light)
+control(uint32_t lens, uint32_t on, uint32_t exposure, uint32_t gain, uint32_t focus, uint32_t light)
 {
 	/* for tests: the sensor's own colour bars, which show nothing of the room */
 	bool bars = access("/private/var/s9dev/cam-bars", F_OK) == 0;
@@ -146,6 +153,25 @@ control(uint32_t lens, bool on, uint32_t exposure, uint32_t gain, uint32_t focus
 	return sysctlbyname("debug.s9cam", NULL, NULL, &c, sizeof c) == 0 ? 0 : errno;
 }
 
+/* Is iOS recording a video? It writes it into this folder and moves it away when it is done. Names and times only, never what is in it. */
+static bool
+recording(void)
+{
+	const char *folder = "/private/var/mobile/Media/DCIM/.MISC/Incoming";
+	DIR *d = opendir(folder);
+	bool found = false;
+
+	for (struct dirent *e; d != NULL && !found && (e = readdir(d)) != NULL;) {
+		size_t n = strlen(e->d_name);
+		struct stat s;
+		found = n > 4 && strcasecmp(e->d_name + n - 4, ".MOV") == 0 && fstatat(dirfd(d), e->d_name, &s, AT_SYMLINK_NOFOLLOW) == 0 &&
+		    time(NULL) - s.st_mtime < 5;
+	}
+	if (d != NULL) {
+		closedir(d);
+	}
+	return found;
+}
 static int
 number_in(NSDictionary *options, NSString *key)
 {
@@ -187,6 +213,7 @@ zoom_property(void)
 /* the driver runs one camera at a time: both share the queues, and the one that is on is here (on the frames' queue) */
 static dispatch_queue_t frames, sensor;
 static S9Camera *running;
+static pthread_mutex_t turns = PTHREAD_MUTEX_INITIALIZER;
 
 @implementation S9Camera
 - (instancetype)initWithLens:(uint32_t)lens
@@ -195,6 +222,7 @@ static S9Camera *running;
 		return nil;
 	}
 	_lens = lens;
+	pthread_mutex_init(&_sending, NULL);
 	_photos = [NSMutableArray new];
 	NSDictionary *pixels = @{
 		(id)kCVPixelBufferWidthKey: @(W), (id)kCVPixelBufferHeightKey: @(H), (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
@@ -529,7 +557,17 @@ deliver(S9Photo *photo, uint64_t uptime)
 	return 0;
 }
 
-/* The sensor's frames until the stream stops. Nothing of a picture is logged but its brightness numbers. */
+/* Does the sensor stay on? The answer no is final: whoever starts the stream after it starts the sensor too. */
+- (bool)staysOn
+{
+	pthread_mutex_lock(&turns);
+	_reading = _reading && (_live || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < _until);
+	bool yes = _reading;
+	pthread_mutex_unlock(&turns);
+	return yes;
+}
+
+/* The sensor's frames until the stream stops, and a moment longer. Nothing of a picture is logged but its brightness numbers. */
 - (void)readSensor
 {
 	size_t size = sizeof(struct s9cam_header) + S9CAM_MAX_BYTES;
@@ -538,6 +576,8 @@ deliver(S9Photo *photo, uint64_t uptime)
 	const uint8_t *raw = data + sizeof *h;
 	struct s9raw_auto automatic = { .front = _lens == 0 };
 	uint32_t lens = _lens;			/* the one in use: the rear camera is two, the telephoto from twice on */
+	uint32_t coming = lens;			/* asked for, and not there yet: until then the pictures are the other's */
+	struct s9raw_auto its = { 0 };		/* what it was asked for with */
 	bool no_tele = access("/private/var/s9dev/cam-notele", F_OK) == 0;
 	struct s9raw_focus focus = { .lens = _lens == 0 };
 	struct s9raw_auto other = { 0 };	/* what the lens not in use had */
@@ -549,10 +589,13 @@ deliver(S9Photo *photo, uint64_t uptime)
 	static _Atomic(uint64_t) spent[4];	/* processor time since the last line about it: convert, steady, sharpen and copy out, read and measure */
 	__block struct { float of[2]; bool first; int dx, dy; unsigned moves; uint32_t turn; } state = { { 0, 0 }, true, 0, 0, 0, 0 };
 	uint32_t exposure = EXPOSURE, gain = 0, light = 0;	/* what the sensor was last asked for */
-	unsigned missed = 0;
+	unsigned missed = 0, waited = 0, looked = 0;
+	uint32_t on = S9CAM_QUICK, was_on = on;	/* S9CAM_RECORDING while iOS records a video; what the driver knows */
+	bool video = false;
+	uint32_t starts = _starts;
 	float before_zoom = _zoom;
 
-	while (data != NULL && past != NULL && work != NULL && sums != NULL && _live) {
+	while (data != NULL && past != NULL && work != NULL && sums != NULL && [self staysOn]) {
 		size_t got = size;
 		uint64_t began = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
 		@autoreleasepool {
@@ -561,18 +604,18 @@ deliver(S9Photo *photo, uint64_t uptime)
 				if (e == EAGAIN && ++missed < 6) {
 					continue;	/* it is still starting */
 				}
-				if (lens == 2 && _live) {	/* then without it */
+				if (lens == 2 || coming == 2) {	/* then without it */
 					SAY("the telephoto doesn't start: error %d", e);
 					no_tele = true;
 					missed = 0;
-					lens = 1;
-					automatic = other;
+					automatic = lens == 2 ? other : automatic;
+					lens = coming = 1;
 					focus = (struct s9raw_focus){ 0 };
 					exposure = automatic.exposure;
 					gain = automatic.gain;
 					since = 0;
 					before_zoom = -1;
-					if (control(lens, true, exposure, gain, 0, 0) == 0) {
+					if (control(lens, on, exposure, gain, 0, 0) == 0) {
 						continue;
 					}
 				}
@@ -585,9 +628,38 @@ deliver(S9Photo *photo, uint64_t uptime)
 				break;
 			}
 			missed = 0;
+			if (h->camera == coming && coming != lens) {
+				SAY("lens %u is there, after %u more pictures of lens %u", coming, waited, lens);
+				other = automatic;
+				automatic = its;
+				lens = coming;
+				focus = (struct s9raw_focus){ .lens = lens == 2 ? 2 : 0 };
+				exposure = automatic.exposure;
+				gain = automatic.gain;
+				since = 0;
+				before_zoom = -1;
+			}
 			if (h->camera != lens) {
 				continue;	/* the last ones of the lens before */
 			}
+			if (!_live) {	/* iOS changes Camera's mode, or closes it: the picture isn't looked at */
+				if (was_on != S9CAM_QUICK && coming == lens) {
+					on = was_on = S9CAM_QUICK;
+					(void)control(lens, on, exposure, gain, focus.position, 0);
+				}
+				continue;
+			}
+			if (starts != _starts) {	/* on again: with the exposure, colours and focus it had */
+				starts = _starts;
+				state.first = true;
+				before_zoom = -1;
+			}
+			waited++;
+			if (++looked % FPS == 0 && recording() != video) {
+				video = !video;
+				SAY("a video is %s", video ? "being recorded" : "done");
+			}
+			on = _frame < FPS ? S9CAM_QUICK : video ? S9CAM_RECORDING : 1;
 			since++;
 			struct s9raw_look look;
 			s9raw_measure(raw, h->width, h->height, h->line, &look);
@@ -595,45 +667,38 @@ deliver(S9Photo *photo, uint64_t uptime)
 			float more = log2f(1024.0f / (float)(1024 - (h->gain < 1000 ? h->gain : 1000))) - 2;
 			more = fminf(fmaxf(more, 0), 2);
 			struct s9raw_tone tones = { automatic.red, automatic.blue, automatic.digital, _lens == 0 ? 1 - more * 0.175f : 1 - more / 4, _lens == 0,
-			    1 - more / 4, lens == 2 ? _zoom / S9RAW_TELE : _zoom };
+			    /* the corners' noise grows with it */
+			    _lens == 0 ? 1 - more / 4 : (1 - more / 4) / (1 + log2f(fmaxf(automatic.digital, 1)) / 2), lens == 2 ? _zoom / S9RAW_TELE : _zoom, lens == 2 };
 			bool zoomed = tones.zoom != before_zoom;	/* what the last picture showed is somewhere else now */
 			before_zoom = tones.zoom;
-			S9Photo *photo = _frame > 8 ? [self photo] : nil;
+			S9Photo *photo = _frame > 8 && coming == lens ? [self photo] : nil;	/* one asked for in between waits for the lens */
 			float light_used = (float)h->exposure * 1024 / (float)(1024 - (h->gain < 1000 ? h->gain : 1000)) / (float)h->max_exposure;
-			uint32_t better = _lens == 1 && !no_tele && zoom_property().length != 0 && photo == nil && since > 15 && light == 0 ?
+			uint32_t better = _lens == 1 && !no_tele && zoom_property().length != 0 && photo == nil && since > 15 && light == 0 && coming == lens ?
 			    s9raw_lens(lens, _zoom, light_used * fmaxf(automatic.digital, 1)) : lens;
-			if (better != lens && _live) {	/* the picture stands still for as long as that takes */
-				struct s9raw_auto now = automatic;
+			if (better != lens && _live) {	/* the driver goes on with this one until the other gives pictures */
 				/* the same light on the other one's pixels, for a start; its colours are its own */
 				float total = light_used * fmaxf(automatic.digital, 1) * (better == 2 ? 5 : 0.2f), most = (float)(better == 2 ? S9CAM_TELE_LINES : main_lines);
 				main_lines = lens == 1 ? h->max_exposure : main_lines;
-				automatic = other;
-				automatic.exposure = (uint32_t)fmaxf(fminf(total < 16 ? fminf(total, 1) : total / 16, S9CAM_SLOWEST) * most, 4);
-				automatic.gain = total > 1 ? (uint32_t)fminf(1024 - 1024 / total, 960) : 0;
-				automatic.frames = 0;
-				if (automatic.digital == 0) {
-					automatic.red = now.red;
-					automatic.blue = now.blue;
+				its = other;
+				its.exposure = (uint32_t)fmaxf(fminf(total < 16 ? fminf(total, 1) : total / 16, S9CAM_SLOWEST) * most, 4);
+				its.gain = total > 1 ? (uint32_t)fminf(1024 - 1024 / total, 960) : 0;
+				its.frames = 0;
+				if (its.digital == 0) {
+					its.red = automatic.red;
+					its.blue = automatic.blue;
 				}
-				automatic.digital = fminf(fmaxf(total / (16 * S9CAM_SLOWEST), 1), 8);
+				its.digital = fminf(fmaxf(total / (16 * S9CAM_SLOWEST), 1), 8);
 				SAY("zoom %.2f: from lens %u to %u", (double)_zoom, lens, better);
-				int e = control(better, true, automatic.exposure, automatic.gain, 0, 0);
+				int e = control(better, on, its.exposure, its.gain, 0, 0);
 				if (e != 0) {
 					SAY("no lens %u: error %d", better, e);
 					no_tele = true;
-					automatic = now;
 				} else {
-					other = now;
-					lens = better;
-					focus = (struct s9raw_focus){ .lens = lens == 2 ? 2 : 0 };
-					exposure = automatic.exposure;
-					gain = automatic.gain;
-					since = 0;
-					before_zoom = -1;
-					continue;
+					coming = better;
+					waited = 0;
 				}
 			}
-			bool hold = false, change = false;
+			bool hold = coming != lens, change = false;	/* nothing new for this one: that would call the other off */
 			uint32_t wanted = photo == nil ? 0 : [self advance:photo header:h raw:raw look:&look automatic:&automatic focus:&focus tone:&tones hold:&hold
 			    change:&change];
 			/* not both at once: the search compares frames, which have to be equally bright */
@@ -654,8 +719,9 @@ deliver(S9Photo *photo, uint64_t uptime)
 			if (searching && !s9raw_focusing(&focus)) {
 				SAY("focus at %u, contrast %.1f times the lowest", focus.position, focus.best / fmaxf(focus.lowest, 1e-9f));
 			}
-			if ((change || wanted != light) && _live) {
-				(void)control(lens, true, exposure, gain, focus.position, wanted);
+			if ((change || wanted != light || (on != was_on && coming == lens)) && _live) {
+				was_on = on;
+				(void)control(lens, on, exposure, gain, focus.position, wanted);
 				light = wanted;
 			}
 			atomic_fetch_add(&spent[3], clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began);
@@ -672,7 +738,8 @@ deliver(S9Photo *photo, uint64_t uptime)
 			if (photo != nil && photo->step == TAKING) {
 				continue;	/* the photo has the processors */
 			}
-			[self sendAt:h->uptime_ns drawnBy:^(CVPixelBufferRef buffer) {
+			pthread_mutex_lock(&_sending);
+			if (_live) [self sendAt:h->uptime_ns drawnBy:^(CVPixelBufferRef buffer) {
 				CVPixelBufferLockBaseAddress(buffer, 0);
 				uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0), *chroma = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
 				uint32_t lumaRow = (uint32_t)CVPixelBufferGetBytesPerRowOfPlane(buffer, 0),
@@ -766,8 +833,12 @@ deliver(S9Photo *photo, uint64_t uptime)
 				state.first = false;
 				CVPixelBufferUnlockBaseAddress(buffer, 0);
 			}];
+			pthread_mutex_unlock(&_sending);
 		}
 	}
+	pthread_mutex_lock(&turns);
+	_reading = false;	/* it may have failed */
+	pthread_mutex_unlock(&turns);
 	(void)control(lens, false, 0, 0, 0, 0);
 	for (S9Photo *photo; (photo = [self photo]) != nil; ) {	/* none is left without an answer */
 		[self drop:photo];
@@ -950,17 +1021,38 @@ deliver(S9Photo *photo, uint64_t uptime)
 		if (self->_timer != nil || self->_live) {
 			return;
 		}
-		if (running != nil) {
+		if (running != nil && running != self && (running->_live || running->_timer != nil)) {
 			SAY("camera %u asked for while the other one is on", self->_lens);
 			started = NO;
 			return;
 		}
+		if (running == self) {	/* its sensor may still be on */
+			pthread_mutex_lock(&turns);
+			bool goes_on = self->_reading;
+			if (goes_on) {
+				self->_frame = self->_spent = self->_dropped = 0;
+				self->_zoom = 0;
+				self->_starts++;
+				self->_live = true;
+			}
+			pthread_mutex_unlock(&turns);
+			if (goes_on) {
+				SAY("stream on again, sensor %u was still on", self->_lens);
+				return;
+			}
+		}
+		if (running != nil) {
+			running->_until = 0;
+			dispatch_sync(running->_reader, ^{});	/* half a second at most: then the sensor is off */
+		}
 		running = self;
 		self->_frame = self->_spent = self->_dropped = 0;
 		self->_zoom = 0;
-		int e = control(self->_lens, true, EXPOSURE, 0, 0, 0);
+		int e = control(self->_lens, S9CAM_QUICK, EXPOSURE, 0, 0, 0);
 		if (e == 0) {
 			SAY("stream on, from sensor %u", self->_lens);
+			self->_until = 0;
+			self->_reading = true;	/* nobody else looks at it now */
 			self->_live = true;
 			dispatch_async(self->_reader, ^{ [self readSensor]; });
 			return;
@@ -986,11 +1078,20 @@ deliver(S9Photo *photo, uint64_t uptime)
 			self->_timer = nil;
 		}
 		if (self->_live) {
+			/* Each time Camera changes its mode, iOS stops the stream and starts it again a tenth of a second later. To start the sensor takes
+			 * half a second, and its exposure and focus seconds more: so it stays on for one. Its pictures aren't looked at until then, and
+			 * the driver keeps none. With a photo under way (the light, an exposure of its own) it goes off at once. */
+			self->_until = [self photo] != nil ? 0 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + NSEC_PER_SEC;
 			self->_live = false;
-			dispatch_sync(self->_reader, ^{});	/* half a second at most: then the sensor is off */
+			pthread_mutex_lock(&self->_sending);	/* the picture under way */
+			pthread_mutex_unlock(&self->_sending);
 			SAY("stream off after %llu frames", self->_frame);
+			if (self->_until != 0) {
+				return;		/* `running` stays: the next start sees to it */
+			}
+			dispatch_sync(self->_reader, ^{});	/* half a second at most: then the sensor is off */
 		}
-		if (running == self) {
+		if (running == self && !self->_reading) {
 			running = nil;
 		}
 	});
