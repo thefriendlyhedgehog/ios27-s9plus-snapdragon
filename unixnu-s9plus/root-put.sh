@@ -71,5 +71,6 @@ $ADB shell 'umount /dev/s9put; rmdir /dev/s9put'
 GOT=$($ADB shell 'sha256sum /dev/block/sda30' | awk '{print $1}')
 $ADB unroot >/dev/null 2>&1 || true
 rm -rf "$W"
-[ "$GOT" = "$WANT" ] || { echo "#30 (${GOT:0:12}...) does not match NEW.img (${WANT:0:12}...)"; exit 1; }
+[ "$GOT" = "$WANT" ] || { echo "#30 (${GOT:0:12}...) does not match NEW.img (${WANT:0:12}...): it is partly written, and this script
+won't touch it again. Before starting iOS, write a whole image: install/p30-put.sh write NEW.img (or NOW.img to go back)"; exit 1; }
 echo "#30 now holds NEW.img (sha256 ${WANT:0:12}...)"

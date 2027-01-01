@@ -944,7 +944,7 @@ void qrtrRx(Link &l, const uint8_t *p, uint32_t n) {
         if (srcPort == 0xffff) srcPort = kCtrl;
         if (dstPort == 0xffff) dstPort = kCtrl;
     } else {IOLog("s9slpi: qrtr: %u bytes of version %u refused\n", n, n ? p[0] : 0); return;}
-    if (hdr + size > n) return;
+    if (hdr > n || size > n - hdr) return;
     const uint8_t *body = p + hdr;
     uint32_t c[5] = {};
     if (type != 1) for (unsigned i = 0; i < 5 && 4 * i + 4 <= size; i++) c[i] = le32(body + 4 * i);
@@ -1146,7 +1146,7 @@ int32_t serve(uint32_t handle, uint32_t sc, const uint8_t *blob, uint32_t len) {
     for (uint32_t i = 0; i < nIn && i < 8; i++) {
         if (at + 4 > len) return kAeeBadParm;
         blen[i] = le32(blob + at); at += 4;
-        if (blen[i]) {at = (at + 7) & ~7u; if (at + blen[i] > len) return kAeeBadParm; buf[i] = blob + at; at += blen[i];}
+        if (blen[i]) {at = (at + 7) & ~7u; if (at > len || blen[i] > len - at) return kAeeBadParm; buf[i] = blob + at; at += blen[i];}
     }
     const uint8_t *prim = buf[0];
     uint32_t primLen = blen[0];
@@ -1156,13 +1156,13 @@ int32_t serve(uint32_t handle, uint32_t sc, const uint8_t *blob, uint32_t len) {
     Out out[4] = {}; unsigned nout = 0;
     int32_t result = 0;
     char path[256], name[256];
-    auto str = [&](unsigned i, char *to) {
-        const uint32_t n = buf[i] ? (blen[i] < 255 ? blen[i] : 255) : 0;
+    auto str = [&](unsigned i, char *to, uint32_t size) {
+        const uint32_t n = buf[i] ? (blen[i] < size - 1 ? blen[i] : size - 1) : 0;
         memcpy(to, buf[i] ? (const char *)buf[i] : "", n); to[n] = 0;
     };
     bzero(outPrim, sizeof outPrim);
     if (handle == 0 && method == 0) {                       // remotectl open
-        str(1, name);
+        str(1, name, sizeof name);
         const uint32_t errCap = word(1) < sizeof zeros ? word(1) : sizeof zeros;
         const bool std = !strcmp(name, "apps_std");
         put32(outPrim, std ? 1 : 0); put32(outPrim + 4, std ? 0 : (uint32_t)-5);
@@ -1206,7 +1206,7 @@ int32_t serve(uint32_t handle, uint32_t sc, const uint8_t *blob, uint32_t len) {
         } else result = kAeeFailed;
     } else if (handle == 1 && method == 19) {               // fopen_with_env(env, delimiter, path, mode)
         char env[64], mode[16];
-        str(1, env); str(3, path); str(4, mode);
+        str(1, env, sizeof env); str(3, path, sizeof path); str(4, mode, sizeof mode);
         fsNormal(path, strlen(path), name, sizeof name);
         const int entry = fsFind(name);
         bool writes = false;
@@ -1225,7 +1225,7 @@ int32_t serve(uint32_t handle, uint32_t sc, const uint8_t *blob, uint32_t len) {
         put32(outPrim, fd >= 0 && !result ? (uint32_t)fd + 100 : 0);
         out[nout++] = {outPrim, 4};
     } else if (handle == 1 && method == 26) {               // opendir
-        str(1, path);
+        str(1, path, sizeof path);
         fsNormal(path, strlen(path), name, sizeof name);
         int d = -1;
         for (int i = 0; i < 8; i++) if (!r.dir[i].used) {d = i; break;}
@@ -1262,7 +1262,7 @@ int32_t serve(uint32_t handle, uint32_t sc, const uint8_t *blob, uint32_t len) {
         } else result = kAeeFailed;
         out[nout++] = {outPrim, 264};
     } else if (handle == 1 && method == 31) {               // stat
-        str(1, path);
+        str(1, path, sizeof path);
         fsNormal(path, strlen(path), name, sizeof name);
         const int entry = fsFind(name);
         if (entry >= 0) {
@@ -1526,6 +1526,7 @@ void glPoll(Link &l) {
         } else if (cmd == kClose) {
             rxAdvance(l, 8); glCmd(l, kCloseAck, p1, 0); IOLog("%s: glink: %s closes %u\n", l.tag, l.peer, p1);
         } else if (cmd == kIntent) {
+            if (p2 > l.rxBytes / 8) {l.failed = true; IOLog("%s: glink: %u intents in one message: link stopped\n", l.tag, p2); break;}
             const uint32_t padded = (8 + 8 * p2 + 7) & ~7u;
             if (avail < padded) break;
             for (uint32_t i = 0; i < p2; i++) {
@@ -1556,11 +1557,13 @@ void glPoll(Link &l) {
         } else if (cmd == kTxData || cmd == kTxDataCont) {
             if (avail < 16) break;
             rxPeek(l, 0, m, 16);
-            const uint32_t chunk = m[2], left = m[3], padded = (16 + chunk + 7) & ~7u;
+            const uint32_t chunk = m[2], left = m[3];
+            if (chunk > l.rxBytes) {l.failed = true; IOLog("%s: glink: a %u-byte chunk: link stopped\n", l.tag, chunk); break;}
+            const uint32_t padded = (16 + chunk + 7) & ~7u;
             if (avail < 16 + chunk) break;
             int slot = -1;
             for (unsigned i = 0; i < l.localCount; i++) if (l.local[i].id == p2) slot = (int)i;
-            if (slot < 0 || l.local[slot].fill + chunk > l.local[slot].size) {
+            if (slot < 0 || chunk > l.local[slot].size - l.local[slot].fill) {
                 IOLog("%s: glink: data for intent %u (%u bytes) has no room\n", l.tag, p2, chunk);
                 rxAdvance(l, padded);
                 continue;
@@ -2423,7 +2426,7 @@ void adspQrtrRx(Link &l, const uint8_t *p, uint32_t n) {
         if (srcPort == 0xffff) srcPort = kCtrl;
         if (dstPort == 0xffff) dstPort = kCtrl;
     } else {IOLog("s9adsp: qrtr: %u bytes of version %u refused\n", n, n ? p[0] : 0); return;}
-    if (hdr + size > n) return;
+    if (hdr > n || size > n - hdr) return;
     const uint8_t *body = p + hdr;
     uint32_t c[5] = {};
     if (type != 1) for (unsigned i = 0; i < 5 && 4 * i + 4 <= size; i++) c[i] = le32(body + 4 * i);
@@ -3727,6 +3730,7 @@ void adspThread(void *, wait_result_t) {
 // which hands it to CoreBrightness as a HID ambient light sensor. Registered at run time, so _MANUAL (Sdm845UfsProbe.cpp, s9con).
 SYSCTL_DECL(_debug);
 static int s9luxSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    if (proc_suser(current_proc())) return EPERM;
     struct {uint32_t milli, events; uint64_t ns;} out = {s9_slpi_lux_milli, s9_slpi_lux_events, s9_slpi_lux_ns};
     return SYSCTL_OUT(req, &out, sizeof out);
 }
@@ -3748,6 +3752,7 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, s9gps, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG
                   "the modem's latest GPS fix, root only (Sdm845Slpi.cpp)");
 // sysctl debug.s9sens: one line per sensor, its latest values in thousandths of its unit, samples so far and the age of the last in ms
 static int s9sensSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    if (proc_suser(current_proc())) return EPERM;
     char text[800];
     unsigned used = 0;
     uint64_t now = 0;

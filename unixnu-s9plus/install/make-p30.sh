@@ -96,7 +96,8 @@ ref=$(container "$dev"); data=$(volume "$ref" Data)
 mnt=$(mktemp -d "${TMPDIR:-/tmp}/p30-data.XXXXXX")   # macOS refuses mount points on external volumes
 opts=nobrowse; [ "$ROOT" = 1 ] || opts=nobrowse,noowners
 diskutil mount -mountOptions "$opts" -mountPoint "$mnt" "$data" >/dev/null
-trap 'diskutil unmount "$mnt" >/dev/null 2>&1 || true; hdiutil detach "$dev" >/dev/null 2>&1 || true' EXIT
+umnt=
+trap '[ -z "$umnt" ] || diskutil unmount "$umnt" >/dev/null 2>&1 || true; diskutil unmount "$mnt" >/dev/null 2>&1 || true; hdiutil detach "$dev" >/dev/null 2>&1 || true' EXIT
 mkdir -p "$mnt/s9dev" "$mnt/ngpu"
 ditto "$DEVROOT" "$mnt/s9dev"
 ditto "$DEVTOOLS" "$mnt/s9dev"

@@ -9,6 +9,9 @@
 # device tree, a copy of /sys/firmware/fdt from a boot of that kernel by
 # Samsung's ABL; U-Boot normally builds the device tree itself. Works over adb
 # in OrangeFox, or in Android with root (root adb, or Magisk's su).
+# ANDROID_SERIAL or unixnu-s9plus/serial.local picks the phone. Each file is
+# copied beside the one it replaces, checked and then renamed over it, so /cache
+# needs room for both, and a failure leaves the installed OS as it was.
 set -euo pipefail
 
 BOOT="${1:?usage: install.sh <boot.img> [name] [saved.dtb]}"
@@ -18,6 +21,8 @@ DIR="/cache/uboot/os/$NAME"
 
 head -c 8 "$BOOT" | grep -q 'ANDROID!' || { echo "$BOOT is not an Android boot image" >&2; exit 1; }
 case "$NAME" in */*|*=*|.*|*' '*) echo "bad OS name: $NAME" >&2; exit 1;; esac
+
+. "$(dirname "$0")/../../unixnu-s9plus/serial.sh"
 
 if [ "$(adb get-state)" = recovery ]; then
 	TMP=/tmp
@@ -31,11 +36,22 @@ else
 	phone() { adb shell "su -c '$1'"; }
 fi
 
-adb push "$BOOT" $TMP/uboot-boot.img > /dev/null
-cmd="mkdir -p $DIR && mv $TMP/uboot-boot.img $DIR/boot.img"
-if [ -n "$DTB" ]; then
-	adb push "$DTB" $TMP/uboot-saved.dtb > /dev/null
-	cmd="$cmd && mv $TMP/uboot-saved.dtb $DIR/saved.dtb"
-fi
-phone "$cmd && chmod 644 $DIR/* && sync && sha256sum $DIR/*"
+# put <file> <name in $DIR>
+put() {
+	local want got
+	want=$(shasum -a 256 "$1" | cut -d' ' -f1)
+	adb push "$1" "$TMP/uboot-$2" > /dev/null
+	got=$(phone "mkdir -p $DIR && cp $TMP/uboot-$2 $DIR/$2.new && sha256sum $DIR/$2.new" | cut -d' ' -f1) || got=
+	phone "rm -f $TMP/uboot-$2"
+	if [ "$got" != "$want" ]; then
+		phone "rm -f $DIR/$2.new"
+		echo "couldn't copy $1 to $DIR (is /cache full?): $DIR/$2 is as it was" >&2
+		exit 1
+	fi
+	phone "mv $DIR/$2.new $DIR/$2 && chmod 644 $DIR/$2 && sync"
+}
+
+put "$BOOT" boot.img
+[ -z "$DTB" ] || put "$DTB" saved.dtb
+phone "sha256sum $DIR/*"
 shasum -a 256 "$BOOT" ${DTB:+"$DTB"}

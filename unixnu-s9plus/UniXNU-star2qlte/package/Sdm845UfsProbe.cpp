@@ -41,6 +41,7 @@
 #include <sys/errno.h>
 #include <libkern/crypto/sha2.h>
 #include <sys/dirent.h>
+#include <sys/proc.h>
 extern "C" unsigned int ml_phys_read_word (vm_offset_t);   // s9frame (as Sdm845GpuProbe.cpp declares it)
 
 extern "C" void native_s9_gpu_probe (void);
@@ -2731,6 +2732,7 @@ uint32_t s9_live_read (uint64_t *from, uint64_t upto, char *out, uint32_t len, u
 SYSCTL_DECL (_debug);
 static int s9conSysctl (struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
+  if (proc_suser (current_proc ())) return EPERM;   // root's debug shell alone
   struct { uint64_t from, upto; } in = { 0, 0 };
   struct { uint64_t from, total, gapLo, gapHi; } hdr = {};
   constexpr uint32_t kChunk = 65536;
@@ -2775,6 +2777,7 @@ extern "C" void native_legacy_direct_snapshot (void) __attribute__((weak_import)
 extern "C" volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
 static int s9fbSysctl (struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
+  if (proc_suser (current_proc ())) return EPERM;   // root's debug shell alone
   struct { uint64_t first; uint32_t step, pad; } in = { 0, 2, 0 };
   struct { uint32_t width, height, step, pad; uint64_t first, frames; } hdr = {};
   constexpr uint32_t kChunk = 65536;
@@ -2825,6 +2828,7 @@ extern "C" volatile uint32_t native_legacy_ring_cap __attribute__ ((weak_import)
 extern "C" volatile uint32_t native_legacy_ring_count __attribute__ ((weak_import));
 static int s9swapringSysctl (struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
+  if (proc_suser (current_proc ())) return EPERM;   // root's debug shell alone
   struct { uint64_t first; } in = { 0 };
   struct { uint32_t count, cap; uint64_t first, n, now_us; } hdr = {};
   constexpr uint32_t kMax = 4096;
@@ -2871,6 +2875,7 @@ SYSCTL_OID_MANUAL (_debug, OID_AUTO, s9swapring, CTLTYPE_OPAQUE | CTLFLAG_RW | C
                    s9swapringSysctl, "S", "the display's swap ring, read only (Sdm845UfsProbe.cpp)");
 static int s9bootSysctl (struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
+  if (proc_suser (current_proc ())) return EPERM;   // root's debug shell alone
   return SYSCTL_OUT (req, gBootToken, strlen (gBootToken) + 1);
 }
 SYSCTL_OID_MANUAL (_debug, OID_AUTO, s9boot, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, s9bootSysctl, "A",

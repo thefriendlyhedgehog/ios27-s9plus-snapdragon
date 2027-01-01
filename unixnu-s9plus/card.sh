@@ -22,14 +22,14 @@
 #
 # OS=<profile> takes the package and payload of that OS profile's build (default ios-27.2.1-24B156, the only one).
 # CODE_RANGES=<manifest> adds the PAC code-range manifest (UniXNU-star2qlte/scripts/s9-code-ranges.py) to the
-# ADT on the card as /chosen/s9-code-ranges (scripts/s9-adt-code-ranges.py); the iOS 27 profile defaults to
-# iOS27-IPSW/census-results/S9CodeRanges-24B156.bin, and its kernel (s9-pac-pagein.patch) reads it from there.
+# ADT on the card as /chosen/s9-code-ranges (scripts/s9-adt-code-ranges.py), where the iOS 27 kernel
+# (s9-pac-pagein.patch) reads it. The iOS 27 profile needs it named (CODE_RANGES= for none): it has to match the
+# programs on #30, so there is no default.
 set -euo pipefail
 S=$(cd "$(dirname "$0")" && pwd)
 OS=${OS:-ios-27.2.1-24B156}
 case "$OS" in
 ios-27.2.1-24B156) OUT=$S/../UniXNU/out/star2qlte/$OS/star2qlte-ios27
-	CODE_RANGES=${CODE_RANGES-$S/../../iOS27-IPSW/census-results/S9CodeRanges-24B156.bin}
 	# Its own names on the card (entry xnu-ios27); UniXNU.efi and HelloPayload.efi are this build's own package
 	# (./unixnu build package --os ios-27.2.1-24B156)
 	KERNEL=kernel-ios27.macho ;;
@@ -51,7 +51,11 @@ if [ "${1:-}" = menu ]; then
 	rm -rf "$STAGE.menu"
 	exit 0
 fi
-for f in "$PKG/UniXNU.efi" "$PKG/HelloPayload.efi" "$S/out/efi/S9Log.efi" "$S/out/efi/DarwinBoot.efi" "$PAYLOAD"; do
+if [ "$OS" = ios-27.2.1-24B156 ] && [ -z "${CODE_RANGES+set}" ]; then
+	echo "set CODE_RANGES= to the manifest that matches the programs on #30 (INSTALL.md, section 5), or CODE_RANGES= for none" >&2
+	exit 1
+fi
+for f in "$PKG/UniXNU.efi" "$PKG/HelloPayload.efi" "$S/out/efi/S9Log.efi" "$S/out/efi/MmuOffTest.efi" "$S/out/efi/DarwinBoot.efi" "$PAYLOAD"; do
 	[ -f "$f" ] || { echo "no $f: build it first (see above)" >&2; exit 1; }
 done
 rm -rf "$STAGE"

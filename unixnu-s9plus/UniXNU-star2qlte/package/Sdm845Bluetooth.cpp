@@ -841,13 +841,24 @@ errno_t channelInstance(void)
 errno_t ctlConnect(kern_ctl_ref, struct sockaddr_ctl *, void **unitinfo)
 {
   *unitinfo = nullptr;
+  // Whoever holds this control gets the radio's HCI stream, so Apple's Bluetooth programs alone. Not CTL_FLAG_PRIVILEGED:
+  // bluetoothd runs as mobile.
+  char name[17] = {};
+  proc_selfname(name, sizeof name);
+  if (strcmp(name, "bluetoothd") && strcmp(name, "BlueTool")) {
+    IOLog("s9bt: transport: connect from %s (pid %d) refused\n", name, proc_selfpid());
+    return EPERM;
+  }
+  *unitinfo = &gT;
   unsigned waited = 0;
   while (!gT.ready && waited < 600) {IOSleep(50); ++waited;}   // the chip is patched on its own thread (~10 s)
   IOLog("s9bt: transport: connect from pid %d (chip %s after %u ms)\n", proc_selfpid(), gT.ready ? "ready" : "NOT ready", waited * 50);
   return 0;
 }
-errno_t ctlDisconnect(kern_ctl_ref, u_int32_t, void *)
+errno_t ctlDisconnect(kern_ctl_ref, u_int32_t, void *unitinfo)
 {
+  // XNU calls this for a refused connect too: only an accepted one may take the channel down
+  if (!unitinfo) return 0;
   if (gT.instance) {
     kern_nexus_controller_free_provider_instance(gT.ncd, gT.nxUuid);
     gT.instance = false;

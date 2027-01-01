@@ -31,8 +31,11 @@
 # the ESP (/mnt/media_rw/<uuid>) if there is one, so it's never mounted twice;
 # vold doesn't always notice the new partition, and then it's mounted briefly
 # at /data/local/tmp/esp instead.
+#
+# ANDROID_SERIAL or unixnu-s9plus/serial.local picks the phone (serial.sh).
 set -euo pipefail
 S=$(cd "$(dirname "$0")" && pwd)
+. "$S/../unixnu-s9plus/serial.sh"
 DISK=/dev/block/mmcblk0
 SHELL_EFI=$S/out/Shell.efi
 DIAG_EFI=$S/out/S9Diag.efi

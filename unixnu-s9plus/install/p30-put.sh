@@ -8,10 +8,12 @@
 # A write whose bytes are already on the phone writes nothing.
 #
 # The phone must be idle in Lineage with /cache/uboot holding only android.env and os, and #30 unmounted. A write first checks
-# that IMG is exactly #30's size, then hashes #30 when it's done and compares with IMG. The way relayout.sh wrote #30 on
-# 2026-11-28 (docs/ios26-27.md). ANDROID_SERIAL picks the phone (required: adb devices lists it).
+# that IMG is exactly #30's size and, if IMG.sha256 is beside it, that IMG still hashes to it; then it hashes #30 when it's done and
+# compares with IMG. The way relayout.sh wrote #30 on 2026-11-28 (docs/ios26-27.md). ANDROID_SERIAL or unixnu-s9plus/serial.local
+# picks the phone (serial.sh).
 set -euo pipefail
-SERIAL=${ANDROID_SERIAL:?set ANDROID_SERIAL to the adb serial of the S9+ (adb devices)}
+. "$(dirname "$0")/../serial.sh"
+SERIAL=$ANDROID_SERIAL
 a() { adb -s "$SERIAL" "$@"; }
 sh_() { a shell "$@" | tr -d '\r'; }
 log() { echo "$(date +%T) $*"; }
@@ -44,7 +46,10 @@ backup)
 	;;
 write)
 	[ "$(stat -f %z "$FILE")" = "$SIZE" ] || { echo "$FILE isn't #$N_'s size ($SIZE bytes)"; exit 1; }
-	want=$(cut -d' ' -f1 "$FILE.sha256" 2>/dev/null || true); [ -n "$want" ] || want=$(shasum -a 256 "$FILE" | cut -d' ' -f1)
+	want=$(shasum -a 256 "$FILE" | cut -d' ' -f1)
+	# A hash file beside the image says what it should be: a damaged or since-changed image stops here, before anything is written
+	kept=$(cut -d' ' -f1 "$FILE.sha256" 2>/dev/null || true)
+	[ -z "$kept" ] || [ "$kept" = "$want" ] || { echo "$FILE hashes ${want:0:12}, $FILE.sha256 says ${kept:0:12}: nothing written"; exit 1; }
 	log "comparing with what #$N_ holds"
 	if [ "$(sh_ "sha256sum $DEV" | cut -d' ' -f1)" = "$want" ]; then log "#$N_ already is $FILE (${want:0:12}): nothing to write"; a unroot >/dev/null 2>&1 || true; exit 0; fi
 	CH=16384; N=$((SIZE / 4096)); total=$(( (N + CH - 1) / CH ))
@@ -60,7 +65,7 @@ write)
 	done
 	sh_ 'sync; echo 3 > /proc/sys/vm/drop_caches'
 	got=$(sh_ "sha256sum $DEV" | cut -d' ' -f1)
-	[ "$got" = "$want" ] || { log "FAILED: #$N_ hashes ${got:0:12}, not ${want:0:12}"; exit 1; }
+	[ "$got" = "$want" ] || { log "FAILED: #$N_ hashes ${got:0:12}, not ${want:0:12}: run the write again before starting iOS"; exit 1; }
 	log "write ok: #$N_ = $FILE (${want:0:12})"
 	sh_ 'umount /dev/s9put && rmdir /dev/s9put'; trap 'rm -rf "$W"' EXIT    # while root: the EXIT trap runs after unroot
 	;;

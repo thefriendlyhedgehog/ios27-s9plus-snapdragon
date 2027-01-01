@@ -1,0 +1,114 @@
+star2qlte: the GPU's rings read only to the GPU; no CPU view of freed or contiguous BOs; the display hand-off for the render server only (2027-01-01 audit).
+--- a/NativeAdrenoGpuContext.cpp	2027-01-01 13:12:55
++++ b/NativeAdrenoGpuContext.cpp	2027-01-01 13:13:04
+@@ -10,6 +10,12 @@
+     GpuPreemptRecordIova,GpuPreemptRecord1Iova,GpuPreemptSmmuIova,GpuPreemptSmmu1Iova,GpuRing1Iova,GpuMemptrs1Iova};
+ static const size_t kBytes[GpuBufferCount]={GpuSqeBytes,GpuRingBytes,GpuPageBytes,GpuPageBytes,GpuPageBytes,
+     GpuPreemptRecordBytes,GpuPreemptRecordBytes,GpuPageBytes,GpuPageBytes,GpuRingBytes,GpuPageBytes};
++/* The GPU's rights (ArmSmmu4K: 1 read, 2 write, 4 execute): the SQE read and execute, the rings read only, the rest read and write.
++ * Every process's table holds these, so a ring it could write would let its IBs add ring commands (msm: MSM_BO_GPU_READONLY). */
++static unsigned permissionsOf(unsigned i)
++{
++    return !i?5u:kIovas[i]==GpuRingIova || kIovas[i]==GpuRing1Iova?1u:3u;
++}
+ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,const unsigned slots[2],
+     const uint16_t sids[2],void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+ {
+@@ -77,7 +83,7 @@
+         step(Map);
+         /* adreno_fw_create_bo maps the SQE MSM_BO_GPU_READONLY without NOEXEC; every other kernel BO read/write. */
+         for(unsigned i=0;!status && i<GpuBufferCount;++i)
+-            status=vm_.map(&buffers_[i],0,kIovas[i],i?3u:5u,0,2,&handles_[i]);
++            status=vm_.map(&buffers_[i],0,kIovas[i],permissionsOf(i),0,2,&handles_[i]);
+         report->spans=uint32_t(vm_.spanCount());
+     }
+     if(!status) {
+@@ -130,7 +136,7 @@
+     }
+     for(unsigned i=0;!status && i<GpuBufferCount;++i) {
+         native_adreno_table_switches[7]=4+i;
+-        status=p->vm_.map(&buffers_[i],0,kIovas[i],i?3u:5u,0,2,&p->handles_[i]);
++        status=p->vm_.map(&buffers_[i],0,kIovas[i],permissionsOf(i),0,2,&p->handles_[i]);
+     }
+     if(status) {
+         native_adreno_table_switches[6]=uint32_t(status);
+--- a/NativeAdrenoPublish.cpp	2027-01-01 13:12:55
++++ b/NativeAdrenoPublish.cpp	2027-01-01 13:13:04
+@@ -37,6 +37,9 @@
+ static constexpr char kRenderServer[]="backboardd";
+ #endif
+ static bool isRenderServer(const char *name,size_t size) {return !strncmp(name,kRenderServer,size);}
++/* The display hand-off (frames, the scanout memory and the 0x4148 connection) is for the process making the call, and only the render
++ * server: the presenter's own service asks for an administrator, and this driver is open to every process. */
++static bool callerIsRenderServer() {char name[20]={};proc_selfname(name,sizeof name);return isRenderServer(name,sizeof name);}
+ extern "C" volatile uint32_t native_adreno_table_switches[8];
+ /* The plugin's telemetry table (rows of text the Metal bridge keeps), sent as markers: 0xC000|row starts a row, 0x8000|(a<<7)|b appends two characters. */
+ extern "C" {char native_adreno_metal_rows[48][96];volatile uint32_t native_adreno_metal_rows_seq;}
+@@ -683,6 +686,7 @@
+     if(!memory || !options)return kIOReturnBadArgument;
+     IOReturn status=kIOReturnNotFound;
+     if(type==NativeAdrenoScanoutType) {
++        if(!callerIsRenderServer())return kIOReturnNotPermitted;
+         if(!live_ && !handoffOnly_)return kIOReturnNotReady;
+         IOMemoryDescriptor *scanout=native_gop_handoff_memory();
+         if(!scanout)return kIOReturnNotReady;
+@@ -707,6 +711,9 @@
+     /* [5]: threads inside this function right now (a thread stuck here, on the gate or in a mapping, shows as a non-zero count that stays). */
+     struct Inside {Inside() {__atomic_fetch_add(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);} ~Inside() {__atomic_fetch_sub(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);}} inside;
+     IOLockLock(g.lock);
++    /* Only a token BoCpuMap still leases: a view cached past the last lease (two unmaps racing, or a map between an unmap's drop and its
++     * count) is never handed out again, and an arbitrary number from the caller does not size the view table. */
++    if(!live_ || !core_->mappingLeases(type)) {IOLockUnlock(g.lock);native_adreno_view_diag[3]=native_adreno_view_diag[3]+1;return kIOReturnNotFound;}
+     if(!growViews(type)) {IOLockUnlock(g.lock);return kIOReturnNoMemory;}
+     View *v=viewSlot(type);
+     if(v && v->descriptor && v->token==type) {
+@@ -1021,7 +1028,7 @@
+     }
+ 
+     if(method>=NativeAdrenoHandoffBase && method<=NativeAdrenoHandoffLast)
+-        return native_gop_handoff_call(method-NativeAdrenoHandoffBase,current_task(),input,input_size,output,output_size);
++        return !callerIsRenderServer()?kIOReturnNotPermitted:native_gop_handoff_call(method-NativeAdrenoHandoffBase,current_task(),input,input_size,output,output_size);
+     if(method==NativeAdrenoExportMethod) {
+         struct Piece {uint32_t generation,total,offset,bytes;};
+         char caller[20]={};proc_selfname(caller,sizeof caller);
+@@ -1047,7 +1054,21 @@
+         IOLockUnlock(g.lock);
+         if(leases>1)native_adreno_view_kept=native_adreno_view_kept+1;
+         else dropViews(token);
++    }
++    if(method==NativeAdrenoMethodBoAlloc && !kernel_ && input && input_size==sizeof(NativeAdrenoAbiBoAlloc) &&
++       static_cast<const NativeAdrenoAbiBoAlloc *>(input)->contiguous) {
++        /* A contiguous BO's CPU view is its bare physical pages, which a mapping made late or left behind does not keep: after BoFree it
++         * would reach whatever the pages became. Turnip and the bridge never ask for one; the kernel's own client may. */
++        return kIOReturnUnsupported;
+     }
++    if(method==NativeAdrenoMethodBoFree && input && input_size==sizeof(NativeAdrenoAbiBoFree)) {
++        /* What a race left cached for this BO goes before it does. */
++        const uint64_t handle=static_cast<const NativeAdrenoAbiBoFree *>(input)->handle;
++        IOLockLock(g.lock);
++        const uint32_t token=live_?core_->unleasedToken(handle):0;
++        IOLockUnlock(g.lock);
++        if(token)dropViews(token);
++    }
+     if(method==NativeAdrenoMethodNote) {
+         /* Rows for the board's export (BootDiagExport.c, rows G and L): kind, the caller's pid and the record's words. A slot is claimed with
+          * one atomic add, so processes noting at once never share a row; a reader that laps a writer sees one torn row at worst. */
+@@ -1229,6 +1250,7 @@
+         }
+         return kIOReturnUnsupported;
+     }
++    if(type==NativeAdrenoHandoffOpenType && !callerIsRenderServer())return kIOReturnNotPermitted;
+     shiftName(native_adreno_metal_diag.opener);
+     AGXDeviceUserClient *connection=new AGXDeviceUserClient;
+     if(!connection)return kIOReturnNoMemory;
+--- a/NativeAdrenoUserClient.h	2027-01-01 13:12:55
++++ b/NativeAdrenoUserClient.h	2027-01-01 13:13:04
+@@ -119,6 +119,8 @@
+         }
+         return 0;
+     }
++    /* The token of a live BO that no CPU mapping lease holds (any view of it still cached is stale); 0 otherwise. */
++    uint32_t unleasedToken(uint64_t handle) {Entry *e=find(handle);return e && !e->mapping_leases?e->token:0;}
+     /* CPU mappings of the BO of this token that BoCpuMap handed out and BoCpuUnmap has not given back; 0 for no such BO. */
+     uint32_t mappingLeases(uint32_t token) const;
+     IOReturn query(NativeAdrenoAbiParams *);

@@ -42,6 +42,7 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #include "S9Dark.h"
 
@@ -427,6 +428,7 @@ int s9camLimitSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 // says nothing if the hardware holds a cluster back by itself, and 0x704 never shows that here.
 int s9clockSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
+  if (proc_suser(current_proc())) return EPERM;   // it holds each CPU with interrupts off
   int v = 0;
   if (req->oldptr && !req->newptr) {
     unsigned mhz[8] = {};

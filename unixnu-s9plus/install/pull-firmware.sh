@@ -6,14 +6,14 @@
 # It also makes cam/imx320.h, imx345.h and s5k3m3.h next to OUT, the front, rear and telephoto camera sensors' register lists, from the vendor's own files.
 # It also lays out the Wi-Fi firmware for iOS in wifi/fw-put next to OUT, which make-p30.sh puts on #30. That holds a MAC address.
 #
-#   ANDROID_SERIAL=<the S9+'s adb serial> install/pull-firmware.sh [OUT]     (OUT defaults to out/firmware)
+#   ANDROID_SERIAL=<the S9+'s adb serial> install/pull-firmware.sh [OUT]     (OUT defaults to out/firmware;
+#                                                   serial.local serves instead of ANDROID_SERIAL)
 #
 # Run from unixnu-s9plus with Lineage booted and Developer options -> Rooted debugging on: /mnt/vendor/persist needs adb root.
 # It ends with adb unroot. Reads only; nothing on the phone changes.
 set -euo pipefail
-: "${ANDROID_SERIAL:?set ANDROID_SERIAL to the adb serial of the S9+ (adb devices)}"
-export ANDROID_SERIAL
 here=$(cd "$(dirname "$0")/.." && pwd)
+. "$here/serial.sh"
 out=${1:-$here/out/firmware}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"; adb unroot >/dev/null 2>&1 || true' EXIT

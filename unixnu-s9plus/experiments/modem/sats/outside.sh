@@ -4,7 +4,7 @@
 #                                                         then counts (default 1800 s; it stops at the first fix)
 #   ANDROID_SERIAL=<serial> outside.sh read               print what it wrote, stop it if it still runs, remove its files
 set -uo pipefail
-cd "$(dirname "$0")"; : "${ANDROID_SERIAL:?set it to the S9+}"; export ANDROID_SERIAL; S=${2:-1800}; T=/data/local/tmp
+cd "$(dirname "$0")"; . ../../../serial.sh; S=${2:-1800}; T=/data/local/tmp
 root() { adb root >/dev/null; sleep 1; adb wait-for-device; [ "$(adb shell id -u | tr -d '\r')" = 0 ] || { echo "no root (Rooted debugging off?)"; exit 1; }; }
 unroot() { adb unroot >/dev/null 2>&1; sleep 2; adb wait-for-device; echo "uid=$(adb shell id -u)"; }
 case ${1:-} in

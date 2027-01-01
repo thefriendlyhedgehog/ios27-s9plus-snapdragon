@@ -31,7 +31,7 @@ touch is off for now (the HID dext and the System volume's hash mismatch, docs/i
 
 **The shell** (from `unixnu-s9plus/`), once the phone is on the Mac's USB: `./dev-ssh.sh` is root bash over USB (iproxy on port
 2222). Changes on #30's Data and User volumes persist. A timed run is
-`USB=1 END=1 ./timed-run.sh <name>` (OS and entry default to 24B156 and `xnu-ios27`); it runs the probe, pulls the crash reports,
+`USB=1 END=1 ./timed-run.sh <name>` (OS and entry default to 24B156 and `xnu-ios27`; name the code ranges that match #30 with `CODE_RANGES=`); it runs the probe, pulls the crash reports,
 frees space with `dev-clean.sh` and ends the boot.
 
 **Back to Lineage:** `./dev-ssh.sh --end` (the watchdog resets the phone about 30 s later); with no shell, wait for `s9wdog`, or

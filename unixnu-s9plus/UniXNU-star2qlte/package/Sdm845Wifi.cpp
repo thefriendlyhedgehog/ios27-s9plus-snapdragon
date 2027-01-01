@@ -569,7 +569,7 @@ void logConsole(uint32_t shared, unsigned maxLines)
   if (con < 0x170000 || con >= gBar2Size) { IOLog("s9wifi: console at %#x: out of range\n", con); return; }
   const uint32_t buf = tcmRd(con + 8), size = tcmRd(con + 12), idx = tcmRd(con + 16);
   IOLog("s9wifi: console %#x: buffer %#x, %u bytes, write index %u\n", con, buf, size, idx);
-  if (buf < 0x170000 || buf + size > gBar2Size || !size || size > 0x10000 || idx > size) return;
+  if (buf < 0x170000 || buf >= gBar2Size || !size || size > 0x10000 || size > gBar2Size - buf || idx > size) return;
   char *text = static_cast<char *>(IOMallocData(size + 1));
   if (!text) return;
   for (uint32_t i = 0; i < size; i++) {
@@ -826,6 +826,13 @@ Dma gIoctlBuf, gRespBuf[kCtlBufs], gEventBuf[kCtlBufs], gScratch, gRingUpd;
 constexpr uint32_t kRespId = 0x100, kEventId = 0x200, kIoctlReqId = 0xfffe;
 uint32_t gRxOffset;
 
+// What the firmware says a control buffer holds, cut to what is there after its offset
+unsigned inCtlBuf(unsigned len)
+{
+  const unsigned room = gRxOffset < kCtlBufSize ? kCtlBufSize - gRxOffset : 0;
+  return len < room ? len : room;
+}
+
 bool postCtl(bool event, unsigned i)
 {
   BufPost m = {};
@@ -869,7 +876,7 @@ void onEvent(const uint8_t *p, unsigned len)
   }
   gScan.events++;
   if (status != 8) { gScan.done = 1; gScan.status = status; return; }   // anything but PARTIAL ends the scan
-  if (datalen < 12 || 72 + datalen > len) return;
+  if (datalen < 12 || datalen > len - 72) return;
   const uint8_t *r = p + 72;
   const uint16_t count = (uint16_t) (r[10] | r[11] << 8);
   gScan.results++;
@@ -901,6 +908,7 @@ void pollCtl()
 {
   Ring &g = gRing[2];
   g.w = tcm16(g.widx);
+  if (g.w >= g.max) return;
   bool moved = false;
   while (g.r != g.w) {
     const uint8_t *m = g.dma.va + (size_t) g.r * g.size;
@@ -921,7 +929,7 @@ void pollCtl()
       memcpy(&el, m + 12, 2);
       const unsigned i = request - kEventId;
       if (i < kCtlBufs) {
-        onEvent(gEventBuf[i].va + gRxOffset, el);
+        onEvent(gEventBuf[i].va + gRxOffset, inCtlBuf(el));
         postCtl(true, i);
       }
     } else if (type == 0x4) {                    // FLOW_RING_CREATE_CMPLT
@@ -977,7 +985,7 @@ int ioctl(uint32_t cmd, const void *in, size_t inLen, void *out, size_t outLen, 
   if (i < kCtlBufs) {
     if (out) {
       bzero(out, outLen);
-      memcpy(out, gRespBuf[i].va + gRxOffset, gIoctlLen < outLen ? gIoctlLen : outLen);
+      memcpy(out, gRespBuf[i].va + gRxOffset, inCtlBuf(gIoctlLen < outLen ? gIoctlLen : (unsigned) outLen));
     }
     postCtl(false, i);
   }
@@ -1294,7 +1302,7 @@ void reapTx()
 {
   Ring &g = gRing[3];
   g.w = tcm16(g.widx);
-  if (g.r == g.w) return;
+  if (g.r == g.w || g.w >= g.max) return;
   while (g.r != g.w) {
     const uint8_t *m = g.dma.va + (size_t) g.r * g.size;
     uint32_t id;
@@ -1784,6 +1792,7 @@ void pollRx()
 {
   Ring &g = gRing[4];
   g.w = tcm16(g.widx);
+  if (g.w >= g.max) return;
   bool moved = false;
   while (g.r != g.w) {
     const uint8_t *m = g.dma.va + (size_t) g.r * g.size;
