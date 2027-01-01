@@ -45,7 +45,7 @@ diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
  	if (!PE_parse_boot_argn("s9cputop", &s9_cputop_interval, sizeof(s9_cputop_interval)) || !s9_cputop_interval) {
  		return;
  	}
-@@ -4728,3 +4730,569 @@
+@@ -4728,3 +4730,605 @@
  		thread_deallocate(thread);
  	}
  }
@@ -118,6 +118,9 @@ diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
 +	uint32_t count;
 +};
 +static struct s9_prof_bin *s9_prof_bins;
++/* and all threads together by 4 KiB of code, for work spread over many (a software video encoder: cam86) */
++#define S9_PROF_PAGES   4096
++static struct s9_prof_bin *s9_prof_pages;
 +static char s9_prof_name[32];
 +static struct s9_prof_pc *s9_prof_pcs;
 +static struct s9_prof_thr *s9_prof_thr;
@@ -490,6 +493,38 @@ diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
 +			printf("%s\n", line);
 +		}
 +	}
++	if (samples >= 2000) {
++		char line[256];
++		int len = 0;
++		for (uint32_t i = 0; i < S9_PROF_BINS; i++) {
++			uint64_t page = s9_prof_bins[i].pc >> 12;
++			for (uint32_t k = 0; s9_prof_bins[i].count && k < 64; k++) {
++				struct s9_prof_bin *b = &s9_prof_pages[((uint32_t)((page * 0x9e3779b97f4a7c15ULL) >> 40) + k) % S9_PROF_PAGES];
++				if (!b->count || b->pc == page) {
++					b->pc = page;
++					b->count += s9_prof_bins[i].count;
++					break;
++				}
++			}
++		}
++		for (uint32_t i = 0; i < S9_PROF_PAGES; i++) {
++			if (s9_prof_pages[i].count < 4) {
++				continue;
++			}
++			if (len == 0) {
++				len = snprintf(line, sizeof(line), "s9prof: pages");
++			}
++			len += snprintf(line + len, sizeof(line) - len, " %llx:%u", s9_prof_pages[i].pc, s9_prof_pages[i].count);
++			if (len > (int)sizeof(line) - 32) {
++				printf("%s\n", line);
++				len = 0;
++			}
++		}
++		if (len) {
++			printf("%s\n", line);
++		}
++		bzero(s9_prof_pages, sizeof(struct s9_prof_bin) * S9_PROF_PAGES);
++	}
 +	bzero(s9_prof_bins, sizeof(struct s9_prof_bin) * S9_PROF_BINS);
 +}
 +
@@ -597,7 +632,8 @@ diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
 +	s9_prof_rings = kalloc_data(sizeof(struct s9_prof_ring) * S9_PROF_CPUS, Z_WAITOK | Z_ZERO);
 +	s9_prof_stacks = kalloc_data(sizeof(struct s9_prof_stack) * S9_PROF_STACKS, Z_WAITOK | Z_ZERO);
 +	s9_prof_bins = kalloc_data(sizeof(struct s9_prof_bin) * S9_PROF_BINS, Z_WAITOK | Z_ZERO);
-+	if (!s9_prof_pcs || !s9_prof_thr || !s9_prof_rings || !s9_prof_stacks || !s9_prof_bins) {
++	s9_prof_pages = kalloc_data(sizeof(struct s9_prof_bin) * S9_PROF_PAGES, Z_WAITOK | Z_ZERO);
++	if (!s9_prof_pcs || !s9_prof_thr || !s9_prof_rings || !s9_prof_stacks || !s9_prof_bins || !s9_prof_pages) {
 +		printf("s9prof: no memory for the tables\n");
 +		return;
 +	}

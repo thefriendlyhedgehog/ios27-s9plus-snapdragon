@@ -19,6 +19,7 @@ OUT_DIR/root/bin gets, from package/s9tools/:
   s9gps     the modem's GPS fix (sysctl debug.s9gps) to locationd through its simulation service (needs s9mss=8)
   s9loc     whether iOS hands out a location (accuracy and distance from a given place only), to check s9gps
   s9cam     a camera for iOS from user space: the front camera's picture (needs s9cam=3 or 4), else a moving test picture (deny-exec=@c runs it as ContinuityCaptureAgent's stand-in)
+  s9face    what each version of Apple's face finder (Vision) costs on this phone's processor
   s9log     the live unified log through diagnosticd (LoggingSupport's OSLogEventLiveStream; entitled
             com.apple.private.logging.stream, which diagnosticd checks)
   debugserver  OS_ROOT=<the mounted 24B156 OS volume>: Apple's /usr/libexec/debugserver, re-signed. Run in place it quits
@@ -90,13 +91,16 @@ TOOLS = {
               {'com.apple.locationd.effective_bundle': True}),
     # a CMIOExtension camera for cameracaptured, which takes outside cameras as the built-in ones here (kern.hv_vmm_present is 1)
     's9cam': (['s9cam.m', 's9raw.c'], ['-O3', '-fobjc-arc', '-framework', 'Foundation', '-framework', 'CoreMedia', '-framework', 'CoreVideo',
-                            '-framework', 'CoreMediaIO', '-framework', 'CoreGraphics', '-framework', 'ImageIO', f'-Wl,-sectcreate,__TEXT,__info_plist,{src}/s9cam-Info.plist'],
+                            '-framework', 'CoreMediaIO', '-framework', 'IOSurface', '-framework', 'CoreGraphics', '-framework', 'ImageIO', f'-Wl,-sectcreate,__TEXT,__info_plist,{src}/s9cam-Info.plist'],
               {'org.unixnu.s9cam.frames': True,   # sysctl debug.s9cam, the driver's frames (s9camera.h)
                # its pixel buffers are IOSurfaces, and the kernel refuses that client without this (cam13, "IOUC ... failed MACF")
                'com.apple.security.iokit-user-client-class': ['IOSurfaceRootUserClient'],
                # CMIOExtension asks tccd whether the caller (cameracaptured) may use the camera before it starts the stream; tccd answers only
                # programs with this one, as ContinuityCaptureAgent itself has (cam14). Apps' own permission stays cameracaptured's to check.
                'com.apple.private.tcc.manager.check-by-audit-token': ['kTCCServiceCamera']}),
+    # what each version of Apple's face finder costs here (cam87: half of cameracaptured's processor time)
+    's9face': (['s9face.m'], ['-fobjc-arc', '-framework', 'Foundation', '-framework', 'Vision', '-framework', 'CoreGraphics'],
+               {'com.apple.security.iokit-user-client-class': ['IOSurfaceRootUserClient']}),   # for its picture buffers
     # Sdm845Wifi's DHCP lease handed to configd (State:/Network/Service/s9wl0), so iOS routes and resolves through s9wl0
     's9net': (['s9net.m'], ['-fobjc-arc', '-framework', 'Foundation'],
               {'com.apple.SystemConfiguration.SCDynamicStore-write-access': True}),

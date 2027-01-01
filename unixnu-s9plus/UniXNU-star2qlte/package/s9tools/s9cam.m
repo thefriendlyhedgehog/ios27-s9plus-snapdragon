@@ -11,6 +11,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <ImageIO/ImageIO.h>
 #import <os/log.h>
 #include <pthread.h>
@@ -89,7 +90,7 @@ extern CMIOExtensionProperty const CMIOExtensionPropertyStreamPosition;	/* AVCap
 + (void)startServiceWithProvider:(CMIOExtensionProvider *)p;
 @end
 
-enum { W = 1280, H = 720, FPS = 30, IN_FLIGHT = 5, EXPOSURE = 1500 /* lines, to begin with */, PHOTO_W = 1920, PHOTO_H = 1080 };
+enum { W = 1280, H = 720, FPS = 30, IN_FLIGHT = 5, KEPT = 80 /* for Live Photos iOS keeps 47 */, EXPOSURE = 1500 /* lines, to begin with */, PHOTO_W = 1920, PHOTO_H = 1080 };
 /* Of the noise s9raw_noise() finds, what is left to smooth away within a picture of the front camera: brightness and colours (experiments/s9raw/selfie.py) */
 static const float ZOOM_BRIGHT = 0.9f, ZOOM_COLOUR = 1.1f;	/* the same for a zoomed picture of the rear ones (experiments/s9raw/zoomed.py) */
 static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE = 4;	/* the brightness a second time only above this much noise */
@@ -126,7 +127,15 @@ static const float LEFT_BRIGHT = 0.7f, LEFT_COLOUR = 0.9f, WORTH = 1.2f, TWICE =
 	CMIOExtensionStream *_stream;
 	CMIOExtensionStreamFormat *_format;
 	CMFormatDescriptionRef _description;
-	CVPixelBufferPoolRef _pool;
+	CVPixelBufferPoolRef _pool;	/* a new one each time the stream starts */
+	NSDictionary *_pixels;
+	unsigned _room, _refused;	/* how many pictures iOS may hold; how many in a row it left no room for */
+	struct { IOSurfaceRef surface; uint64_t sent; } _lent[KEPT];	/* all of _pool's, and when iOS got them */
+	unsigned _skipped;	/* how many in a row it didn't get, as it is behind */
+	unsigned _skips;	/* and since the last line about it */
+	uint64_t _longest;	/* ns, the longest it held one since then */
+	bool _behind;
+	_Atomic(uint64_t) _quick;	/* uptime in ns: no limit on the processors until then */
 	dispatch_queue_t _queue;
 	dispatch_source_t _timer;
 	uint64_t _frame;
@@ -224,7 +233,7 @@ static pthread_mutex_t turns = PTHREAD_MUTEX_INITIALIZER;
 	_lens = lens;
 	pthread_mutex_init(&_sending, NULL);
 	_photos = [NSMutableArray new];
-	NSDictionary *pixels = @{
+	_pixels = @{
 		(id)kCVPixelBufferWidthKey: @(W), (id)kCVPixelBufferHeightKey: @(H), (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
 		(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
 	};
@@ -235,7 +244,7 @@ static pthread_mutex_t turns = PTHREAD_MUTEX_INITIALIZER;
 	_queue = frames;
 	_reader = sensor;
 	if (CMVideoFormatDescriptionCreate(NULL, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, W, H, NULL, &_description) != noErr ||
-	    CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)pixels, &_pool) != kCVReturnSuccess) {
+	    ![self newPool]) {
 		return nil;
 	}
 	_format = [[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_description maxFrameDuration:slowest minFrameDuration:tick
@@ -245,6 +254,67 @@ static pthread_mutex_t turns = PTHREAD_MUTEX_INITIALIZER;
 	    streamID:[[NSUUID alloc] initWithUUIDString:lens == 1 ? @"53394341-4D00-4000-8000-000000000002" : @"53394341-4D00-4000-8000-000000000003"]
 	    direction:0 /* source */ clockType:0 /* host time */ source:self];
 	return self;
+}
+/* before the stream starts: nobody makes pictures then */
+- (bool)newPool
+{
+	CVPixelBufferPoolRef pool = NULL;
+
+	if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)_pixels, &pool) != kCVReturnSuccess) {
+		return false;	/* the old one, if any, does too */
+	}
+	for (int i = 0; i < KEPT; i++) {
+		if (_lent[i].surface != NULL) {
+			CFRelease(_lent[i].surface);
+			_lent[i].surface = NULL;
+		}
+	}
+	_behind = false;
+	_skipped = 0;
+	CVPixelBufferPoolRelease(_pool);
+	_pool = pool;
+	_room = IN_FLIGHT;
+	_refused = 0;
+	return true;
+}
+/* Is iOS behind? For Live Photos it holds each picture for 1.6 s; while it makes one's movie it may hold them longer, and it doesn't catch up by itself, as
+ * the next picture is there at once: its preview stayed 3 s behind (cam84). So then it doesn't get them all until it has. Never none at all: it gives one
+ * back only when a newer one comes. */
+- (bool)skip:(uint64_t)now
+{
+	uint64_t held = 0, longest = 0;	/* the longest but one: the face finder keeps one picture for as long as it looks at it */
+
+	for (int i = 0; i < KEPT && _lent[i].surface != NULL; i++) {
+		if (IOSurfaceIsInUse(_lent[i].surface) && now > _lent[i].sent) {
+			uint64_t t = now - _lent[i].sent;
+			held = MAX(held, MIN(t, longest));
+			longest = MAX(longest, t);
+		}
+	}
+	_longest = MAX(_longest, held);
+	held /= NSEC_PER_MSEC;
+	_behind = _room == KEPT && held > (_behind ? 1750 : 3200);
+	if (!_behind || _skipped >= (held > 4000 ? 3 : held > 2300 ? 2 : 1)) {
+		_skipped = 0;
+		return false;
+	}
+	_skipped++;
+	_skips++;
+	return true;
+}
+- (void)lend:(CVPixelBufferRef)buffer at:(uint64_t)now
+{
+	IOSurfaceRef surface = CVPixelBufferGetIOSurface(buffer);
+
+	for (int i = 0; i < KEPT && surface != NULL; i++) {
+		if (_lent[i].surface == NULL) {
+			_lent[i].surface = (IOSurfaceRef)CFRetain(surface);
+		}
+		if (_lent[i].surface == surface) {
+			_lent[i].sent = now;
+			return;
+		}
+	}
 }
 - (CMIOExtensionStream *)stream
 {
@@ -659,7 +729,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 				video = !video;
 				SAY("a video is %s", video ? "being recorded" : "done");
 			}
-			on = _frame < FPS ? S9CAM_QUICK : video ? S9CAM_RECORDING : 1;
+			on = _frame < FPS || h->uptime_ns < _quick ? S9CAM_QUICK : video ? S9CAM_RECORDING : 1;
 			since++;
 			struct s9raw_look look;
 			s9raw_measure(raw, h->width, h->height, h->line, &look);
@@ -868,13 +938,24 @@ deliver(S9Photo *photo, uint64_t uptime)
 	CMSampleBufferRef sample = NULL;
 	CMSampleTimingInfo timing = { CMTimeMake(1, FPS), CMTimeMake((int64_t)now, 1000000000), kCMTimeInvalid };
 
-	/* At most IN_FLIGHT pictures that iOS hasn't let go of: cameracaptured queues whatever comes, and fell 13 s behind (cam16) */
-	CVReturn made = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, _pool,
-	    (__bridge CFDictionaryRef)@{ (id)kCVPixelBufferPoolAllocationThresholdKey: @(IN_FLIGHT) }, &buffer);
-	if (made == kCVReturnWouldExceedAllocationThreshold) {
-		_dropped++;
+	if ([self skip:now]) {
 		return;
 	}
+	/* At most IN_FLIGHT pictures that iOS hasn't let go of: cameracaptured queues whatever comes, and fell 13 s behind (cam16). For Live Photos it
+	 * keeps the last two seconds, and gives none back until a newer one comes. If it is only behind it gives them back one by one: so four
+	 * refused in a row mean that it keeps them. */
+	CVReturn made = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, _pool,
+	    (__bridge CFDictionaryRef)@{ (id)kCVPixelBufferPoolAllocationThresholdKey: @(_room) }, &buffer);
+	if (made == kCVReturnWouldExceedAllocationThreshold) {
+		_dropped++;
+		if (++_refused == 4 && _room < KEPT) {
+			SAY("iOS keeps pictures: room for %d", KEPT);
+			_room = KEPT;
+			_refused = 0;
+		}
+		return;
+	}
+	_refused = 0;
 	if (made != kCVReturnSuccess) {
 		if (_frame++ % (FPS * 10) == 0) {
 			SAY("no pixel buffer: %d", made);
@@ -888,9 +969,13 @@ deliver(S9Photo *photo, uint64_t uptime)
 		[_stream sendSampleBuffer:sample discontinuity:0 hostTimeInNanoseconds:now];
 		CFRelease(sample);
 	}
+	[self lend:buffer at:now];
 	CVPixelBufferRelease(buffer);
 	if (_frame++ % (FPS * 10) == 0) {
-		SAY("frame %llu, %llu us a picture, %u dropped", _frame - 1, _spent / 1000 / (_frame == 1 ? 1 : FPS * 10), _dropped);
+		SAY("frame %llu, %llu us a picture, %u dropped, %u skipped, held for %llu ms at most", _frame - 1, _spent / 1000 / (_frame == 1 ? 1 : FPS * 10), _dropped,
+		    _skips, _longest / NSEC_PER_MSEC);
+		_skips = 0;
+		_longest = 0;
 		_spent = 0;
 		_dropped = 0;
 	}
@@ -995,6 +1080,9 @@ deliver(S9Photo *photo, uint64_t uptime)
 		reply(NULL, [NSError errorWithDomain:NSPOSIXErrorDomain code:ENXIO userInfo:nil]);
 		return;
 	}
+	if (_room == KEPT) {	/* its moving part: the encoder is software */
+		_quick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 5 * NSEC_PER_SEC;
+	}
 	@synchronized (_photos) {
 		[_photos addObject:photo];
 	}
@@ -1030,6 +1118,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 			pthread_mutex_lock(&turns);
 			bool goes_on = self->_reading;
 			if (goes_on) {
+				[self newPool];
 				self->_frame = self->_spent = self->_dropped = 0;
 				self->_zoom = 0;
 				self->_starts++;
@@ -1046,6 +1135,7 @@ deliver(S9Photo *photo, uint64_t uptime)
 			dispatch_sync(running->_reader, ^{});	/* half a second at most: then the sensor is off */
 		}
 		running = self;
+		[self newPool];
 		self->_frame = self->_spent = self->_dropped = 0;
 		self->_zoom = 0;
 		int e = control(self->_lens, S9CAM_QUICK, EXPOSURE, 0, 0, 0);
@@ -1084,6 +1174,8 @@ deliver(S9Photo *photo, uint64_t uptime)
 			self->_until = [self photo] != nil ? 0 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + NSEC_PER_SEC;
 			self->_live = false;
 			pthread_mutex_lock(&self->_sending);	/* the picture under way */
+			[self newPool];		/* frees up to 88 MB */
+			self->_quick = 0;
 			pthread_mutex_unlock(&self->_sending);
 			SAY("stream off after %llu frames", self->_frame);
 			if (self->_until != 0) {

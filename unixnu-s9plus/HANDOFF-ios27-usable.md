@@ -1825,12 +1825,10 @@ Tested with the sensor's colour bars only (`cam-bars`); a real scene is still un
   Camera asked for HEIC; AVCapturePhotoOutput offers only JPEG for this camera. A `board.toml` fixup in `CAMCaptureCapabilities initWithHostProcess:` makes the answer no.
 - **cam26:** the shutter saves a 1280 x 720 JPEG (orientation 6, right bars, thumbnail in Camera and Photos). A 12 s video records and saves: H.264, 1280 x 720, 333 frames
   (27 a second). No panic, no crash report.
-- **Live Photos (read on the Mac only, 2026-12-27; nothing tried):** AVFoundation offers them when the camera's active format says so: -[AVCapturePhotoOutput _updateLivePhotoCaptureSupportedForSourceDevice:]
-  asks isIrisSupported, which is the format's `IrisSupported` key in CMCapture (0x1b0dded64). Only the 12MP and 7MP formats of the built-in cameras' list (N104/AVCaptureSession.plist) have it; no place was found that sets it for
-  a camera like s9cam's. The part that writes the movie (BWIrisMovieGenerator) does have a case for outside cameras (`forExternalCamera:`). **Left off for now:** iOS would have to encode video all the time Camera is open, to have the moments
-  before the shutter. This port has no driver for the phone's video encoder, so the processor would do it, on top of what Camera already uses. Look at it again with a Venus driver, or in the final refinement.
-- **Open:** Live Photos save only the still, white balance can't be set by Camera, photos are video-sized (the sensor
-  mode is 1280 x 720). The log shows `CMPhotoUnifiedJPEGEncoder` -16994 and `BWPixelBufferPool` -6689 on every preview frame; harmless so far, not looked into.
+- **Live Photos** work since cam92 (2026-12-31): see "Live Photos" further down.
+- **Open:** white balance can't be set by Camera, photos are video-sized (the sensor
+  mode is 1280 x 720). The log showed `CMPhotoUnifiedJPEGEncoder` -16994 on every preview frame: that was Live Photos failing
+  to keep the last seconds (below). `BWPixelBufferPool` -6689: not looked into.
 - Reading Camera's reason for an abort: `s9log` is a live stream, so start it first, then press: `s9log -t 40 -P 'process == "Camera"'`, and look for "Terminating app".
 
 ## Sound (2026-12-26: the speakers WORK, YouTube in Safari by the owner's ear with the volume buttons; ask right before anything plays)
@@ -2234,6 +2232,27 @@ What stood in the way, in the order it was met. The fixups are in `board.toml`, 
   its pictures aren't looked at meanwhile. It goes off at once with a photo under way or when the other camera is asked for. For that second, and the first 30 pictures, `on` = 3 (`S9CAM_QUICK`) lifts `s9camlimit` from the processors.
   Camera's view closed, from its own log (`out/tools/modeswitch.sh LOG l r l r`, then `modetimes.py LOG`): 0.85, 1.04, 0.94, 0.86 s before; 0.60, 0.35, 0.43, 0.39 after, no new focus search. Still long, and iOS's own time: to Pano 1.27 s
   (it makes its panorama processor), away from Video just after a recording 1.02 s (the sound and the movie). Front and rear 0.65 and 1.2 s: another sensor has to start. Bars only, so the dark isn't measured; photos, a video, both cameras fine. The owner: "Much better".
+- **Live Photos save their moving part, with sound (cam92, 2026-12-31; `out/cam39-24B156` and its kernel; colour bars only, the owner hasn't tried it yet).** iOS offered them all along (the format does say `IrisSupported`), but only the still was
+  saved, a second late. Four things, three of them fixups in CMCapture (`board.toml`, each with its address and reason there):
+  - *No pictures from before the shutter.* cameracaptured keeps the last 1.5 s as JPEGs from Apple's JPEG chip; without one it kept none ("there isn't enough video"). With compression rate 0 it keeps them as they are. That holds about 47 of s9cam's
+    pictures, so s9cam lends up to 80 (`KEPT`), 5 while nobody keeps any, and frees them when the stream stops.
+  - *The movie hung (cam83):* the step before the encoder may only have as many pictures out as the encoder is said to hold, a number for Apple's chip. The software encoder looks further ahead: now 45.
+  - *The preview fell 3 to 4 s behind for 8 s (cam84 to cam91).* Not the encoder (19 ms of processor a picture on the Mac): it waited for pictures. The movie's scaler copied each one on the GPU, 1280x720 to 1280x720, in turn with the preview's. It hands
+    pictures on untouched only if told to **and** if it doesn't look for a crop rectangle, which s9cam's pictures always carry (the whole picture). Its crop mode is now left alone and the other switch set instead.
+  - *s9cam skips pictures* when iOS holds them for more than about 3 s, until it has caught up, and takes `s9camlimit` off for 5 s after a photo. It looks at the second longest hold: the face finder keeps one picture for seconds.
+
+  | | cam84 | cam90 | cam91 | cam92 |
+  |---|---|---|---|---|
+  | Preview behind, at worst | 3.2 s, stayed | 4.0 s | 3.7 s | 0.7 s |
+  | Movies (length, pictures) | 3.2 s, 61; 1.6 s, 43 | 2.7 s, 68; 1.5 s, 24 | 2.8 s, 66; 1.6 s, 47 | 2.8 s, 57; 2.9 s, 67 |
+  | Making one | | 6.8 s | 4.5 to 5.9 s | 1.7 to 1.8 s |
+
+  Then all modes in cam92 (`out/tools/allmodes.sh cam92 11`): three Live Photos 7 s apart (60 to 63 pictures each), two with the front camera (38 and 41 in 2.2 and 2.5 s), a video (27.6 a second), two time-lapses, a panorama, and a video across 2x and 3x:
+  its bars have the right width at each zoom, so nothing is lost by leaving the crop out. No crash, no panic.
+  Zoomed Live Photos, three at 3x and one at 2x: all saved, 53 to 69 pictures in 2.7 to 3.2 s (`out/tools/lz13.sh`; give Camera 4 s after the debugger lets go, or the tap is lost).
+  Heat as before: four minutes of Camera with a Live Photo each minute, battery 35.3 -> 38.8 C while charging (33.2 -> 36.6 on 28 December), no core over 75 C; 48 to 54 pictures in each movie's 2.5 to 2.7 s.
+  *Tried without gain:* the face finder in the background (QoS 9, cam90) only held its picture longer; the older networks of Vision (`s9face`, cam89) take the same 1.8 to 2.3 s of processor time a search.
+  The fixup table is full: 111 of 111. cam84 to cam87 had 112, and the kernel dropped the last one (time-lapse's time base) with only "table full" in the log; `out/tools/next.sh` now refuses that.
 - *Open: searchd crashed twice on 2026-12-31 (11:08, 17:05; iOS starts it again).* Both SIGBUS in `_dispatch_lane_serial_drain` (libdispatch+0xa710), queue "MQ: Set Attributes scheduler for spindle 0": it pops a dispatch_sync waiter's context from
   the stack of a thread (`setattr_runLoop`) that has left the wait, and calls through its overwritten first word: locationd's fault of 4 December (`docs/ios26-27.md`, G). That fix, `s9-wl-inner-discover.patch`, covers the 0x388 event for a thread that is
   blocked; the crashed process had no such line. A second hole, closed since cam82 by `s9-wl-inner-attach.patch`: when that thread isn't waiting yet, the event attached a woken knote that nobody deletes, so its next wait would end at once. *Not
@@ -2267,7 +2286,7 @@ What stood in the way, in the order it was met. The fixups are in `board.toml`, 
     bars; The owner, in their room (2026-12-31): "Much better". Fresh installs get it too:
     `pull-firmware.sh` makes `s5k3m3.h`, `make-p30.sh` the file `cam-zoom` (2026-12-31: an image made with it holds the file, the panorama's settings and this s9cam;
     not booted, the same with cam31's s9cam later that day. `pull-firmware.sh` run from a fresh clone that day, `out/tools/pulltest.sh`: all its files, `s5k3m3.h` too, are the same as the ones in use).
-  - The kernel holds 111 text fixups (`s9-text-fixup-dense.patch`), 110 used.
+  - The kernel holds 111 text fixups (`s9-text-fixup-dense.patch`), all used since cam92.
   - *Camera black after some idle minutes (cam65, the owner's next try):* launchd gives ContinuityCaptureAgent, which `s9cam` stands in for, 6 MB: a soft limit while it is busy, a hard one once iOS counts it as idle. Opened 8.5 minutes after the
     last use, the first picture went over it: `exit: pid 187 s9cam status 0x9 reason 1:7` (jetsam, per-process limit). launchd starts it again, but Camera holds the dead one ("Viewfinder still closed ... RuntimeError") until Camera
     itself is closed in the app switcher. Tests that reopen Camera within seconds never see it: `out/tools/idleopen.sh` after 10 idle minutes does. Fixed since cam66 (`out/cam28-24B156`): s9cam holds an XPC transaction for life; opened after 11 idle minutes it goes over the 6 MB and lives.

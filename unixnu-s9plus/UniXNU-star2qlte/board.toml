@@ -84,6 +84,7 @@ kernel_args = ["-v"]
 # (unixnu-s9plus/docs/ios26-27.md, m4-ios27-root19/20). Each entry applies only where the original bytes match, so other builds are
 # left alone. Redo both if the rewrite of corecrypto changes.
 text_fixups = [
+    # At most 111 (CS_TEXT_FIXUP_MAX, s9-text-fixup-dense.patch), each up to 16 bytes: the kernel ignores the rest and says "table full" (cam84 lost one).
     "dyld_shared_cache_arm64e.21,39abef8,2c25a61383a05b5ab0f66f8a2ac63c31,2dfa2e032cc9c6cc616849ddbf27ff83",
     "dyld_shared_cache_arm64e.21,39abf08,5f0703af0f6a96ff2745f7448301a6cb,3d1e80f3db0e25157229217f6c0c60bf",
     # 24B156's usermanagerd: past the "no UserSessions to Load" panic onto its first-boot path (default session, uid 501).
@@ -160,8 +161,7 @@ text_fixups = [
     # _CMIOExtensionFigCaptureStreamCreate: cbz -> b at 0x1b10208cc asks each stream for its position instead, and the two port types it picks from
     # become the built-in ones, BackFacingCamera and FrontFacingCamera (ldr at 0x1b1020950 and 0x1b102095c).
     "dyld_shared_cache_arm64e.13,c208cc,20010034,09000014",
-    "dyld_shared_cache_arm64e.13,c20950,085d41f9,086141f9",
-    "dyld_shared_cache_arm64e.13,c2095c,087541f9,087141f9",
+    "dyld_shared_cache_arm64e.13,c20950,085d41f903000014c80f1890087541f9,086141f903000014c80f1890087141f9",   # both in one: the table holds 111
     # csu_createSourceInfoDictionariesFromAVCaptureSessionPlistForCaptureDeviceIDs gives each source its ID and name by the same flag, so both came out
     # as the back camera. At 0x1b0e0ebf0 the source's position is known ([sp, #0x214]: 1 back, 2 front): from there b to 0x1b0e0ec20, the branch for
     # when the flag is off, never taken here. It holds 15 instructions now: the ID and the model ID again, by position, then back to the name with
@@ -190,9 +190,10 @@ text_fixups = [
     "dyld_shared_cache_arm64e.13,c20e88,001082d2007ac1f2,00f080d20087c0f2",
     "dyld_shared_cache_arm64e.13,c20e9c,097a815208108252,0987805208f08052",
     # Camera's heat (cam40's profile of cameracaptured): FigObjectDetectionMetadataGenerator finds faces with a neural network on the CPU here, every
-    # 25 ms, so without a pause (~60 % of its time). Now every 2 s, and a face is kept 2.5 s (was 0.5): at 500 ms (cam41) nothing was won, as one search takes about that long. 0x1b0ed72b4, 0x1b0ed72c4.
-    "dyld_shared_cache_arm64e.13,ad72b4,280380d2,08fa80d2",
-    "dyld_shared_cache_arm64e.13,ad72c4,883e8052,88388152",
+    # 25 ms, so without a pause (~60 % of its time). Now every 2 s, and a face is kept 2.5 s (was 0.5): at 500 ms (cam41) nothing was won. A search takes
+    # ~2 s of processor time whatever the network's version (s9face, cam89: Vision's six versions 1.8-2.3 s, on an M-series Mac 10-18 ms). In the
+    # background (QoS 9, cam90) it only held its picture for seconds. 0x1b0ed72b8-72c4.
+    "dyld_shared_cache_arm64e.13,ad72b8,4833d3f228f3e7f27fa206a9883e8052,08fa80d248f3e7f27fa206a988388152",
     # and the QR search, 17 %: 2 a second while no code is in view (was 5); it speeds up by itself once one is. 0x1b0e6140c.
     "dyld_shared_cache_arm64e.13,a6140c,0090621e,0010601e",
     # Camera's flash on Auto: -[CAMViewfinderViewController _stillImageCaptureRequestWithCurrentSettingsAsBurst:maximumLength:] asks for on or off
@@ -223,6 +224,18 @@ text_fixups = [
     # it about 40 ms, so real slow motion is out of reach. bl -> b 0x1bf60207c at 0x1bf602060 (initWithHostProcess:), past the two places that note
     # HFR for the rear and the front camera: both stay no, in the mode dial and in the icon's shortcuts.
     "dyld_shared_cache_arm64e.15,7202060,58532c94,07000014",
+    # 24B156's CMCapture: for Live Photos cameracaptured keeps the last pictures as JPEGs, made by Apple's JPEG chip. Without one it kept none, so no photo had
+    # its moving part, and each photo waited a second for it (cam82's log: "there isn't enough video"). ldr s0 -> fmov s8, wzr at 0x1b0d8c474
+    # (FigCaptureMovieFileSinkHeadPipeline): compression rate 0, the quality stays 0, so it keeps them as they are and s9cam lends it more.
+    "dyld_shared_cache_arm64e.13,98c474,00ed4bbd,e803271e",
+    # and their movie hung (cam83): the step before the encoder may only have as many pictures out as the encoder is said to hold, plus one. That number is for
+    # Apple's encoder chip; the software one, which looks ahead here, wants more before it gives the first back. ldur w2 -> mov w2, #45 at 0x1b0ea50f4
+    # (BWVideoCompressorNode initWithCompressionSettings:...). 45 and not less, so that s9cam's pictures are copied and given back early.
+    "dyld_shared_cache_arm64e.13,aa50f4,a2c358b8,a2058052",
+    # and the preview fell 3 s behind (cam84): the movie's scaler copied each picture on the GPU, 1280x720 to 1280x720, in turn with the preview's. It passes
+    # them through if asked to and if it isn't to look for a crop rectangle, which s9cam's pictures always have, the whole of them (s9cam zooms itself). So
+    # _mfsp_buildMovieFileScalerNode's setCropMode:1 is now setPassesBuffersThroughWhenPossible:1 (bl at 0x1b0d8eff4).
+    "dyld_shared_cache_arm64e.13,98eff4,3bbfca95,7bd5ca95",
     # 24B156's ACTFramework, Camera's panorama: it won't start unless MobileGestalt's PanoramaCameraCapability is yes (/product/camera "panorama", which
     # we don't have, and the no is kept in MobileGestalt's cache): b.ne -> nop at 0x252d5ed3c. Its sizes come from com.apple.act (install/make-p30.sh).
     "dyld_shared_cache_arm64e.48,295ed3c,a1230054,1f2003d5",
