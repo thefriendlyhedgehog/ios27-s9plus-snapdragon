@@ -1960,7 +1960,12 @@ copies here, so nothing was downloaded; each source was asked for by commit or H
 - **U-Boot, the same day:** the published copy's patches and `uboot-s9plus/build.sh` give November's image (`uboot-s9plus/out`, 2 November) except for five bytes of the build time, once `git describe` and `SOURCE_DATE_EPOCH` are made equal
   (a full clone's version text is six letters longer, which moves addresses). It needs GNU make 4 and coreutils (Apple's make stops at `undefine`, Apple's `cp` at `-T`); gnutls only for the host tool mkeficapsule. This Mac has Homebrew's make
   again; coreutils was a temporary build and mkeficapsule was switched off for the test.
-- **Not done:** UEFI on Linux, the phone.
+- **UEFI, the same day, on the Linux PC:** the guide named no Mu-Silicium version and a file `build.sh` never makes (`-debug-dsdt`); both fixed. Mu-Silicium `7a2ada19` (28 October, the version the old tree had) and its submodules are online, 5.7 GB;
+  the DEBUG build takes 15 s there. `iasl` was missing: Mu's own pinned `edk2-acpica-iasl` package stood in. The result (`uefi-s9plus/out/Mu-star2qlte-debug-guide0101.img`) has the 98 modules of the image the phone uses (`-debug-dsdt`, 29 October) plus
+  `CpuPerfDxe`, a new `RtLogDxe` and larger ACPI tables, all of it for Windows (commits 0a7ac4a to 380b021). Nearly all other modules have the same size and differ in some hundred to thousand bytes, probably the compiler's version.
+- **iOS starts from that UEFI** (cam93, `IMG=out/Mu-star2qlte-debug-guide0101.img`, one-shot, the phone's installed one untouched). Against cam92: all eight cores up, same clock steps, peak 80.8 °C (80.4), 0 panics, 0 GPU recoveries, touch, charging, Camera
+  opened three times at 30/s. Watched for about 10 minutes. `CpuPerfDxe`'s visit to CPU 4 doesn't disturb UniXNU's start of the cores. If it ever does: build with `DROP=CpuPerfDxe`. `iconservicesagent`'s EXC_GUARD reports are older than this (12 on 31 December).
+- **Not done:** the whole guide on an erased phone; UEFI installed through `install.sh` and not loaded once.
 
 ## The install guide, followed from a fresh clone onto an erased phone (2026-12-26, fresh4-fresh7; the owner's yes)
 

@@ -148,8 +148,23 @@ this repository boots. Each has its own README with the details.
 
    The OS version and patch level must match your ROM's boot image (README "Bug 7"). Then install your ROM's own boot image as
    U-Boot's default OS, from Lineage with root: `uboot-s9plus/android/install.sh <your Lineage boot.img> lineage`.
-2. **UEFI** (`uefi-s9plus/README.md`, "Files"). Build `Mu-star2qlte-debug-dsdt.img` with `uefi-s9plus/build.sh` on Linux, and
-   install it as an OS of U-Boot's: `uboot-s9plus/android/install.sh out/Mu-star2qlte-debug-dsdt.img uefi-debug`.
+2. **UEFI** (`uefi-s9plus/README.md`, "Files"). Build it on Linux, with Mu-Silicium at the version this port was built on (about 5 GB with its submodules; the port's files may not fit a later one).
+   It needs Python 3, clang, lld, LLVM's tools, `aarch64-linux-gnu-` binutils, `mono` and `iasl` (the package is called `acpica` or `acpica-tools`):
+
+   ```bash
+   git clone https://github.com/Project-Silicium/Mu-Silicium.git ~/uefi/Mu-Silicium
+   git -C ~/uefi/Mu-Silicium checkout 7a2ada19841a129f86fb791c0b9a710436c849a4
+   git -C ~/uefi/Mu-Silicium submodule update --init --recursive
+   python3 -m venv ~/uefi/venv && ~/uefi/venv/bin/pip install -r ~/uefi/Mu-Silicium/pip-requirements.txt
+   TARGET=DEBUG uefi-s9plus/build.sh          # makes uefi-s9plus/out/Mu-star2qlte-debug.img
+   ```
+
+   Copy that image to the same place on the Mac and install it as an OS of U-Boot's:
+   `uboot-s9plus/android/install.sh uefi-s9plus/out/Mu-star2qlte-debug.img uefi-debug`. It has to be the DEBUG build: its log is how the port's test tools see a boot. `timed-run.sh` looks
+   for `Mu-star2qlte-debug-dsdt.img`; give it yours with `IMG=`.
+
+   Built this way on 2027-01-01 (Arch-based Linux, clang 23.1.7, Python 3.14). iOS was started with the
+   result once, loaded for that one start and not installed: eight cores, clocks, heat, touch and Camera as with the owner's installed UEFI of 2026-10-29.
 3. **The microSD card.** With the card in the phone and Lineage up with root adb:
 
    ```bash
@@ -298,7 +313,7 @@ Everything here runs in `S9+/unixnu-s9plus` and `S9+/UniXNU` and writes only und
    On **2027-01-01** the published repository itself (`fc3f9e6`) was built from section 1 to step 1 of section 5, in about 25 minutes, with everything the scripts fetch taken from copies already on the Mac: `get-unixnu.sh`
    gave the same UniXNU as the owner's; the tools and the sound plug-in came out byte for byte as on the owner's phone; the kernel has the same 89,702 symbols and differs in paths and date only. All the sources
    the scripts fetch for UniXNU, the debug shell and Apple's IPSW were still online. Nothing of it was written to a phone or booted.
-   U-Boot (section 2) was built from it too, the same day: byte for byte the owner's image, except for the version text and build date. The UEFI build, which needs Linux, wasn't repeated.
+   U-Boot (section 2) was built from it too, the same day: byte for byte the owner's image, except for the version text and build date. UEFI was built on Linux the same day (section 2).
 
    `build package` now and then stopped with `VfrLexer.cpp: error: redefinition of 'act2'`: EDK2's own makefile has a race. The
    build now repeats that step with one job; if you see it with an older copy, run the command again.
