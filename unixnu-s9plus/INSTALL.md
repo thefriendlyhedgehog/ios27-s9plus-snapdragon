@@ -297,7 +297,8 @@ Everything here runs in `S9+/unixnu-s9plus` and `S9+/UniXNU` and writes only und
 
    On **2027-01-01** the published repository itself (`fc3f9e6`) was built from section 1 to step 1 of section 5, in about 25 minutes, with everything the scripts fetch taken from copies already on the Mac: `get-unixnu.sh`
    gave the same UniXNU as the owner's; the tools and the sound plug-in came out byte for byte as on the owner's phone; the kernel has the same 89,702 symbols and differs in paths and date only. All the sources
-   the scripts fetch for UniXNU, the debug shell and Apple's IPSW were still online. Nothing of it was written to a phone or booted, and the boot chain (section 2) wasn't built.
+   the scripts fetch for UniXNU, the debug shell and Apple's IPSW were still online. Nothing of it was written to a phone or booted.
+   U-Boot (section 2) was built from it too, the same day: byte for byte the owner's image, except for the version text and build date. The UEFI build, which needs Linux, wasn't repeated.
 
    `build package` now and then stopped with `VfrLexer.cpp: error: redefinition of 'act2'`: EDK2's own makefile has a race. The
    build now repeats that step with one job; if you see it with an older copy, run the command again.

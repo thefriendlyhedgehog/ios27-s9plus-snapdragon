@@ -1957,7 +1957,10 @@ copies here, so nothing was downloaded; each source was asked for by commit or H
 - **Same as the phone's:** UniXNU's tree, the 18 tools (s9cam with Live Photos too), the sound plug-in, all 89,702 kernel symbols (paths and date differ). The GPU plug-in differs in paths and size from bundle 0073, not looked into further. `make-p30.sh` made an image with this s9cam and `cam-zoom`.
 - **Faults in the guide, fixed:** U-Boot's patches were never found (`git -C u-boot apply ../uboot-s9plus/patches/*.patch`: the shell expands the `*` from the folder above, where that path doesn't exist); copying `fileset-reference` a second
   time failed on read-only headers (`cp -Rf` now); the mount check looked for a folder only this Mac has; the table said automatic brightness wasn't there.
-- **Not done:** the U-Boot build (this Mac has no GNU make 4 now; Apple's 3.81 stops at `undefine`), UEFI on Linux, the phone.
+- **U-Boot, the same day:** the published copy's patches and `uboot-s9plus/build.sh` give November's image (`uboot-s9plus/out`, 2 November) except for five bytes of the build time, once `git describe` and `SOURCE_DATE_EPOCH` are made equal
+  (a full clone's version text is six letters longer, which moves addresses). It needs GNU make 4 and coreutils (Apple's make stops at `undefine`, Apple's `cp` at `-T`); gnutls only for the host tool mkeficapsule. This Mac has Homebrew's make
+  again; coreutils was a temporary build and mkeficapsule was switched off for the test.
+- **Not done:** UEFI on Linux, the phone.
 
 ## The install guide, followed from a fresh clone onto an erased phone (2026-12-26, fresh4-fresh7; the owner's yes)
 
