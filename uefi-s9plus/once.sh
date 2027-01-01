@@ -4,7 +4,10 @@
 #
 #   uefi-s9plus/once.sh [image]
 #   OFF=1 REFIND="Windows 11" uefi-s9plus/once.sh [image]
+#   BOOT='run boot_sd' uefi-s9plus/once.sh
 #
+# BOOT= runs these U-Boot commands once instead of booting the image, e.g. a
+# menu entry's own ('setenv os uefi-debug; run boot_os', 'run boot_sd').
 # OFF=1 powers the phone off instead of rebooting it. With the cable in, it
 # comes straight back on for the charging screen, through ABL and U-Boot,
 # and the override boots UEFI instead: a power cycle with no Lineage kernel
@@ -44,11 +47,12 @@ for a in $MARKS; do
 	set+="mw.l $a $MAGIC; "
 done
 # UEFI ignores the DT, but bootm wants one for a v1 image
+IMAGE_BOOT='ext4load ${android_dev} ${loadaddr} /uboot/test/uefi.img && ext4load ${android_dev} ${fdt_addr_r} /uboot/test/uefi.dtb && bootm ${loadaddr} ${loadaddr} ${fdt_addr_r}'
 UENV=("ftest_check1=$seen1"
 	"ftest_check2=$seen2"
 	"ftest_clear=$clear"
 	"ftest_set=$set"
-	'ftest_boot=ext4load ${android_dev} ${loadaddr} /uboot/test/uefi.img && ext4load ${android_dev} ${fdt_addr_r} /uboot/test/uefi.dtb && bootm ${loadaddr} ${loadaddr} ${fdt_addr_r}'
+	"ftest_boot=${BOOT:-$IMAGE_BOOT}"
 	'ftest_pmsg=mw.l 0xa13c0100 0; setenv ftest_fix 0; if itest.l *0xa13c0000 != 0x43474244; then setenv ftest_fix 1; fi; if itest.l *0xa13c0004 != 0; then setenv ftest_fix 1; fi; if itest.l *0xa13c0008 == 0; then setenv ftest_fix 1; fi; if itest.l *0xa13c0008 > 0x3fbf4; then setenv ftest_fix 1; fi; if itest.l *0xa13c0008 < 0; then setenv ftest_fix 1; fi; if test ${ftest_fix} = 1; then mw.l 0xa13c0000 0x43474244; mw.l 0xa13c0004 0; mw.l 0xa13c0008 0x3fbf4; mw.l 0xa13c0100 0x58463953; fi; true'
 	'bootcmd=setenv ftest_seen 0; run ftest_check1; run ftest_check2; run ftest_checkufs; run ftest_checkesp; run ftest_checkbox; run ftest_checkmisc; if test ${ftest_seen} = 1; then run ftest_clear; run ftest_pmsg; else run ftest_set; run ftest_boot; pause; fi; setenv os ${default_os}; run boot_os; pause; run menucmd')
 # ftest_pmsg (2026-12-03): the reset that ends a run often damages the 4.9 pmsg header at 0xa13c0000 (signature "DBGC",

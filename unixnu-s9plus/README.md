@@ -5,16 +5,16 @@ Milestones 0 and 1 are done (2026-10-29). Both repositories exist here (`UniXNU-
 ## Booting by hand
 
 iOS 27.2.1 (24B156, as iPhone12,1) is the only OS here. iPadOS 17.7.11 (21H461) was removed on 2026-11-28 (its partition #32
-and its menu entries; git history keeps the rest). The entry is **`xnu-ios27`**, the default of UniXNU's menu. It feeds the
-watchdog for `s9wdog` seconds (600 now) and then resets into Lineage, and a hang or panic resets it within about 30 s.
+and its menu entries; git history keeps the rest). The menu's default, `xnu-ios27-cam`, runs until you
+restart the phone; the test runs' `xnu-ios27` feeds the watchdog for `s9wdog` seconds (600 now) and then resets into Lineage.
+A hang or panic resets it within about 30 s.
 
 **From Lineage, with the buttons:**
 1. Restart Lineage. Hold **Volume Down** while Samsung's warning screen is up and let go when it changes: U-Boot's menu opens.
-2. Pick **`ipados`** (U-Boot's name for the UEFI entry; Volume Up/Down move, Power picks). It is Mu-Silicium UEFI, the image
-   (`Mu-star2qlte-debug-dsdt.img`) the test runs use. Don't pick `uefi`, an older image without the log path S9Log uses.
-3. rEFInd counts down 3 s to S9Diag: press a volume key to stop it, move to **`EFI\UniXNU\S9Log.efi`** (just after S9Diag)
-   and press Power. Not `UniXNU.efi`, which skips the log.
-4. UniXNU's menu waits 8 s, then boots `xnu-ios27`. Press Power to boot it now.
+2. Pick **`uefi-debug`** (the name `INSTALL.md` gives the UEFI entry; Volume Up/Down move, Power picks).
+3. rEFInd waits with **iOS** marked: press Power.
+4. UniXNU's menu waits 8 s, then boots its default, `xnu-ios27-cam` (everything, the cameras too, no time limit). Press Power
+   to boot it now.
 
 **From the Mac over adb, with no buttons:**
 
@@ -23,7 +23,7 @@ cd uefi-s9plus && WAIT=900 REFIND=S9Log ./once.sh out/Mu-star2qlte-debug-dsdt.im
 ```
 
 Keep that terminal open: once the phone is back in Lineage, it removes `/cache/uboot/uboot.env` and `test/` and puts rEFInd's
-default back on S9Diag. If you stop it first, remove those two by hand (root adb) and run `uefi-s9plus/card.sh default`.
+menu back (nothing starting by itself). If you stop it first, remove those two by hand (root adb) and run `uefi-s9plus/card.sh default`.
 
 **What to expect** (root79–root81): the Mac sees an iPhone on USB about 2 min 40 s after the restart, and it pairs with no
 tap (`make-pair-record.py`, `pair-sync.py`). The Mac may offer a software update: click Not Now. The display shows iOS, but

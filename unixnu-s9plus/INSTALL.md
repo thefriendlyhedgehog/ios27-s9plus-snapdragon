@@ -372,7 +372,7 @@ completely flat.
 
 1. Restart Lineage holding **Volume Down** until Samsung's warning screen changes: U-Boot's menu.
 2. Pick **`uefi-debug`** (Volume keys move, Power picks).
-3. rEFInd counts down 3 s to S9Diag, which only writes a report and restarts the phone: press a volume key to stop it, then pick **`EFI\UniXNU\S9Log.efi`**.
+3. rEFInd waits for you: pick **iOS** (`S9Log.efi`).
 4. UniXNU's menu waits 8 s, then boots its default. Pick **`xnu-ios27-user`**.
 
 The first boot runs iOS's data migration, which installs the apps over about 6 minutes; an app opened before then is refused.

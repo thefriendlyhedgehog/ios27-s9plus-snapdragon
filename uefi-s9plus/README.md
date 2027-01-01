@@ -76,8 +76,9 @@ A cycle is `adb reboot`, Samsung's bootloader, U-Boot, UEFI, rEFInd and S9Diag, 
 The card's `EFI/BOOT/BOOTAA64.EFI` is rEFInd 0.14.2 (`card.sh` fetches the release zip once into `out/` and checks its published SHA-1), set up by `card/refind.conf`:
 
 - Text mode: the menu is one vertical list, which the volume keys walk (its graphical menu puts OSes in a row, which needs Left and Right). Its text goes through the 2x console.
-- It scans every file system UEFI mounts, internal (UFS, the card) or USB, except Android's system, vendor, odm and data, which never hold a loader and took most of its scan time. `/cache` is scanned.
-- The UEFI Shell is a tool (`EFI/tools/shellaa64.efi`); S9Diag (`EFI/S9/S9Diag.efi`) is an entry of its own and the default after 20 s, so an untouched boot reports and resets back to Lineage.
+- It lists only the entries in `card/refind.conf`: iOS, Windows 11, Windows PE and S9Diag, plus the Shell, reboot and
+  shutdown. Nothing starts by itself (`timeout 0`, iOS marked). `card.sh default <entry>` and `once.sh REFIND=` make one start
+  after 3 s for a test run.
 - It logs what it scanned to `EFI/BOOT/refind.log` (UTF-16), which `card.sh logs` copies to `out/refind.log`.
 
 First run, 2026-10-29: it listed S9Diag and the Shell, the only loaders on any disk, after scanning both FAT firmware partitions, the ext4 ones (system, vendor, odm, `/cache`, data) and the card; Power started S9Diag.

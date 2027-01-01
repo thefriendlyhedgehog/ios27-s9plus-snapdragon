@@ -11,8 +11,9 @@
 #                    out/linux has it
 #   card.sh default [entry]  make rEFInd boot <entry> (part of its title,
 #                    e.g. "Windows 11") after its timeout; with no
-#                    entry, back to card/refind.conf's own (S9Diag). With an
-#                    entry the plain conf stays as EFI/BOOT/refind.base.conf,
+#                    entry, back to card/refind.conf (iOS marked, nothing
+#                    starts by itself). With an entry it starts after 3 s,
+#                    the plain conf stays as EFI/BOOT/refind.base.conf,
 #                    which "Windows 11" puts back when it starts, and any
 #                    S9Diag report is saved (out/s9diag-<time>.txt) and
 #                    cleared, so S9Diag resets if the phone comes back
@@ -158,7 +159,7 @@ default)
 		# The plain conf stays beside it as refind.base.conf, which "Windows
 		# 11" (card/S9Once/startup.nsh) puts back before Windows starts
 		sh_ "cp /data/local/tmp/refind.conf $D/EFI/BOOT/refind.base.conf"
-		sh_ "sed -i 's|^default_selection .*|default_selection \"$2\"|' /data/local/tmp/refind.conf"
+		sh_ "sed -i 's|^default_selection .*|default_selection \"$2\"|; s|^timeout .*|timeout 3|' /data/local/tmp/refind.conf"
 		# That S9Diag is the reset that brings back Lineage, but with a
 		# report already on the card it only prints it and returns to
 		# rEFInd's menu, which then has no timeout (2026-10-31): keep the

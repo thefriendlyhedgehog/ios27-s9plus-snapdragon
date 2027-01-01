@@ -14,7 +14,7 @@ version = 1
 # #30/#31 hold iOS 27.2.1 (24B156), with its Data and User volumes in #30's container. The iPadOS 17 (21H461) entries are
 # gone with its volumes (2026-11-28); git history keeps them. xnu-ios27 resets into Lineage when its s9wdog time is up.
 timeout = 8
-default = "xnu-ios27-daily-gov"
+default = "xnu-ios27-cam"
 
 [ui]
 title = "UniXNU on the Galaxy S9+"
@@ -332,7 +332,7 @@ args = "s9cam=4 -v s9usb=2 s9usb3=2 deny-exec=@c exec-waive=@@ s9devmode=1 IOUSB
 # governor kept the big cluster at 825 MHz through Settings scrolls (6.5-11 frames/s); with the boost 8.8-16.4/s, idle clocks
 # unchanged. scroll12: tu-debug=nocb,sysmem drew the same and measured within noise (10.6-16.9/s), so it stays off.
 id = "xnu-ios27-cam"
-title = "iOS 27.2.1 test: the rear camera in iOS (s9cam=4, deny-exec=@c)"
+title = "iOS 27.2.1 for everyday use, with the cameras (s9cam=4, deny-exec=@c)"
 type = "xnu"
 path = "Payloads/kernel-ios27.macho"
 # user (2026-12-12): xnu-ios27-daily-gpu with s9wdog=2000000000, so XNU feeds RtLogDxe's watchdog for as long as it runs
