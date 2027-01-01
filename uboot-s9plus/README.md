@@ -66,7 +66,7 @@ Button timing: the U-Boot keys (Vol Up / Vol Down alone) are read once, while U-
 brew install aarch64-elf-gcc aarch64-elf-binutils dtc gnu-sed make bison bash coreutils openssl@3 gnutls
 git clone https://github.com/u-boot/u-boot.git u-boot
 git -C u-boot checkout 8649a54d301a
-git -C u-boot apply ../uboot-s9plus/patches/*.patch
+(cd u-boot && git apply ../uboot-s9plus/patches/*.patch)
 uboot-s9plus/build.sh            # normal build
 DEBUG=1 uboot-s9plus/build.sh    # with the on-screen early console and trace
 ```

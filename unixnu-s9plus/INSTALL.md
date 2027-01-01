@@ -9,12 +9,12 @@ whole guide once before you run anything.
 > build scripts fetch it from Apple's own URL), and everything made from it stays on your own machine and your own phone.
 > This repository holds only the source code that is ours, the build scripts, and patches.
 
-## What works (2026-12-24)
+## What works (2026-12-31)
 
 | Part | State | Notes |
 |---|---|---|
 | Boot to the home screen | works | About 2 min 40 s from power-on to the home screen; the first boot after install takes longer (the migration installs the apps). |
-| Display | works | The UI renders on the Adreno 630 through Metal (metal2vulkan over Mesa's Turnip), 8-bit frames straight to the panel. The panel refreshes at 60 Hz (`s9autorefresh=1`); home screen swipes run at about 30 frames/s and scrolling Settings at about 20–34 frames/s (29 on average) (`s9cpuboost=300` raises the CPU clocks while frames are drawn), so it still lags. Brightness: iOS sets the panel's level over DSI (DCS 0x51, `package/Sdm845Backlight.cpp`) and fades it down at display-off and back at wake; `s9backlight=0` turns it off. Auto-brightness isn't wired up yet (see Sensors). |
+| Display | works | The UI renders on the Adreno 630 through Metal (metal2vulkan over Mesa's Turnip), 8-bit frames straight to the panel. The panel refreshes at 60 Hz (`s9autorefresh=1`); home screen swipes run at about 30 frames/s and scrolling Settings at about 20–34 frames/s (29 on average) (`s9cpuboost=300` raises the CPU clocks while frames are drawn), so it still lags. Brightness: iOS sets the panel's level over DSI (DCS 0x51, `package/Sdm845Backlight.cpp`) and fades it down at display-off and back at wake; `s9backlight=0` turns it off. Automatic brightness works too (see Sensors). |
 | Screen layout | works | iOS runs at 440 x 844 points (3x), scaled to the panel's full width, with about 100 black rows at the top and at the bottom so that the round corners cut nothing off (`dpu-letterbox-w=`/`-h=` change the size). The home screen is 5 x 6; for iOS's usual 4 x 6 remove the `5de68e0` line from board.toml's `text_fixups`. **Updating a phone that ran an older build:** iOS keeps old answers about the hardware (screen size, whether there is a camera) in MobileGestalt's cache. Reset it once from the shell, `echo "mgreset $(/private/var/s9dev/bin/s9sysctl -n debug.s9boot)" > /private/var/s9dev/run/mgreset`, wait for `s9mgreset: MobileGestalt's cache removed (0)` in the kernel log, and restart. A fresh install doesn't need it. |
 | Touch | works | Samsung S6SY761, set up as Samsung's own driver does since 2026-12-22 (touch, palm and wet modes). In one session it took touches for 110 s without a gap; before, it went quiet after 15-40 s. Longer use hasn't been checked. |
 | Keys | works | Power, volume up/down and Bixby. There's no Home button: use the on-screen gestures. |
@@ -34,7 +34,7 @@ whole guide once before you run anything.
 | Settings icons | works | Every row in Settings' sidebar and on the General, Screen Time and other pages checked has its full icon (2026-12-19). It needs a GPU bundle built from this tree: older ones told iOS the wrong row alignment for IOSurface textures, and some icons lost their symbol. iOS caches icons, so a phone that ran an older bundle keeps the blank ones until LaunchServices' icon cache is reset once (`experiments/icons/reset.sh`); one restored from an older install also needs MobileGestalt's reset (HANDOFF-ios27-usable.md, mg2 and iconreset2). A fresh install needs neither. |
 | GPS | not yet | In the test entry `xnu-ios27-mss` the kernel starts the modem, and its GPS engine runs and searches for satellites. It has heard none so far, but Android on the same phone in the same spot (indoors, at a window) heard none either. `s9gps` (in the devtools, entry `xnu-ios27-gps`) passes positions to iOS: a made-up place reached Location Services correctly (2026-12-19). It has to be started by hand, and Location Services switched on in Settings. |
 | Cellular | not yet | The same test entry brings the modem up: it hears LTE and waits for a SIM. iOS has no driver for it. |
-| Camera | partly, test entry only | In the entry `xnu-ios27-cam` (section 9): the main rear and the front lens, photos (1920x1080), videos (1280x720, with sound), the flash, focus and the rear lens's stabiliser. From 2x on the telephoto takes over without a pause, except in near darkness. Live Photos save a movie of 2 to 3 s with sound (checked on the sensor's test picture only). Panorama and time-lapse work; Portrait and Slo-mo aren't offered, as the port can't do them. The owner's verdicts (2026-12-27 and 28): rear photos "looks good", front camera and zoom "much better", "pano is fine". 15 (dark) to 25-30 pictures a second; about half the processor while it is open, with the clocks limited so it warms only slowly. Videos get about 28 pictures a second, also after four minutes; the phone gets warm by then (battery about 40 °C while charging). It needs GPU bundle 0070 or later. Not there: Portrait (hidden: nothing measures depth), the video modes' lamp (hidden), real slow motion (Slo-mo says 240 pictures a second, the cameras give 30). |
+| Camera | partly, test entry only | In the entry `xnu-ios27-cam` (section 9): the main rear and the front lens, photos (1920x1080), videos (1280x720, with sound), the flash, focus and the rear lens's stabiliser. From 2x on the telephoto takes over without a pause, except in near darkness. Live Photos save a movie of 2 to 3 s with sound (checked on the sensor's test picture only). Panorama and time-lapse work; Portrait and Slo-mo aren't offered, as the port can't do them. The owner's verdicts (2026-12-27 and 28): rear photos "looks good", front camera and zoom "much better", "pano is fine". 15 (dark) to 25-30 pictures a second; about half the processor while it is open, with the clocks limited so it warms only slowly. Videos get about 28 pictures a second, also after four minutes; the phone gets warm by then (battery about 40 °C while charging). It needs GPU bundle 0070 or later. Not there: Portrait (hidden: nothing measures depth), the video modes' lamp (hidden), real slow motion (hidden: the cameras give 30 pictures a second, Slo-mo wants 240). |
 | Sleep | partial | The screen switches off fully when iOS locks (Power button or auto-lock) and comes back on the next press (`s9dispoff=5`). Don't use the older modes: with `s9dispoff=3` it stays black after waking, and `s9dispoff=1` could show a bright white and green screen and heat up while locked. `s9dispoff=4` keeps the panel on at a dim level. With the screen off, storage and Wi-Fi sleep and work moves to the small cores: about 5 % of the battery an hour, half of what it was (measured over minutes, not yet over a night). The phone still doesn't suspend, so it drains faster than Android when locked. |
 
 The everyday entry, `xnu-ios27-user`, has no time limit: the kernel feeds the hardware watchdog for as long as it runs, so a
@@ -141,7 +141,7 @@ this repository boots. Each has its own README with the details.
 
    ```bash
    git clone https://github.com/u-boot/u-boot.git u-boot && git -C u-boot checkout 8649a54d301a
-   git -C u-boot apply ../uboot-s9plus/patches/*.patch
+   (cd u-boot && git apply ../uboot-s9plus/patches/*.patch)
    OS_VERSION=<your ROM's> OS_PATCH_LEVEL=<your ROM's> uboot-s9plus/build.sh
    heimdall flash --BOOT uboot-s9plus/out/u-boot-star2qlte-boot.img
    ```
@@ -215,7 +215,7 @@ Everything here runs in `S9+/unixnu-s9plus` and `S9+/UniXNU` and writes only und
    diskutil image attach --readOnly --mountOptions nobrowse --mountPoint "$PWD/out/mnt/systemos" out/root-image/ipsw/141-10128-235.dmg
    ```
 
-   Check with `mount | grep iOS27-IPSW`. A manifest built without them has about 4 files instead of 3,814, and that boot fails.
+   Check with `mount | grep out/mnt`: two lines. A manifest built without them has about 4 files instead of 3,814, and that boot fails.
 3. **The userland tools and the GPU plugin, each with the trust bundle that admits it.** Each bundle extends the one before it:
 
    ```bash
@@ -265,7 +265,7 @@ Everything here runs in `S9+/unixnu-s9plus` and `S9+/UniXNU` and writes only und
    #   (its own XNU link stops at "test -f $LEGACY_DISPLAY_ARCHIVE": expected, since the reference needs only the helper
    #   archives, corecrypto, libpthread, ArmDTPlatform and ArmCpu, which are built before it)
    (cd $REF && XNU_KERNEL_CHAINED_FIXUPS=1 python3 scripts/build-fileset-release-reference.py --tree . --lto)
-   mkdir -p $REAL/build/xnu && cp -R $REF/build/xnu/fileset-reference $REAL/build/xnu/
+   mkdir -p $REAL/build/xnu && cp -Rf $REF/build/xnu/fileset-reference $REAL/build/xnu/
    XNU_KERNEL_CHAINED_FIXUPS=1 ./unixnu build kernel --os ios-27.2.1-24B156
    ./unixnu build payload --os ios-27.2.1-24B156 --trust-cache ../unixnu-s9plus/out/audio-24B156/owner-trust.bundle
    ./unixnu build package --os ios-27.2.1-24B156
@@ -294,6 +294,10 @@ Everything here runs in `S9+/unixnu-s9plus` and `S9+/UniXNU` and writes only und
 
    On **2026-12-27** the committed source with the sound work (`7fd7cac`) was built in a new clone: the sound plug-in, the code ranges and step 5, in 11 minutes, with the tools and GPU files of step 3 copied in. The same day `install/make-p30.sh` made an image from the main folder's builds in about a minute, and its 10 files under `ngpu` (the sound plug-in and the GPU files) are the same as on the owner's phone. That image was then written over the phone's iOS with step 5's script and started (run fresh8, entry `xnu-ios27-cam`): iOS came up at the first start with 49 apps, and section 10 needed no extra step. The kernel, payload and image came from the main folder, not from that clone.
    The plug-in and the ranges came out byte for byte the same as the phone's. The clone's own kernel and payload weren't booted.
+
+   On **2027-01-01** the published repository itself (`fc3f9e6`) was built from section 1 to step 1 of section 5, in about 25 minutes, with everything the scripts fetch taken from copies already on the Mac: `get-unixnu.sh`
+   gave the same UniXNU as the owner's; the tools and the sound plug-in came out byte for byte as on the owner's phone; the kernel has the same 89,702 symbols and differs in paths and date only. All the sources
+   the scripts fetch for UniXNU, the debug shell and Apple's IPSW were still online. Nothing of it was written to a phone or booted, and the boot chain (section 2) wasn't built.
 
    `build package` now and then stopped with `VfrLexer.cpp: error: redefinition of 'act2'`: EDK2's own makefile has a race. The
    build now repeats that step with one job; if you see it with an older copy, run the command again.

@@ -1950,6 +1950,15 @@ Taken from danstronics/ios27-s9plus-exynos and Scion-Project/scion-kernel (the s
 - A debugserver attach stops the app: held for more than 10 s, iOS's watchdog closes it (Settings, 13:36:58). Use `s9log` first.
 - `debug.s9touch` is a percentage of the glass; the picture starts 100 px down and is 2760 px high: y % = (100 + 2760 * y / 2532) / 29.6 for y in iOS pixels.
 
+## The published repository, built from scratch on the Mac (2027-01-01; nothing written to the phone)
+
+`fc3f9e6` with `get-unixnu.sh`, INSTALL.md sections 1, 4 and 5.1, in `out/pubtest` (deleted afterwards), about 25 minutes. The network was blocked (a dead proxy) and GitHub's repositories, GNU's archives, Apple's headers and the kernelcache came from
+copies here, so nothing was downloaded; each source was asked for by commit or HEAD request and is still online.
+- **Same as the phone's:** UniXNU's tree, the 18 tools (s9cam with Live Photos too), the sound plug-in, all 89,702 kernel symbols (paths and date differ). The GPU plug-in differs in paths and size from bundle 0073, not looked into further. `make-p30.sh` made an image with this s9cam and `cam-zoom`.
+- **Faults in the guide, fixed:** U-Boot's patches were never found (`git -C u-boot apply ../uboot-s9plus/patches/*.patch`: the shell expands the `*` from the folder above, where that path doesn't exist); copying `fileset-reference` a second
+  time failed on read-only headers (`cp -Rf` now); the mount check looked for a folder only this Mac has; the table said automatic brightness wasn't there.
+- **Not done:** the U-Boot build (this Mac has no GNU make 4 now; Apple's 3.81 stops at `undefine`), UEFI on Linux, the phone.
+
 ## The install guide, followed from a fresh clone onto an erased phone (2026-12-26, fresh4-fresh7; the owner's yes)
 
 **It works.** Clone of `0ab295a` / UniXNU `6a5d8f1` in `a fresh clone`; INSTALL.md sections 4 to 6 and 9 as written; #30 replaced by the clone's image. First start: iOS up, 49 of
