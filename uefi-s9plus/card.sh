@@ -69,6 +69,13 @@ refind() {	# out/refind/refind_aa64.efi from the release zip
 	mkdir -p "$S/out/refind"
 	unzip -jo -q "$REFIND_ZIP" "refind-bin-$REFIND_VER/refind/refind_aa64.efi" -d "$S/out/refind"
 }
+have_files() {	# what 'update' copies, checked before 'format' wipes anything
+	local f
+	for f in "$SHELL_EFI" "$DIAG_EFI"; do
+		[ -f "$f" ] || { echo "$f is missing: build.sh makes it beside the UEFI image; copy its whole out/ here" >&2; exit 1; }
+	done
+	refind
+}
 esp_dir() {	# where the ESP is mounted: vold's mount, or a brief one of ours
 	local d t
 	# Just after Lineage boots, vold may be probing the card, and our mount
@@ -99,6 +106,7 @@ sh_ id | grep -q uid=0 || { echo "no root adb (Lineage: Developer options, Roote
 
 case "${1:-}" in
 format)
+	have_files
 	echo "Wiping the microSD card ($(sh_ "cat /sys/block/mmcblk0/device/name" | tr -d '\r'))"
 	for v in $(sh_ "sm list-volumes public" | awk '$2 == "mounted" {print $1}' | grep '^public:179,'); do
 		sh_ "sm unmount $v"
@@ -118,8 +126,8 @@ format)
 	exec "$0" update
 	;;
 update)
+	have_files
 	D=$(esp_dir) || { echo "the ESP isn't mounted (format the card first?)"; exit 1; }
-	refind
 	T=/data/local/tmp/s9card
 	sh_ "rm -rf $T && mkdir -p $T"
 	adb push "$REFIND_EFI" $T/BOOTAA64.EFI >/dev/null

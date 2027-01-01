@@ -159,7 +159,7 @@ this repository boots. Each has its own README with the details.
    TARGET=DEBUG uefi-s9plus/build.sh          # makes uefi-s9plus/out/Mu-star2qlte-debug.img
    ```
 
-   Copy that image to the same place on the Mac and install it as an OS of U-Boot's:
+   Copy everything in `uefi-s9plus/out/` (the image and the `.efi` files, which the card needs) to the same place on the Mac, and install the image as an OS of U-Boot's:
    `uboot-s9plus/android/install.sh uefi-s9plus/out/Mu-star2qlte-debug.img uefi-debug`. It has to be the DEBUG build: its log is how the port's test tools see a boot. `timed-run.sh` looks
    for `Mu-star2qlte-debug-dsdt.img`; give it yours with `IMG=`.
 
@@ -171,7 +171,7 @@ this repository boots. Each has its own README with the details.
    ANDROID_SERIAL=<your phone's adb serial> uefi-s9plus/card.sh format    # wipes the card
    ```
 
-   That makes the FAT32 ESP (`S9ESP`) and puts rEFInd on it.
+   That makes the FAT32 ESP (`S9ESP`) and puts rEFInd on it (downloaded and checked by the script), with the UEFI Shell and S9Diag from step 2's build. Without those files it stops before it wipes anything.
 
 Check it: restart Lineage holding Volume Down until Samsung's warning screen changes. U-Boot's menu shows `lineage`,
 `uefi-debug` and the fixed entries. Pick `uefi-debug`: rEFInd comes up after UEFI's log.
@@ -371,7 +371,7 @@ completely flat.
 
 1. Restart Lineage holding **Volume Down** until Samsung's warning screen changes: U-Boot's menu.
 2. Pick **`uefi-debug`** (Volume keys move, Power picks).
-3. In rEFInd, pick **`EFI\UniXNU\S9Log.efi`**.
+3. rEFInd counts down 3 s to S9Diag, which only writes a report and restarts the phone: press a volume key to stop it, then pick **`EFI\UniXNU\S9Log.efi`**.
 4. UniXNU's menu waits 8 s, then boots its default. Pick **`xnu-ios27-user`**.
 
 The first boot runs iOS's data migration, which installs the apps over about 6 minutes; an app opened before then is refused.
